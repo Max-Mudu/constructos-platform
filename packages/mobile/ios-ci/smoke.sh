@@ -15,9 +15,10 @@
 #                         token refresh after expiry and logout (API restarted
 #                         with 2-minute access tokens), 10 simulated push
 #   SUITE=regression      also 11 labour entry and its cost per currency
-#                         (project manager) and 12 partial acceptance of a
+#                         (project manager), 12 partial acceptance of a
 #                         delivery (site supervisor), both confirmed through
-#                         the API
+#                         the API, and 18 an inactive worker is not offered
+#                         for new attendance or labour
 #   SUITE=sessions        01, then with 2-minute access tokens: 09a sign-in
 #                         and restart, 13 background and foreground with an
 #                         expired token, 14 weak network (an answer that
@@ -527,7 +528,7 @@ JSON
   echo "::endgroup::"
 }
 
-# ── Business flows in the regression suite (11, 12) ──────────────────────────
+# ── Business flows in the regression suite (11, 12, 18) ──────────────────────────
 
 # Finance visibility for the project manager, set in this runner's throwaway
 # database (the API deliberately has no route for it). Only then does the
@@ -563,6 +564,13 @@ business_flows() {
       --accepted 12 --material "Binding wire rolls" --stock 12
   else
     skip_flow 12-partial-delivery "the delivery could not be created"
+  fi
+
+  # 18: an inactive worker is not offered for new attendance or labour.
+  if check inactive-worker-setup ci inactive-worker-setup; then
+    run_flow 18-inactive-worker
+  else
+    skip_flow 18-inactive-worker "the inactive worker could not be set up"
   fi
 }
 

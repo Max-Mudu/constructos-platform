@@ -18,6 +18,7 @@
 //   reuse-replay                                             rotated token presented again: every session ends
 //   reset-password                                           supervisor password reset (env NEW_PASSWORD)
 //   refreshed        --log FILE --since ISO [--refused yes]  401 then refresh 200 (or refresh refused)
+//   inactive-worker-setup                                    an inactive worker on the site; bookings refused 422
 // Env: API_ORIGIN (default http://localhost:3001)
 import { readFileSync } from 'node:fs';
 import { basename } from 'node:path';
@@ -434,6 +435,48 @@ const commands = {
     if (!after.some((e) => e.status === 200)) throw new Error('no refresh answered 200 after the 401');
     if (refreshes.some((e) => e.status !== 200)) throw new Error('a refresh was refused in this phase');
     console.log('REFRESHED check passed: the expired token was refreshed, no refresh refused');
+  },
+  // ── Inactive worker (flow 18) ─────────────────────────────────────────────
+  // A worker assigned to the site and then made inactive. The API's lists
+  // still return them (the positive control: without the app's filter the
+  // pickers would offer them) and the API refuses a booking with 422.
+  async 'inactive-worker-setup'() {
+    const admin = await login(creds.SMOKE_EMAIL, 'admin');
+    const sup = await login(creds.SUP_EMAIL, 'supervisor');
+    const H = (t) => ({ 'Content-Type': 'application/json', Authorization: `Bearer ${t}` });
+    const site = `${API}/projects/${fx.projectId}/sites/${fx.siteId}`;
+    const c = await fetch(`${API}/workers`, {
+      method: 'POST', headers: H(admin),
+      body: JSON.stringify({ firstName: 'Ina', lastName: 'Inactive', trade: 'Plumber', dailyWage: 1200, currency: 'KES' }),
+    });
+    console.log(`Create worker Ina Inactive: HTTP ${c.status}`);
+    if (c.status !== 201) throw new Error(`create worker: HTTP ${c.status}`);
+    const { worker } = await c.json();
+    const a = await fetch(`${site}/workers`, { method: 'POST', headers: H(admin), body: JSON.stringify({ workerId: worker.id }) });
+    console.log(`Assign her to the site: HTTP ${a.status}`);
+    if (a.status !== 201) throw new Error(`assign: HTTP ${a.status}`);
+    const u = await fetch(`${API}/workers/${worker.id}`, { method: 'PATCH', headers: H(admin), body: JSON.stringify({ employmentStatus: 'inactive' }) });
+    console.log(`Make her inactive: HTTP ${u.status}`);
+    if (u.status !== 200) throw new Error(`deactivate: HTTP ${u.status}`);
+    const siteList = await get(`/projects/${fx.projectId}/sites/${fx.siteId}/workers`, sup, 'site worker list');
+    const all = await get('/workers', sup, 'company worker list');
+    const inSite = (siteList.workers ?? []).find((w) => (w.id ?? w.workerId) === worker.id);
+    const inAll = (all.workers ?? []).find((w) => w.id === worker.id);
+    console.log(`Lists the app reads still return her: site list ${inSite ? `yes (${inSite.employmentStatus ?? '?'})` : 'no'}, company list ${inAll ? `yes (${inAll.employmentStatus ?? '?'})` : 'no'}`);
+    if (!inSite || !inAll) throw new Error('positive control failed: a list the app reads does not return the inactive worker');
+    const att = await fetch(`${site}/attendance`, {
+      method: 'POST', headers: H(sup), body: JSON.stringify({ workerId: worker.id, date: fx.date, status: 'present' }),
+    });
+    const attCode = (await att.json().catch(() => ({}))).code ?? '';
+    const lab = await fetch(`${site}/labour`, {
+      method: 'POST', headers: H(sup), body: JSON.stringify({ workerId: worker.id, date: fx.date, hoursWorked: 8 }),
+    });
+    const labCode = (await lab.json().catch(() => ({}))).code ?? '';
+    console.log(`Book her as the supervisor: attendance HTTP ${att.status} ${attCode}, labour HTTP ${lab.status} ${labCode}`);
+    if (att.status !== 422 || attCode !== 'WORKER_INACTIVE' || lab.status !== 422 || labCode !== 'WORKER_INACTIVE') {
+      throw new Error('the API did not refuse bookings for the inactive worker with 422 WORKER_INACTIVE');
+    }
+    console.log('INACTIVE WORKER SETUP passed');
   },
 };
 
