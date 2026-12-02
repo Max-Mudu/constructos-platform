@@ -147,6 +147,8 @@ export interface QueueDeps {
   now:           () => number;
   currentUserId: () => string | null;
   newId?:        () => string;
+  /** The app: hold every read of the queue file until decideLegacyOwner() was called. */
+  waitForLegacyOwner?: boolean;
   /** Device log for failures and deliberate removals (no payload contents). */
   warn?:         (message: string) => void;
 }
@@ -206,7 +208,7 @@ export type ErrorClass =
   | { kind: 'auth' }
   | { kind: 'conflict';  message: string; code?: string }
   | { kind: 'transient'; status?: number; message: string }
-  | { kind: 'rejected';  status: number; message: string };
+  | { kind: 'rejected';  status: number; message: string; code?: string };
 
 /** Error code of a queued request the HTTP client refused because its owner is not signed in. */
 export const QUEUE_OWNER_CHANGED = 'ERR_QUEUE_OWNER_CHANGED';
@@ -276,7 +278,10 @@ export function classifyError(err: unknown): ErrorClass {
     if (status === 408) return { kind: 'transient', status, message: 'The server timed out (HTTP 408)' };
     if (status === 429) return { kind: 'transient', status, message: 'The server is busy (HTTP 429)' };
     if (status >= 500)  return { kind: 'transient', status, message: `Server error (HTTP ${status})` };
-    if (status >= 400)  return { kind: 'rejected', status, message: serverMessage(response?.['data'], status) };
+    if (status >= 400) {
+      const code = asRecord(response?.['data'])?.['code'];
+      return { kind: 'rejected', status, message: serverMessage(response?.['data'], status), code: typeof code === 'string' ? code : undefined };
+    }
     return { kind: 'transient', status, message: `Unexpected answer (HTTP ${status})` };
   }
 
@@ -621,8 +626,28 @@ export class OfflineQueue {
   lastReport: FlushReport | null = null;
   private readonly deps: QueueDeps;
 
+  private legacyOwner: string | null = null;
+  private legacyDecided = false;
+  private releaseLegacyWait: () => void = () => {};
+  private readonly legacyWait: Promise<void>;
+
   constructor(deps: QueueDeps) {
     this.deps = deps;
+    this.legacyWait = new Promise((resolve) => { this.releaseLegacyWait = resolve; });
+    if (!deps.waitForLegacyOwner) this.releaseLegacyWait();
+  }
+
+  /**
+   * Called once at app start, when it is known which session (if any) is
+   * restored: entries of the previous file format without a user become that
+   * user's. The first call decides. Until then the file is not read, so no
+   * other caller can migrate it first.
+   */
+  decideLegacyOwner(userId: string | null): void {
+    if (this.legacyDecided) return;
+    this.legacyDecided = true;
+    this.legacyOwner = userId;
+    this.releaseLegacyWait();
   }
 
   // ── Observation ──────────────────────────────────────────────────────────
@@ -671,17 +696,14 @@ export class OfflineQueue {
 
   // ── Loading and saving ───────────────────────────────────────────────────
 
-  /**
-   * Reads (and if needed migrates) the queue file. Safe to call repeatedly.
-   * adoptLegacyFor: the session restored at app start; entries of the
-   * previous file format without a user become that user's.
-   */
-  async load(opts: { adoptLegacyFor?: string | null } = {}): Promise<void> {
-    await this.serial(async () => { await this.ensureLoaded(opts.adoptLegacyFor ?? null); });
+  /** Reads (and if needed migrates) the queue file. Safe to call repeatedly. */
+  async load(): Promise<void> {
+    await this.serial(async () => { await this.ensureLoaded(); });
   }
 
-  private async ensureLoaded(adoptLegacyFor: string | null = null): Promise<QueueFile> {
+  private async ensureLoaded(): Promise<QueueFile> {
     if (this.file) return this.file;
+    await this.legacyWait;
     const nowIso = new Date(this.deps.now()).toISOString();
     let raw: string | null;
     try {
@@ -690,7 +712,7 @@ export class OfflineQueue {
       // Could not read: do not start empty, which would overwrite the file.
       throw err;
     }
-    const parsed = parseQueueFile(raw, nowIso, adoptLegacyFor);
+    const parsed = parseQueueFile(raw, nowIso, this.legacyOwner);
     let file: QueueFile;
     let needsWrite: boolean;
     if (parsed.ok) {
@@ -944,6 +966,14 @@ export class OfflineQueue {
     }
   }
 
+  /** The server's record could not be read: decide on a later run. */
+  private checkFailed(err: unknown): Outcome {
+    const again = classifyError(err);
+    if (again.kind === 'offline' || again.kind === 'timeout') return { kind: 'offline', reason: 'No connection to the server' };
+    if (again.kind === 'auth') return { kind: 'signed_out' };
+    return { kind: 'transient', message: 'Could not check the entry already on the server' };
+  }
+
   private conflictFailure(entry: QueueEntry, record: ServerRecord, serverMsg: string): Outcome {
     return {
       kind: 'failed',
@@ -962,8 +992,16 @@ export class OfflineQueue {
         return { kind: 'offline', reason: c.reason };
       case 'auth':
         return { kind: 'signed_out' };
-      case 'rejected':
+      case 'rejected': {
+        if (c.code === 'WORKER_INACTIVE' && entry.type !== 'attendance_self') {
+          // The server checks the worker's status before duplicates, so an
+          // earlier send whose answer was lost may already be stored.
+          const check = await this.checkExisting(entry);
+          if (check.kind === 'own') return { kind: 'synced', serverId: check.serverId, already: true };
+          if (check.kind === 'unknown') return this.checkFailed(check.err);
+        }
         return { kind: 'failed', failure: { kind: 'rejected', status: c.status, message: c.message } };
+      }
       case 'conflict': {
         if (c.code !== undefined && !DUPLICATE_CODES.has(c.code)) {
           // Another kind of conflict (for example a closed period): the
@@ -981,11 +1019,7 @@ export class OfflineQueue {
         if (check.kind === 'none') {
           return { kind: 'failed', failure: { kind: 'conflict', status: 409, message: c.message } };
         }
-        // Could not read the existing record: decide on a later run.
-        const again = classifyError(check.err);
-        if (again.kind === 'offline' || again.kind === 'timeout') return { kind: 'offline', reason: 'No connection to the server' };
-        if (again.kind === 'auth') return { kind: 'signed_out' };
-        return { kind: 'transient', message: 'Could not check the entry already on the server' };
+        return this.checkFailed(check.err);
       }
       case 'timeout': {
         // Only a timeout while the server is reachable counts as a failure;

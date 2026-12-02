@@ -15,16 +15,6 @@ import { SSEProvider } from '../src/providers/SSEProvider';
 import { OfflineSyncRunner } from '../src/components/OfflineSyncRunner';
 import { offlineQueue } from '../src/utils/offlineQueue';
 
-/**
- * Offline entries saved by the previous app version without a user belong to
- * the session restored at this start (that version had one signed-in user at
- * a time). Only the first load after the update migrates; later sign-ins
- * never adopt them.
- */
-async function loadOfflineQueueFor(userId: string) {
-  await offlineQueue.load({ adoptLegacyFor: userId }).catch(() => { /* retried when a screen loads it */ });
-}
-
 // Display notifications while the app is in the foreground.
 // Must be called before any navigator renders; module-level placement guarantees that.
 Notifications.setNotificationHandler({
@@ -68,8 +58,10 @@ function AuthGuard({ children }: { children: React.ReactNode }) {
         // rotated refresh token makes the API revoke every session.
         try {
           const me = await authApi.me();
+          // Offline entries of the previous app version without a user belong
+          // to the session restored at this start, never to a later sign-in.
+          offlineQueue.decideLegacyOwner(me.id);
           await restoreSession(me);
-          await loadOfflineQueueFor(me.id);
           // Expo push tokens can change (reinstall, OS restore); the API
           // upserts, so re-registering on every restored session is safe.
           void registerForPushNotifications()
@@ -82,8 +74,8 @@ function AuthGuard({ children }: { children: React.ReactNode }) {
             // profile if there is one; the server re-checks on the next call.
             const cached = await getCachedUser<AuthUser>();
             if (cached) {
+              offlineQueue.decideLegacyOwner(cached.id);
               await restoreSession(cached, { offline: true });
-              await loadOfflineQueueFor(cached.id);
             }
           } else {
             // 401 (refresh rejected — interceptor already signed out), 403, …
@@ -91,6 +83,7 @@ function AuthGuard({ children }: { children: React.ReactNode }) {
           }
         }
       } finally {
+        offlineQueue.decideLegacyOwner(null); // no session restored (no effect if decided above)
         setLoading(false);
       }
     }

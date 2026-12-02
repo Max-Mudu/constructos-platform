@@ -33,6 +33,7 @@ export default function ProfileScreen() {
   const router = useRouter();
   const { user, clearAuth, setUser } = useAuthStore();
   const [loggingOut, setLoggingOut] = useState(false);
+  const [finishingSync, setFinishingSync] = useState(false);
 
   // Workspace state
   const [selProjectId, setSelProjectId]           = useState(user?.defaultProjectId ?? '');
@@ -170,11 +171,17 @@ export default function ProfileScreen() {
     await offlineQueue.load().catch(() => undefined);
     const pending = offlineQueue.unsyncedCount(userId);
 
+    // May wait for a request in flight; the button says so meanwhile.
+    async function pauseSync() {
+      setFinishingSync(true);
+      try { await offlineQueue.pause(); } finally { setFinishingSync(false); }
+    }
+
     async function logOut(deleteUnsynced: boolean) {
       setLoggingOut(true);
       // No queued request may start or still be running when the session
       // ends (or when the user's entries are deleted).
-      await offlineQueue.pause();
+      await pauseSync();
       try {
         try {
           // The lookup waits on APNs and an HTTPS call to Expo with no
@@ -210,7 +217,7 @@ export default function ProfileScreen() {
     // Syncing is paused first, so nothing is sent while the user decides and
     // the count shown is final (an entry already in flight is recorded first).
     async function confirmDelete() {
-      await offlineQueue.pause();
+      await pauseSync();
       const left = offlineQueue.unsyncedCount(userId);
       if (left === 0) {
         offlineQueue.resume();
@@ -379,11 +386,11 @@ export default function ProfileScreen() {
         <TouchableOpacity
           style={loggingOut ? [S.logoutBtn, S.logoutBtnLoading] : S.logoutBtn}
           onPress={() => void handleLogout()}
-          disabled={loggingOut}
+          disabled={loggingOut || finishingSync}
           activeOpacity={0.85}
         >
           <Text style={S.logoutBtnText}>
-            {loggingOut ? 'Logging out…' : 'Log Out'}
+            {finishingSync ? 'Finishing sync…' : loggingOut ? 'Logging out…' : 'Log Out'}
           </Text>
         </TouchableOpacity>
 

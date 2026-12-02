@@ -49,8 +49,9 @@ function transportFor(h: Harness): QueueTransport {
 }
 
 let idSeq = 0;
-function makeQueue(h: Harness, warnings: string[] = []): OfflineQueue {
+function makeQueue(h: Harness, warnings: string[] = [], waitForLegacyOwner = false): OfflineQueue {
   return new OfflineQueue({
+    waitForLegacyOwner,
     storage: createFileStorage(h.fs, QUEUE_PATH, h.clock.now),
     transport: transportFor(h),
     now: h.clock.now,
@@ -565,7 +566,8 @@ describe('migration', () => {
     const h = new Harness();
     h.fs.files.set(QUEUE_PATH, v1([{ id: 'n1', type: 'labour_create', payload: labourPayload(), createdAt: '2026-11-23T08:00:00.000Z', retryCount: 0 }]));
     const q = makeQueue(h);
-    await q.load({ adoptLegacyFor: 'user-a' });
+    q.decideLegacyOwner('user-a');
+    await q.load();
     let e = only(h);
     assert.equal(e.userId, 'user-a');
     assert.equal(e.state, 'pending');
@@ -576,6 +578,25 @@ describe('migration', () => {
     assert.equal(h.server.labour[0]!.registeredById, 'user-a');
   });
 
+  test('[legacy] a load and sync requested before the start-up decision do not migrate first: the entry is still adopted', async () => {
+    const h = new Harness();
+    const raw = v1([{ id: 'n1', type: 'labour_create', payload: labourPayload(), createdAt: '2026-11-23T08:00:00.000Z', retryCount: 0 }]);
+    h.fs.files.set(QUEUE_PATH, raw);
+    const q = makeQueue(h, [], true);
+    const early = q.load().then(() => q.flush()); // the sync runner, ahead of the auth guard
+    await new Promise<void>((r) => { setTimeout(r, 5); });
+    const untouched = h.fs.files.get(QUEUE_PATH) === raw;
+    // The second form is the previous API, so this also runs on older versions.
+    const any = q as unknown as { decideLegacyOwner?: (id: string | null) => void; load(o?: object): Promise<void> };
+    if (any.decideLegacyOwner) any.decideLegacyOwner('user-a');
+    else await any.load({ adoptLegacyFor: 'user-a' });
+    await early;
+    any.decideLegacyOwner?.(null); // a later call changes nothing
+    assert.equal(only(h).userId, 'user-a', 'adopted by the restored session');
+    assert.equal(only(h).state, 'synced');
+    assert.ok(untouched, 'the file was not migrated before the decision');
+  });
+
   test('[legacy] adoption happens only at that first load: a later sign-in does not adopt', async () => {
     const h = new Harness();
     h.fs.files.set(QUEUE_PATH, v1([{ id: 'n1', type: 'labour_create', payload: labourPayload(), createdAt: '2026-11-23T08:00:00.000Z', retryCount: 0 }]));
@@ -583,7 +604,8 @@ describe('migration', () => {
     await makeQueue(h).load(); // first start after the update, nobody signed in
     h.signIn('user-b');
     const q = makeQueue(h);
-    await q.load({ adoptLegacyFor: 'user-b' });
+    q.decideLegacyOwner('user-b');
+    await q.load();
     await q.flush({ manual: true });
     assert.equal(only(h).userId, null);
     assert.equal(h.server.writeRequests, 0);
@@ -930,6 +952,18 @@ describe('conflicts and reasons', () => {
     assert.equal(e.failure?.status, 422);
     assert.equal(e.failure?.message, 'This worker is inactive, so attendance cannot be recorded');
     assert.equal(q.view('user-a').failed.length, 1);
+  });
+
+  test('[server-reason] worker made inactive after a lost answer: our record is found on the server, so the entry is synced', async () => {
+    const h = new Harness();
+    const q = makeQueue(h);
+    await q.enqueue('labour_create', labourPayload());
+    h.loseNextAnswer('drop-after-commit');
+    await q.flush();
+    h.server.failNextWrites(422, 1, 'This worker is inactive', 'WORKER_INACTIVE');
+    await q.flush();
+    assert.equal(only(h).state, 'synced');
+    assert.equal(h.server.labour.length, 1);
   });
 
   test('[enqueue-outcome] a refused (blocked) offline save is never reported as saved', async () => {
