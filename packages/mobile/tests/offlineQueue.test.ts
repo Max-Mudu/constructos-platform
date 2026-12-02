@@ -913,11 +913,11 @@ describe('conflicts and reasons', () => {
     assert.match(e.failure!.message, /already exists/);
   });
 
-  test('[server-reason] a 409 that is not a duplicate (e.g. a closed period) is failed with the server\'s reason, not resolved by look-up', async () => {
+  test('[server-reason] a 409 that is not a duplicate (e.g. a closed period) is failed with the server\'s reason when our entry is not on the server', async () => {
     const h = new Harness();
     const q = makeQueue(h);
     h.server.labour.push({ id: 'srv-own', projectId: 'proj-1', siteId: 'site-1', workerId: 'worker-1', date: '2026-11-24',
-      hoursWorked: 8, notes: null, registeredById: 'user-a' });
+      hoursWorked: 8, notes: null, registeredById: 'user-b' });
     await q.enqueue('labour_create', labourPayload());
     h.server.failNextWrites(409, 1, 'The pay period for this date is closed', 'PAY_PERIOD_CLOSED');
     await q.flush();
@@ -961,6 +961,18 @@ describe('conflicts and reasons', () => {
     h.loseNextAnswer('drop-after-commit');
     await q.flush();
     h.server.failNextWrites(422, 1, 'This worker is inactive', 'WORKER_INACTIVE');
+    await q.flush();
+    assert.equal(only(h).state, 'synced');
+    assert.equal(h.server.labour.length, 1);
+  });
+
+  test('[server-reason] pay period closed after a lost answer: our record is found on the server, so the entry is synced', async () => {
+    const h = new Harness();
+    const q = makeQueue(h);
+    await q.enqueue('labour_create', labourPayload());
+    h.loseNextAnswer('drop-after-commit');
+    await q.flush();
+    h.server.failNextWrites(409, 1, 'The pay period for this date is closed', 'PAY_PERIOD_CLOSED');
     await q.flush();
     assert.equal(only(h).state, 'synced');
     assert.equal(h.server.labour.length, 1);

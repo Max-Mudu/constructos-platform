@@ -1005,7 +1005,13 @@ export class OfflineQueue {
       case 'conflict': {
         if (c.code !== undefined && !DUPLICATE_CODES.has(c.code)) {
           // Another kind of conflict (for example a closed period): the
-          // server's reason is what the user needs.
+          // server's reason is what the user needs. A period closed after an
+          // earlier send whose answer was lost: that send may be stored.
+          if (c.code === 'PAY_PERIOD_CLOSED' && entry.type !== 'attendance_self') {
+            const check = await this.checkExisting(entry);
+            if (check.kind === 'own') return { kind: 'synced', serverId: check.serverId, already: true };
+            if (check.kind === 'unknown') return this.checkFailed(check.err);
+          }
           return { kind: 'failed', failure: { kind: 'rejected', status: 409, message: c.message } };
         }
         if (entry.type === 'attendance_self') {
