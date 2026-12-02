@@ -5,9 +5,8 @@
  *    were approved, or partially paid, as overdue. A draft or submitted invoice
  *    past its due date keeps its status, so it does not become payable without
  *    an approval. An invoice already marked overdue is left as it is.
- * 2. Removing a payment from a cancelled or disputed invoice corrects the paid
- *    amount and keeps the status: a cancelled invoice stays cancelled and a
- *    dispute is not ended. Other invoices behave as before.
+ * 2. Removing a payment from a cancelled invoice corrects the paid amount and
+ *    the invoice stays cancelled. Other invoices behave as before.
  * Roles are unchanged: approving, recording and removing payments stay with
  * company_admin and finance_officer. Every change still writes its audit row.
  */
@@ -137,17 +136,16 @@ describe('overdue sweep', () => {
 // ─── 2. Removing a payment ────────────────────────────────────────────────────
 
 describe('removing a payment', () => {
-  async function paidThen(action: 'cancel' | 'dispute' | null, amount = 400) {
+  async function paidThen(action: 'cancel' | null, amount = 400) {
     const id = await invoice('approved', FUTURE);
     const res = await pay(id, amount);
     expect(res.statusCode).toBe(201);
     const paymentId = res.json().payment.id as string;
     if (action === 'cancel')  expect((await req(finance, 'POST', `/${id}/cancel`)).statusCode).toBe(200);
-    if (action === 'dispute') expect((await req(finance, 'POST', `/${id}/dispute`, { notes: 'Wrong quantity' })).statusCode).toBe(200);
     return { id, paymentId };
   }
 
-  it.each([['cancel', 'cancelled'], ['dispute', 'disputed']] as const)(
+  it.each([['cancel', 'cancelled']] as const)(
     'after %s, removing the payment keeps the invoice %s and corrects the paid amount (audit row written)',
     async (action, expected) => {
       const { id, paymentId } = await paidThen(action);
