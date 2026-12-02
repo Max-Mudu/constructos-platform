@@ -55,6 +55,15 @@ export function budgetTotalsByCurrency(
   });
 }
 
+/** "1000.00 KES + 20.00 USD": one amount per currency; "0.00" when there is nothing. */
+export function formatBudgetTotals(
+  totals: BudgetCurrencyTotal[],
+  key: 'totalBudgeted' | 'totalSpent' | 'totalRemaining',
+): string {
+  if (totals.length === 0) return '0.00';
+  return totals.map((t) => `${t[key].toFixed(2)} ${t.currency}`).join(' + ');
+}
+
 /** The entry for `currency`, or zeros when nothing is in that currency. */
 export function budgetTotalsFor(totals: BudgetCurrencyTotal[], currency: string): BudgetCurrencyTotal {
   return totals.find((t) => t.currency === currency)

@@ -130,6 +130,25 @@ describe('dashboard budget figures', () => {
   });
 });
 
+describe('reports', () => {
+  it('budget report and Project Health give one amount per currency', async () => {
+    const budget = await createTestBudget(companyId, projectId, { currency: 'KES' });
+    await line(budget.id, 'KES', 1000000, 600000);
+    await line(budget.id, 'USD', 10000, 2500);
+
+    const report = (await get('/reports/budget')).json().report;
+    const summary = Object.fromEntries((report.summary as Array<{ label: string; value: string }>).map((s) => [s.label, s.value]));
+    expect(summary['Total Budgeted']).toBe('1000000.00 KES + 10000.00 USD');
+    expect(summary['Total Spent']).toBe('600000.00 KES + 2500.00 USD');
+    expect(summary['Total Remaining']).toBe('400000.00 KES + 7500.00 USD');
+
+    const health = (await get('/reports/project-health')).json().report;
+    const row = health.rows[0] as string[];
+    expect(row[health.columns.indexOf('Budget')]).toBe('1000000.00 KES + 10000.00 USD');
+    expect(row[health.columns.indexOf('Spent')]).toBe('600000.00 KES + 2500.00 USD');
+  });
+});
+
 describe('budgetTotalsByCurrency', () => {
   it('puts the given currency first, then the rest by code, and adds exactly', () => {
     const totals = budgetTotalsByCurrency([

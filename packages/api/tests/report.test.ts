@@ -215,9 +215,9 @@ describe('GET /reports/budget', () => {
     expect(report.rows).toHaveLength(2);
     const summaryMap: Record<string, string> = {};
     for (const s of report.summary) summaryMap[s.label] = s.value;
-    expect(summaryMap['Total Budgeted']).toBe('150000.00');
-    expect(summaryMap['Total Spent']).toBe('100000.00');
-    expect(summaryMap['Total Remaining']).toBe('50000.00');
+    expect(summaryMap['Total Budgeted']).toBe('150000.00 USD');
+    expect(summaryMap['Total Spent']).toBe('100000.00 USD');
+    expect(summaryMap['Total Remaining']).toBe('50000.00 USD');
   });
 
   it('returns 403 for contractor role', async () => {

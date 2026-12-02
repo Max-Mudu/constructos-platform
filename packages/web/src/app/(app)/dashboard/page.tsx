@@ -350,8 +350,12 @@ export default function DashboardPage() {
   // byCurrency is optional (older API builds do not send it); the other budget
   // fields decide whether the widget is shown.
   const { byCurrency: budgetByCurrency, ...budgetCore } = stats.budget;
-  const budgetStats   = allPresent(budgetCore)     ? budgetCore     : null;
-  const budgetOtherNote = budgetByCurrency ? otherCurrenciesNote(budgetByCurrency, user.currency, MONEY_COMPACT) : null;
+  // The widget shows one currency (the company's, or the first one in use);
+  // the others are listed below it.
+  const budgetMain     = budgetByCurrency?.[0];
+  const budgetCurrency = budgetMain?.currency ?? user.currency;
+  const budgetStats    = allPresent(budgetCore) ? { ...budgetCore, ...budgetMain } : null;
+  const budgetOtherNote = budgetByCurrency ? otherCurrenciesNote(budgetByCurrency, budgetCurrency, MONEY_COMPACT) : null;
   const thisMonthCost = stats.labour.thisMonthCost;
 
   // ── Top KPI strip (role-based selection) ──────────────────────────────────
@@ -587,18 +591,18 @@ export default function DashboardPage() {
         {canManage && budgetStats && (
           <Widget title="Budget" href="/budget">
             <div className="grid grid-cols-3 gap-2 mb-4">
-              <MiniStat label="Budgeted" value={formatMoney(budgetStats.totalBudgeted, user.currency, MONEY_COMPACT)} />
-              <MiniStat label="Spent"    value={formatMoney(budgetStats.totalSpent, user.currency, MONEY_COMPACT)}    valueClass={budgetStats.overspendCount > 0 ? 'text-red-500' : 'text-foreground'} />
+              <MiniStat label="Budgeted" value={formatMoney(budgetStats.totalBudgeted, budgetCurrency, MONEY_COMPACT)} />
+              <MiniStat label="Spent"    value={formatMoney(budgetStats.totalSpent, budgetCurrency, MONEY_COMPACT)}    valueClass={budgetStats.overspendCount > 0 ? 'text-red-500' : 'text-foreground'} />
               <MiniStat
                 label="Remaining"
-                value={formatMoney(budgetStats.totalRemaining, user.currency, MONEY_COMPACT)}
+                value={formatMoney(budgetStats.totalRemaining, budgetCurrency, MONEY_COMPACT)}
                 valueClass={budgetStats.totalRemaining < 0 ? 'text-red-500' : 'text-emerald-600'}
               />
             </div>
 
             {budgetOtherNote && (
               <p className="mb-3 text-xs text-muted-foreground">
-                Figures in {user.currency}. Other currencies: {budgetOtherNote}
+                Figures in {budgetCurrency}. Other currencies: {budgetOtherNote}
               </p>
             )}
 

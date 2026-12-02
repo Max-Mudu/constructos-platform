@@ -61,6 +61,7 @@ function BudgetCard({ budget }: { budget: BudgetListItem }) {
   const totalSpent    = main.totalSpent;
   const remaining     = main.totalRemaining;
   const overspend     = totalSpent > totalBudgeted;
+  const anyOverspend  = byCurrency.some((t) => t.totalSpent > t.totalBudgeted);
   const pct           = totalBudgeted > 0 ? Math.min((totalSpent / totalBudgeted) * 100, 100) : 0;
 
   return (
@@ -114,7 +115,7 @@ function BudgetCard({ budget }: { budget: BudgetListItem }) {
         </div>
       </div>
 
-      {overspend && (
+      {anyOverspend && (
         <div className="mt-3 flex items-center gap-1.5 rounded-lg bg-red-500/10 px-2.5 py-1.5 text-xs font-medium text-red-600">
           <AlertTriangle className="h-3.5 w-3.5 flex-shrink-0" />
           Overspend detected

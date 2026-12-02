@@ -47,7 +47,12 @@ export function totalsFor(totals: BudgetCurrencyTotal[], currency: string): Budg
     ?? { currency, totalBudgeted: 0, totalSpent: 0, totalRemaining: 0 };
 }
 
-/** "KES 50,000 budgeted · KES 60,000 spent" for each currency other than `main`, joined with "; ". */
+/** Share of the budget spent, in percent; null when nothing is budgeted (no reliable figure). */
+export function utilisation(t: BudgetCurrencyTotal): number | null {
+  return t.totalBudgeted > 0 ? Math.round((t.totalSpent / t.totalBudgeted) * 100) : null;
+}
+
+/** "KES 50,000 budgeted · KES 60,000 spent (120% used)" for each currency other than `main`, joined with "; ". */
 export function otherCurrenciesNote(
   totals: BudgetCurrencyTotal[],
   main: string,
@@ -56,7 +61,7 @@ export function otherCurrenciesNote(
   const others = totals.filter((t) => t.currency !== main);
   if (others.length === 0) return null;
   return others
-    .map((t) => `${formatMoney(t.totalBudgeted, t.currency, options)} budgeted · ${formatMoney(t.totalSpent, t.currency, options)} spent`)
+    .map((t) => `${formatMoney(t.totalBudgeted, t.currency, options)} budgeted · ${formatMoney(t.totalSpent, t.currency, options)} spent${utilisation(t) === null ? '' : ` (${utilisation(t)}% used)`}`)
     .join('; ');
 }
 
