@@ -9,7 +9,7 @@
  *     --company-name "Example Builders Ltd" --currency KES \
  *     --country Kenya --timezone Africa/Nairobi \
  *     --admin-email admin@example.com --admin-first-name Ada --admin-last-name Admin \
- *     --confirm-production
+ *     --confirm-database <host:port/name> --confirm-production
  *
  * (Development: `npx tsx src/scripts/create-first-company.ts ...`.)
  *
@@ -23,14 +23,19 @@
  *    not set a password yet (the previous link stops working).
  *  - It refuses to create a company when any company already exists, unless
  *    --allow-existing-companies is given.
+ *  - It always shows the target database as host:port/name (never the user,
+ *    password or options) and changes nothing unless --confirm-database
+ *    repeats exactly that text, whatever NODE_ENV is.
  *  - With NODE_ENV=production it refuses to run without --confirm-production,
- *    and refuses to create the account while SMTP_HOST is unset or APP_URL is
- *    not https (the administrator could not receive a working link).
- *  - --dry-run checks everything and writes nothing.
+ *    and refuses to issue a setup link (first or re-sent) while SMTP_HOST is
+ *    unset or APP_URL is not https. Nothing is changed in that case.
+ *  - --dry-run checks everything and writes nothing; it does not need
+ *    --confirm-database and shows the value to pass.
  *
  * Exit codes: 0 done or nothing to do; 1 refused (conflict with existing
- * data); 2 invalid arguments or unconfirmed production run; 3 the account
- * exists but the setup email could not be sent.
+ * data) or failed unexpectedly; 2 invalid arguments, or an unconfirmed
+ * database or production run; 3 the account exists but the setup email could
+ * not be sent.
  */
 import 'dotenv/config';
 import { z } from 'zod';
@@ -56,6 +61,8 @@ export interface CliDeps {
   isProduction:      boolean;
   smtpConfigured:    boolean;
   appUrl:            string;
+  /** Only its host, port and database name are ever shown. */
+  databaseUrl:       string;
   /** Resolves true when SMTP accepted the message; rejects on delivery failure. */
   sendSetupEmail:    (to: string, link: string) => Promise<boolean>;
 }
@@ -65,6 +72,7 @@ function defaultDeps(): CliDeps {
     isProduction:   env.isProduction,
     smtpConfigured: env.SMTP_HOST.trim() !== '',
     appUrl:         env.APP_URL,
+    databaseUrl:    env.DATABASE_URL,
     sendSetupEmail: (to, link) => emailService.sendAccountSetupEmail(to, link),
   };
 }
@@ -72,6 +80,7 @@ function defaultDeps(): CliDeps {
 export const USAGE = [
   'Usage: create-first-company --company-name <name> --currency <ISO 4217 code>',
   '         --admin-email <email> --admin-first-name <name> --admin-last-name <name>',
+  '         --confirm-database <host:port/name>   (not needed with --dry-run, which shows the value)',
   '         [--country <name>] [--timezone <IANA zone>]',
   '         [--dry-run] [--resend-setup-email] [--allow-existing-companies] [--confirm-production]',
 ].join('\n');
@@ -84,6 +93,7 @@ const VALUE_FLAGS = {
   '--admin-email':      'adminEmail',
   '--admin-first-name': 'adminFirstName',
   '--admin-last-name':  'adminLastName',
+  '--confirm-database': 'confirmDatabase',
 } as const;
 
 const SWITCHES = {
@@ -111,6 +121,7 @@ const optionsSchema = z.object({
     .refine((v) => v === v.toLowerCase(), 'must be written in lower case'),
   adminFirstName: z.string().trim().min(1, 'must be 1 to 100 characters').max(100, 'must be 1 to 100 characters'),
   adminLastName:  z.string().trim().min(1, 'must be 1 to 100 characters').max(100, 'must be 1 to 100 characters'),
+  confirmDatabase:        z.string().optional(),
   dryRun:                 z.boolean(),
   resendSetupEmail:       z.boolean(),
   allowExistingCompanies: z.boolean(),
@@ -130,9 +141,9 @@ export function parseArgs(argv: string[]): { options: CliOptions } | { errors: s
     const arg = argv[i]!;
     if (seen.has(arg)) { errors.push(`${arg} is given more than once`); continue; }
     seen.add(arg);
-    if (arg in SWITCHES) {
+    if (Object.hasOwn(SWITCHES, arg)) {
       raw[SWITCHES[arg as keyof typeof SWITCHES]] = true;
-    } else if (arg in VALUE_FLAGS) {
+    } else if (Object.hasOwn(VALUE_FLAGS, arg)) {
       const value = argv[i + 1];
       if (value === undefined || value.startsWith('--')) { errors.push(`${arg} needs a value`); continue; }
       raw[VALUE_FLAGS[arg as keyof typeof VALUE_FLAGS]] = value;
@@ -161,6 +172,67 @@ export function parseArgs(argv: string[]): { options: CliOptions } | { errors: s
 /** Same slug rule as self-registration (auth.service). */
 export function companySlug(name: string): string {
   return name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/(^-|-$)/g, '').substring(0, 60);
+}
+
+/**
+ * The database a connection string points at, as host:port/name. Never the
+ * user, password or query options. Null when it cannot be read.
+ */
+export function describeDatabase(databaseUrl: string): string | null {
+  try {
+    const url = new URL(databaseUrl);
+    const host = url.searchParams.get('host') ?? url.hostname;
+    const name = decodeURIComponent(url.pathname.slice(1));
+    return host && name ? `${host}:${url.port || '5432'}/${name}` : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Reasons an administrator could not receive a working setup link in production. */
+function setupLinkProblems(deps: CliDeps): string[] {
+  if (!deps.isProduction) return [];
+  const problems: string[] = [];
+  if (!deps.smtpConfigured) problems.push('SMTP_HOST is not set');
+  if (!deps.appUrl.startsWith('https://')) problems.push('APP_URL is not an https URL');
+  return problems;
+}
+
+function refuseUnusableSetupLink(deps: CliDeps): void {
+  const problems = setupLinkProblems(deps);
+  if (problems.length > 0) {
+    throw new Refusal(
+      `${problems.join(' and ')}, so the administrator could not receive a working setup link. Nothing was changed.`,
+    );
+  }
+}
+
+/** Known SMTP client error codes and what they mean to the operator. */
+const SMTP_FAILURES: Record<string, string> = {
+  EAUTH:        'the SMTP server refused the sign-in: check SMTP_USER and SMTP_PASS',
+  ENOAUTH:      'no usable SMTP sign-in: check SMTP_USER and SMTP_PASS',
+  EDNS:         'the SMTP host name could not be resolved: check SMTP_HOST',
+  ENOTFOUND:    'the SMTP host name could not be resolved: check SMTP_HOST',
+  ECONNECTION:  'could not connect to the SMTP server: check SMTP_HOST, SMTP_PORT and outbound access',
+  ECONNREFUSED: 'could not connect to the SMTP server: check SMTP_HOST, SMTP_PORT and outbound access',
+  ESOCKET:      'could not connect to the SMTP server: check SMTP_HOST, SMTP_PORT and outbound access',
+  ETIMEDOUT:    'the SMTP server did not answer in time: check SMTP_HOST, SMTP_PORT and outbound access',
+  ETLS:         'the TLS connection to the SMTP server failed: check SMTP_PORT',
+  EENVELOPE:    'the SMTP server refused the sender or recipient: check SMTP_FROM and the address',
+  EMESSAGE:     'the SMTP server refused the message',
+};
+
+/**
+ * The failure category of a setup email. email.service reports only a code,
+ * inside its own message; nothing else from the error is shown, because an
+ * SMTP response can repeat the message body.
+ */
+export function smtpFailure(err: unknown): string {
+  const message = err instanceof Error ? err.message : '';
+  const code = message.match(/\(code: ([A-Z]+)\)$/)?.[1];
+  return code !== undefined && Object.hasOwn(SMTP_FAILURES, code)
+    ? `${code}: ${SMTP_FAILURES[code]}`
+    : 'unknown cause: check the SMTP provider\'s activity log';
 }
 
 /** Serialises concurrent runs so the "no company yet" check cannot race. */
@@ -209,6 +281,9 @@ async function findExisting(options: CliOptions, slug: string) {
 async function resendSetupLink(userId: string, companyId: string, email: string, appUrl: string): Promise<SetupLink> {
   return prisma.$transaction(async (tx) => {
     await lockOnboarding(tx);
+    // Same row lock as the API's re-issue (user.service reissueSetupLink), so
+    // the two serialise and only the later link works.
+    await tx.$queryRaw`SELECT id FROM users WHERE id = ${userId} FOR UPDATE`;
     const user = await tx.user.findUniqueOrThrow({
       where:  { id: userId },
       select: { isActive: true, lastLoginAt: true },
@@ -329,9 +404,8 @@ async function deliverSetupLink(setup: SetupLink, io: CliIo, deps: CliDeps): Pro
     io.out('No setup email was sent (SMTP is not configured).');
     return EXIT.OK;
   } catch (err) {
-    const code = typeof (err as { code?: unknown })?.code === 'string' ? (err as { code: string }).code : 'unknown';
     io.err(
-      `The account exists, but the setup email could not be sent (error code: ${code}). ` +
+      `The account exists, but the setup email could not be sent (${smtpFailure(err)}). ` +
       'Fix SMTP, then run this command again with --resend-setup-email.',
     );
     return EXIT.EMAIL_FAILED;
@@ -373,6 +447,21 @@ export async function runCreateFirstCompany(
     return EXIT.USAGE;
   }
 
+  // Also before any database access, and whatever NODE_ENV is.
+  const target = describeDatabase(deps.databaseUrl);
+  if (target === null) {
+    io.err('Refused: DATABASE_URL does not name a host and a database.');
+    return EXIT.USAGE;
+  }
+  io.out(`Target database: ${target}`);
+  if (!options.dryRun && options.confirmDatabase !== target) {
+    io.err(
+      `Refused: ${options.confirmDatabase === undefined ? 'the target database is not confirmed' : '--confirm-database does not match the target database'}. ` +
+      `If this is the database you mean to change, run again with --confirm-database "${target}".`,
+    );
+    return EXIT.USAGE;
+  }
+
   try {
     const existing = await findExisting(options, slug);
 
@@ -398,6 +487,8 @@ export async function runCreateFirstCompany(
       if (!deps.smtpConfigured) {
         throw new Refusal('--resend-setup-email: SMTP is not configured, so no link could be delivered. Nothing was changed.');
       }
+      // Before the current link is invalidated.
+      refuseUnusableSetupLink(deps);
       if (options.dryRun) {
         io.out('Dry run: a new setup link would be issued and emailed. Nothing was written.');
         return EXIT.OK;
@@ -419,15 +510,7 @@ export async function runCreateFirstCompany(
     }
 
     // A production administrator must be able to receive a working link.
-    if (deps.isProduction) {
-      const problems: string[] = [];
-      if (!deps.smtpConfigured) problems.push('SMTP_HOST is not set');
-      if (!deps.appUrl.startsWith('https://')) problems.push('APP_URL is not an https URL');
-      if (problems.length > 0) {
-        io.err(`Refused: ${problems.join(' and ')}, so the administrator could not receive a working setup link. Nothing was changed.`);
-        return EXIT.REFUSED;
-      }
-    }
+    refuseUnusableSetupLink(deps);
 
     if (options.dryRun) {
       io.out(

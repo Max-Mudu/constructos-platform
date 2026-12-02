@@ -8,18 +8,23 @@
  *  - refuses when another company exists unless explicitly allowed;
  *  - refuses NODE_ENV=production without --confirm-production, and without
  *    working email settings;
+ *  - shows the target database and changes nothing until it is confirmed;
  *  - never prints the setup link, a token or a password.
  */
 import { FastifyInstance } from 'fastify';
 import { buildApp } from '../src/server';
 import { prisma } from '../src/utils/prisma';
+import { env } from '../src/utils/env';
+import { emailService } from '../src/services/email.service';
 import { clearDatabase, createTestCompany } from './helpers/fixtures';
 import {
   CliDeps,
+  describeDatabase,
   EXIT,
   parseArgs,
   runCreateFirstCompany,
   SETUP_LINK_EXPIRES_MINUTES,
+  smtpFailure,
 } from '../src/scripts/create-first-company';
 
 let app: FastifyInstance;
@@ -50,6 +55,15 @@ const ARGS = [
   '--admin-last-name', 'Admin',
 ];
 
+const TARGET = 'db.pilot.test:6543/pilot_db';
+const DB_PASSWORD = 'pw-must-not-be-shown';
+const databaseUrl = (() => {
+  const u = new URL('postgresql://db.pilot.test:6543/pilot_db?schema=public');
+  u.username = 'pilot_owner';
+  u.password = DB_PASSWORD;
+  return u.toString();
+})();
+
 /** Replaces one flag's value in ARGS. */
 function argsWith(flag: string, value: string): string[] {
   const out = [...ARGS];
@@ -65,7 +79,12 @@ interface Run {
   sent:  { to: string; link: string }[];
 }
 
+/** Runs the command with the target database confirmed. */
 async function run(argv: string[], overrides: Partial<CliDeps> = {}): Promise<Run> {
+  return runRaw([...argv, '--confirm-database', TARGET], overrides);
+}
+
+async function runRaw(argv: string[], overrides: Partial<CliDeps> = {}): Promise<Run> {
   const lines: string[] = [];
   const consoleLines: string[] = [];
   const record = (...a: unknown[]) => { consoleLines.push(a.map(String).join(' ')); };
@@ -77,6 +96,7 @@ async function run(argv: string[], overrides: Partial<CliDeps> = {}): Promise<Ru
     isProduction:   false,
     smtpConfigured: true,
     appUrl:         'https://app.pilot.test',
+    databaseUrl,
     sendSetupEmail: async (to, link) => { sent.push({ to, link }); return true; },
     ...overrides,
   };
@@ -100,6 +120,8 @@ async function counts() {
 function expectNoSecrets(r: Run) {
   expect(r.text).not.toMatch(/[0-9a-f]{32,}/i);
   expect(r.text).not.toContain('token=');
+  expect(r.text).not.toContain(DB_PASSWORD);
+  expect(r.text).not.toContain('pilot_owner');
   for (const { link } of r.sent) expect(r.text).not.toContain(tokenOf(link));
 }
 
@@ -214,6 +236,45 @@ describe('running it again', () => {
     expect(await prisma.passwordResetToken.count()).toBe(before);
   });
 
+  it('--resend-setup-email waits for a re-issue in progress, so only one link stays valid', async () => {
+    await run(ARGS);
+    const user = await prisma.user.findFirstOrThrow();
+    let resend: Promise<Run> | undefined;
+    // Stands in for the API's re-issue: it holds the user row and commits its own new token.
+    await prisma.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT id FROM users WHERE id = ${user.id} FOR UPDATE`;
+      resend = run([...ARGS, '--resend-setup-email']);
+      await new Promise((r) => setTimeout(r, 1500));
+      await tx.passwordResetToken.updateMany({ where: { userId: user.id, usedAt: null }, data: { usedAt: new Date() } });
+      await tx.passwordResetToken.create({
+        data: { userId: user.id, tokenHash: 'other-reissue', expiresAt: new Date(Date.now() + 3_600_000) },
+      });
+    });
+    expect((await resend!).code).toBe(EXIT.OK);
+    const live = await prisma.passwordResetToken.findMany({ where: { usedAt: null } });
+    expect(live).toHaveLength(1);
+    expect(live[0]!.tokenHash).not.toBe('other-reissue');
+  });
+
+  it('in production, --resend-setup-email without an https APP_URL is refused and the current link keeps working', async () => {
+    const first = await run(ARGS);
+    const before = await counts();
+    for (const extra of [[], ['--dry-run']]) {
+      const r = await run([...ARGS, '--resend-setup-email', '--confirm-production', ...extra], {
+        isProduction: true, appUrl: 'http://app.pilot.test',
+      });
+      expect(r.code).toBe(EXIT.REFUSED);
+      expect(r.text).toContain('APP_URL is not an https URL');
+      expect(r.sent).toHaveLength(0);
+    }
+    expect(await counts()).toEqual(before);
+    const reset = await app.inject({
+      method: 'POST', url: '/api/v1/auth/reset-password',
+      payload: { token: tokenOf(first.sent[0]!.link), password: 'ChosenPass1!' },
+    });
+    expect(reset.statusCode).toBe(200);
+  });
+
   it('--resend-setup-email is refused while SMTP is not configured, and keeps the current link', async () => {
     await run(ARGS);
     const r = await run([...ARGS, '--resend-setup-email'], { smtpConfigured: false });
@@ -294,6 +355,38 @@ describe('production', () => {
   });
 });
 
+describe('target database', () => {
+  const NOTHING = { companies: 0, users: 0, tokens: 0, audits: 0 };
+
+  it.each([
+    ['not confirmed', []],
+    ['confirmed with another name', ['--confirm-database', 'db.pilot.test:6543/other_db']],
+    ['confirmed without the host', ['--confirm-database', 'pilot_db']],
+  ])('%s: shows host, port and name only, and writes nothing', async (_label, extra) => {
+    const r = await runRaw([...ARGS, ...extra]);
+    expect(r.code).toBe(EXIT.USAGE);
+    expect(r.text).toContain(`Target database: ${TARGET}`);
+    expectNoSecrets(r);
+    expect(r.sent).toHaveLength(0);
+    expect(await counts()).toEqual(NOTHING);
+  });
+
+  it('a dry run needs no confirmation and shows the target', async () => {
+    const r = await runRaw([...ARGS, '--dry-run']);
+    expect(r.code).toBe(EXIT.OK);
+    expect(r.text).toContain(`Target database: ${TARGET}`);
+    expectNoSecrets(r);
+    expect(await counts()).toEqual(NOTHING);
+  });
+
+  it('describes a connection string without its credentials', () => {
+    expect(describeDatabase(databaseUrl)).toBe(TARGET);
+    expect(describeDatabase('postgresql://localhost/plain')).toBe('localhost:5432/plain');
+    expect(describeDatabase('postgresql://localhost')).toBeNull();
+    expect(describeDatabase('not a url')).toBeNull();
+  });
+});
+
 describe('dry run', () => {
   it('checks everything and writes nothing', async () => {
     const r = await run([...ARGS, '--dry-run']);
@@ -316,18 +409,38 @@ describe('email delivery', () => {
     expect(await prisma.user.count()).toBe(1);
   });
 
-  it('a delivery failure keeps the account, exits 3 and prints the error code only', async () => {
+  it('a real delivery failure keeps the account, exits 3 and names the failure category', async () => {
+    // The real email service, pointed at a local port where nothing listens.
+    const saved = { host: env.SMTP_HOST, port: env.SMTP_PORT };
+    let link = '';
+    try {
+      env.SMTP_HOST = '127.0.0.1';
+      env.SMTP_PORT = 9;
+      const r = await run(ARGS, {
+        sendSetupEmail: (to, l) => { link = l; return emailService.sendAccountSetupEmail(to, l); },
+      });
+      expect(r.code).toBe(EXIT.EMAIL_FAILED);
+      expect(r.text).toMatch(/E[A-Z]+: could not connect to the SMTP server/);
+      expectNoSecrets(r);
+      expect(r.text).not.toContain(tokenOf(link));
+      expect(await prisma.user.count()).toBe(1);
+    } finally {
+      env.SMTP_HOST = saved.host;
+      env.SMTP_PORT = saved.port;
+    }
+  });
+
+  it('an unrecognised failure never repeats the error text', async () => {
     let link = '';
     const r = await run(ARGS, {
-      sendSetupEmail: async (_to, l) => {
-        link = l;
-        throw Object.assign(new Error(`smtp said: ${l}`), { code: 'ECONNREFUSED' });
-      },
+      sendSetupEmail: async (_to, l) => { link = l; throw new Error(`smtp said: ${l}`); },
     });
     expect(r.code).toBe(EXIT.EMAIL_FAILED);
-    expect(r.text).toContain('ECONNREFUSED');
+    expect(r.text).toContain('unknown cause');
+    expectNoSecrets(r);
     expect(r.text).not.toContain(tokenOf(link));
-    expect(await prisma.user.count()).toBe(1);
+    expect(smtpFailure(new Error('x (code: EAUTH)'))).toContain('refused the sign-in');
+    expect(smtpFailure(new Error('x (code: SECRETVALUE)'))).not.toContain('SECRETVALUE');
   });
 });
 
@@ -349,6 +462,7 @@ describe('arguments', () => {
     ['an email with capitals', argsWith('--admin-email', 'Admin@pilot.test'), 'lower case'],
     ['an unknown time zone', argsWith('--timezone', 'Mars/Olympus'), '--timezone'],
     ['an unknown flag', [...ARGS, '--force'], 'unknown argument: --force'],
+    ['a word that is not a flag', [...ARGS, 'toString'], 'unknown argument'],
     ['a repeated flag', [...ARGS, '--currency', 'USD'], 'more than once'],
     ['a flag without its value', [...ARGS.slice(0, -1)], '--admin-last-name needs a value'],
   ])('rejects %s with exit 2 and writes nothing', async (_label, argv, message) => {
