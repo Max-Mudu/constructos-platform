@@ -18,6 +18,7 @@ import {
   Bell, ClipboardCheck, PieChart, Ban, Activity,
 } from 'lucide-react';
 import { cn, formatMoney } from '@/lib/utils';
+import { otherCurrenciesNote } from '@/lib/budget-figures';
 import { formatMonthLabourCost } from '@/lib/workflows-labour';
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
@@ -346,7 +347,11 @@ export default function DashboardPage() {
 
   // ── Financial blocks (null when the API withholds them) ───────────────────
   const invoiceStats  = allPresent(stats.invoices) ? stats.invoices : null;
-  const budgetStats   = allPresent(stats.budget)   ? stats.budget   : null;
+  // byCurrency is optional (older API builds do not send it); the other budget
+  // fields decide whether the widget is shown.
+  const { byCurrency: budgetByCurrency, ...budgetCore } = stats.budget;
+  const budgetStats   = allPresent(budgetCore)     ? budgetCore     : null;
+  const budgetOtherNote = budgetByCurrency ? otherCurrenciesNote(budgetByCurrency, user.currency, MONEY_COMPACT) : null;
   const thisMonthCost = stats.labour.thisMonthCost;
 
   // ── Top KPI strip (role-based selection) ──────────────────────────────────
@@ -590,6 +595,12 @@ export default function DashboardPage() {
                 valueClass={budgetStats.totalRemaining < 0 ? 'text-red-500' : 'text-emerald-600'}
               />
             </div>
+
+            {budgetOtherNote && (
+              <p className="mb-3 text-xs text-muted-foreground">
+                Figures in {user.currency}. Other currencies: {budgetOtherNote}
+              </p>
+            )}
 
             {budgetStats.totalBudgeted > 0 && (
               <div className="mb-4">

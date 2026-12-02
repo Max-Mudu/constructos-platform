@@ -6,6 +6,7 @@ import Link from 'next/link';
 import { budgetApi, ApiError } from '@/lib/api';
 import { Budget, BudgetSummary, BudgetLineItem, BudgetCategory, VariationOrder } from '@/lib/types';
 import { useAuthStore } from '@/store/auth.store';
+import { otherCurrenciesNote } from '@/lib/budget-figures';
 import { PageHeader } from '@/components/ui/PageHeader';
 import { Badge } from '@/components/ui/Badge';
 import { Button } from '@/components/ui/Button';
@@ -61,9 +62,13 @@ function CategoryRow({
   currency: string;
 }) {
   const [open, setOpen] = useState(false);
-  const budgeted  = items.reduce((s, li) => s + Number(li.budgetedAmount),  0);
-  const committed = items.reduce((s, li) => s + Number(li.committedAmount), 0);
-  const spent     = items.reduce((s, li) => s + Number(li.actualSpend),     0);
+  // The category figures cover the lines in the budget's currency; a line in
+  // another currency is listed below with its own currency, never added in.
+  const inCurrency = items.filter((li) => (li.currency || currency) === currency);
+  const otherCurrencyCount = items.length - inCurrency.length;
+  const budgeted  = inCurrency.reduce((s, li) => s + Number(li.budgetedAmount),  0);
+  const committed = inCurrency.reduce((s, li) => s + Number(li.committedAmount), 0);
+  const spent     = inCurrency.reduce((s, li) => s + Number(li.actualSpend),     0);
   const remaining = budgeted - spent;
   const variance  = budgeted - spent;
   const { pct, color } = pctBar(spent, budgeted);
@@ -80,6 +85,11 @@ function CategoryRow({
         </div>
         <div className="flex-1 min-w-0">
           <p className="text-sm font-semibold text-foreground">{meta.label}</p>
+          {otherCurrencyCount > 0 && (
+            <p className="text-xs text-muted-foreground">
+              {otherCurrencyCount} line item{otherCurrencyCount !== 1 ? 's' : ''} in another currency, not included in these figures
+            </p>
+          )}
           <div className="mt-1 h-1.5 rounded-full bg-muted overflow-hidden">
             <div className={`h-full rounded-full ${color}`} style={{ width: `${pct}%` }} />
           </div>
@@ -108,7 +118,7 @@ function CategoryRow({
       {open && (
         <div className="border-t border-border divide-y divide-border">
           {items.map((li) => (
-            <LineItemRow key={li.id} item={li} currency={currency} />
+            <LineItemRow key={li.id} item={li} currency={li.currency || currency} />
           ))}
         </div>
       )}
@@ -388,6 +398,15 @@ export default function BudgetDetailPage() {
           valueClassName={summary.totalRemaining < 0 ? 'text-red-500' : 'text-emerald-600'}
         />
       </div>
+
+      {/* Line items in other currencies are never added to the figures above */}
+      {summary.byCurrency && otherCurrenciesNote(summary.byCurrency, budget.currency) && (
+        <Alert>
+          <AlertDescription>
+            The figures above are in {budget.currency}. Line items in other currencies: {otherCurrenciesNote(summary.byCurrency, budget.currency)}.
+          </AlertDescription>
+        </Alert>
+      )}
 
       {/* Adjusted budget (if variations exist) */}
       {budget.variationOrders.some((v) => v.status === 'approved') && (
