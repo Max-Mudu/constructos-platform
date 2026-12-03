@@ -1,0 +1,10 @@
+# Part 4 of 4: a company admin reopened the period (smoke.sh, through the
+# API). Retry now saves the entry.
+appId: com.constructos.app
+---
+- tapOn: "Retry Neema Period.*"
+- extendedWaitUntil:
+    visible: ".*offline entr.* synced"
+    timeout: 60000
+- assertNotVisible: "Not synced . Labour"
+- takeScreenshot: period-04-saved-after-reopen

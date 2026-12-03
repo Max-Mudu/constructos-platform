@@ -7,10 +7,8 @@
 # log-out dialog asks its plain question instead of warning about unsynced
 # entries. The dialog is cancelled; the supervisor stays signed in.
 #
-# On main before the durable offline queue (PF-28) the app's retry of an
-# entry that is already on the server is refused and the entry stays queued
-# until it is dropped after 5 tries: smoke.sh reports this flow separately
-# until that change is merged.
+# Needs the durable offline queue (PF-28): before it, the retry of an entry
+# already on the server was refused and the entry stayed queued.
 appId: com.constructos.app
 ---
 - assertVisible: "Labour, tab.*"

@@ -18,12 +18,16 @@
 #                         (project manager), 12 partial acceptance of a
 #                         delivery (site supervisor), both confirmed through
 #                         the API, and 18 an inactive worker is not offered
-#                         for new attendance or labour
+#                         for new attendance or labour; 22 disputed invoices
+#                         per currency
+#   SUITE=offline         01, then 14 weak network (an answer that arrives
+#                         after the app gave up), 19 a rejected offline
+#                         entry, 20 offline restart, log-out and second
+#                         user, 21 a late entry for a closed pay period
 #   SUITE=sessions        01, then with 2-minute access tokens: 09a sign-in
 #                         and restart, 13 background and foreground with an
-#                         expired token, 14 weak network (an answer that
-#                         arrives after the app gave up), 15 a signed-out
-#                         session's token replayed (app stays signed in),
+#                         expired token, 15 a signed-out session's token
+#                         replayed (app stays signed in),
 #                         16 refresh-token reuse (app signed out), 17 password
 #                         reset (app signed out, old password refused, new one
 #                         works, logout survives a restart)
@@ -60,7 +64,7 @@ maestro_run() {
     --debug-output "$OUT/maestro/$1" --flatten-debug-output \
     -e SMOKE_EMAIL="$SMOKE_EMAIL" -e SMOKE_PASSWORD="$SMOKE_PASSWORD" \
     -e PM_EMAIL="${PM_EMAIL:-}" -e SUP_EMAIL="${SUP_EMAIL:-}" \
-    -e NEW_PASSWORD="${NEW_PASSWORD:-}" \
+    -e NEW_PASSWORD="${NEW_PASSWORD:-}" -e ENTRY_DATE="${ENTRY_DATE:-}" \
     "$HERE/maestro/$1.yaml"
 }
 
@@ -572,18 +576,26 @@ business_flows() {
   else
     skip_flow 18-inactive-worker "the inactive worker could not be set up"
   fi
+
+  # 22: disputed invoices, per currency and apart from Outstanding.
+  check dashboard-figures ci dashboard-check
+  if check invoice-dispute ci invoice-dispute-check; then
+    fresh_install "22: the company admin signs in on a new install"
+    wait_for_fast_api 22-invoice-dispute || true
+    run_flow 22-invoice-dispute
+  else
+    skip_flow 22-invoice-dispute "the invoices or their figures were not as expected"
+  fi
 }
 
-# ── Sessions suite (flows 13 to 17) ──────────────────────────────────────────
-
-KNOWN_NOTE_14b="on main before PF-28 the app's retry of an entry the server already saved is refused (500) and the entry stays queued until it is dropped after 5 tries; PF-28 (PR 99) marks it synced"
+# ── Offline suite (14, 19 to 21) and sessions suite (13, 15 to 17) ──────────────────────────────────────────
 
 # One outage: stops the API, runs a flow, starts the API again.
 outage_flow() {
   local rc=0
   api_stop
   run_flow "$1" || rc=1
-  if ! api_start JWT_EXPIRES_IN=120s; then
+  if ! api_start; then
     echo "::error::The API did not come back after the outage"
     failed="$failed api-restart-after-$1"
     rc=1
@@ -595,7 +607,6 @@ outage_flow() {
 # entry survives a restart and a log-out, is neither shown to nor sent by a
 # second user, and is sent once when its owner signs in again.
 offline_owner_flows() {
-  check dashboard-figures ci dashboard-check
   if check rejected-worker ci worker-add --first Baraka --last Reject --trade Welder \
      && run_flow 19a-rejected-prepare \
      && check rejected-deactivate ci worker-deactivate --first Baraka; then
@@ -622,9 +633,62 @@ offline_owner_flows() {
   fi
 }
 
+# 21: an entry saved offline for a pay period closed meanwhile is refused with
+# the reason shown, and can be sent once a company admin has reopened it.
+pay_period_flows() {
+  ENTRY_DATE="$(date -u -v-2d +%F)"
+  if check period-worker ci worker-add --first Neema --last Period --trade Driver \
+     && run_flow 21a-period-prepare \
+     && check period-close ci pay-period --action close --through "$ENTRY_DATE" \
+     && outage_flow 21b-period-queue; then
+    run_flow 21c-period-rejected
+    check period-nothing-saved ci worker-labour --first Neema --expect 0
+    if check period-reopen ci pay-period --action reopen --through none; then
+      run_flow 21d-period-reopened
+      check period-saved-once ci worker-labour --first Neema --expect 1 --hold 15 --by-supervisor yes
+    else
+      skip_flow 21d-period-reopened "the period could not be reopened"
+    fi
+  else
+    skip_flow 21c-period-rejected "the late entry could not be prepared"
+    skip_flow 21d-period-reopened "the late entry could not be prepared"
+  fi
+}
+
+weak_network_flows() {
+  local since
+  # 14: weak network, an answer that arrives after the app gave up.
+  since="$(now_iso)"
+  printf '%s\n' '{"id":"labour-lost-answer","method":"POST","path":"/labour$","delayMs":20000,"count":1}' \
+    > "$RUNNER_TEMP/weak-network.json"
+  echo "Weak network on: the API holds back its next labour answer for 20 s"
+  wait_for_fast_api 14a-weak-labour || true
+  if run_flow 14a-weak-labour; then
+    check weak-saved-on-server ci labour-count --expect 1 --wait 30
+    rm -f "$RUNNER_TEMP/weak-network.json"
+    echo "Weak network off at $(now_iso)"
+    check weak-answer-held-back grep -q '"ev":"delayed"' "$TIMING"
+    background_and_foreground
+    background_and_foreground
+    check weak-no-duplicate ci labour-count --expect 1 --hold 20
+    ci served --log "$TIMING" --since "$since" --method POST --path '/labour$' --status any || true
+    run_flow 14b-weak-queue-empty
+  else
+    rm -f "$RUNNER_TEMP/weak-network.json"
+    skip_flow 14b-weak-queue-empty "nothing was kept by the app"
+  fi
+}
+
+offline_suite() {
+  fresh_install "offline suite: the site supervisor signs in on a new install"
+  weak_network_flows
+  offline_owner_flows
+  pay_period_flows
+}
+
 sessions_suite() {
   local since pid_before pid_after rest
-  rest="13-background-resume 14a-weak-labour 14b-weak-queue-empty 15-ended-session-quiet 16-reuse-signed-out 17-reset-revoked"
+  rest="13-background-resume 15-ended-session-quiet 16-reuse-signed-out 17-reset-revoked"
   echo "::group::Restart the API with 2-minute access tokens"
   api_stop
   if ! api_start JWT_EXPIRES_IN=120s; then
@@ -654,29 +718,6 @@ sessions_suite() {
   echo "App process before the background: ${pid_before:-none}; after the flow: ${pid_after:-none}"
   check bg-same-process test -n "$pid_before" -a "$pid_before" = "$pid_after"
   check bg-token-refreshed ci refreshed --log "$TIMING" --since "$since"
-
-  # 14: weak network, an answer that arrives after the app gave up.
-  since="$(now_iso)"
-  printf '%s\n' '{"id":"labour-lost-answer","method":"POST","path":"/labour$","delayMs":20000,"count":1}' \
-    > "$RUNNER_TEMP/weak-network.json"
-  echo "Weak network on: the API holds back its next labour answer for 20 s"
-  wait_for_fast_api 14a-weak-labour || true
-  if run_flow 14a-weak-labour; then
-    check weak-saved-on-server ci labour-count --expect 1 --wait 30
-    rm -f "$RUNNER_TEMP/weak-network.json"
-    echo "Weak network off at $(now_iso)"
-    check weak-answer-held-back grep -q '"ev":"delayed"' "$TIMING"
-    background_and_foreground
-    background_and_foreground
-    check weak-no-duplicate ci labour-count --expect 1 --hold 20
-    ci served --log "$TIMING" --since "$since" --method POST --path '/labour$' --status any || true
-    run_flow 14b-weak-queue-empty
-  else
-    rm -f "$RUNNER_TEMP/weak-network.json"
-    skip_flow 14b-weak-queue-empty "nothing was kept by the app"
-  fi
-
-  offline_owner_flows
 
   # 15: a signed-out session's refresh token presented again.
   check ended-session-replay ci ended-session-replay
@@ -733,6 +774,10 @@ if [ "${SIGNING:-}" = "disabled" ]; then
   # unsigned build installs, launches and reaches the login screen.
   echo "::notice::Signing disabled: launch flow only. Sign-in needs the keychain entitlement an unsigned build does not have; the adhoc jobs cover it."
   regression_suite "01-launch"
+elif [ "$SUITE" = offline ]; then
+  regression_suite "01-launch"
+  offline_suite
+  latency_report
 elif [ "$SUITE" = sessions ]; then
   regression_suite "01-launch"
   sessions_suite

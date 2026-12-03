@@ -20,6 +20,7 @@
 //   refreshed        --log FILE --since ISO [--refused yes]  401 then refresh 200 (or refresh refused)
 //   worker-add --first N --last N --trade T | worker-deactivate --first N
 //   worker-labour --first N --expect N [--hold S] [--by-supervisor yes] | dashboard-check
+//   pay-period --action close|reopen --through YYYY-MM-DD|none | invoice-dispute-check
 //   inactive-worker-setup                                    an inactive worker on the site; bookings refused 422
 // Env: API_ORIGIN (default http://localhost:3001)
 import { readFileSync } from 'node:fs';
@@ -543,6 +544,63 @@ const commands = {
       if (!text.includes(`"${key}"`)) throw new Error(`the dashboard does not send ${key}`);
     }
     console.log('DASHBOARD CHECK passed');
+  },
+
+  // ── Pay period (flow 21) ──────────────────────────────────────────────────
+  // --action close|reopen --through YYYY-MM-DD|none, as the company admin.
+  async 'pay-period'() {
+    const admin = await login(creds.SMOKE_EMAIL, 'admin');
+    const lockedThrough = opt.through === 'none' ? null : opt.through;
+    const res = await fetch(`${API}/pay-period-lock/${opt.action}`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${admin}` },
+      body: JSON.stringify({ lockedThrough, reason: 'iOS CI flow 21' }),
+    });
+    console.log(`Pay period ${opt.action} (${opt.through}): HTTP ${res.status}`);
+    if (res.status !== 200) throw new Error(`pay period ${opt.action}: HTTP ${res.status}`);
+    const { lock } = await res.json();
+    if ((lock.lockedThrough ?? null) !== lockedThrough) throw new Error(`closed up to ${lock.lockedThrough}, expected ${lockedThrough}`);
+    console.log('PAY PERIOD passed');
+  },
+
+  // ── Disputed invoices per currency (flow 22) ──────────────────────────────
+  // Creates the three invoices, then checks dashboard and invoice summary.
+  async 'invoice-dispute-check'() {
+    const admin = await login(creds.SMOKE_EMAIL, 'admin');
+    const post = async (path, body, what) => {
+      const res = await fetch(`${API}/invoices${path}`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${admin}` },
+        body: JSON.stringify(body),
+      });
+      if (res.status !== 200 && res.status !== 201) throw new Error(`${what}: HTTP ${res.status}`);
+      return res.json();
+    };
+    const due = new Date(Date.parse(fx.date) + 30 * 86400000).toISOString().slice(0, 10);
+    for (const [invoiceNumber, currency, total, paid] of [
+      ['CI-DISP-KES', 'KES', 1000, 250], ['CI-DISP-USD', 'USD', 200, 50], ['CI-OWED-KES', 'KES', 500, 0],
+    ]) {
+      const { invoice } = await post('', {
+        projectId: fx.projectId, invoiceNumber, vendorName: 'CI Vendor', vendorType: 'supplier',
+        issueDate: fx.date, dueDate: due, subtotal: total, totalAmount: total, currency,
+      }, `create ${invoiceNumber}`);
+      await post(`/${invoice.id}/approve`, {}, `approve ${invoiceNumber}`);
+      if (paid) {
+        await post(`/${invoice.id}/payments`, { amount: paid, paymentDate: fx.date, method: 'bank_transfer' }, `pay ${invoiceNumber}`);
+        await post(`/${invoice.id}/dispute`, { notes: 'iOS CI flow 22' }, `dispute ${invoiceNumber}`);
+      }
+    }
+    const { summary } = await get('/invoices/summary', admin, 'invoice summary');
+    const dash = await get('/dashboard', admin, 'dashboard');
+    const invoices = (dash.stats ?? dash.dashboard ?? dash).invoices;
+    const want = { KES: [500, 750], USD: [0, 150] };
+    for (const [where, rows] of [['summary', summary.byCurrency], ['dashboard', invoices?.byCurrency]]) {
+      if (!Array.isArray(rows) || rows.length !== 2) throw new Error(`${where}: expected 2 currencies, found ${rows?.length}`);
+      for (const r of rows) {
+        const [outstanding, inDispute] = want[r.currency] ?? [];
+        console.log(`${where}: ${r.currency} outstanding ${r.outstanding}, in dispute ${r.inDispute}`);
+        if (r.outstanding !== outstanding || r.inDispute !== inDispute) throw new Error(`${where} ${r.currency}: expected outstanding ${outstanding}, in dispute ${inDispute}`);
+      }
+    }
+    console.log('INVOICE DISPUTE CHECK passed');
   },
 
 };

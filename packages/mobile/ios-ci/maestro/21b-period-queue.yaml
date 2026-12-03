@@ -1,0 +1,14 @@
+# Part 2 of 4: the period is closed and the API is stopped. The app cannot
+# know, so it keeps the entry offline.
+appId: com.constructos.app
+---
+- assertVisible: "New Labour Entry"
+- tapOn: "Create Entry"
+- extendedWaitUntil:
+    visible: "Saved Offline"
+    timeout: 45000
+- tapOn: "OK"
+- extendedWaitUntil:
+    visible: "1 entry waiting to sync"
+    timeout: 15000
+- takeScreenshot: period-02-waiting

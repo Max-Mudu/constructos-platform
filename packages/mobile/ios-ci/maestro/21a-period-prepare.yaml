@@ -1,0 +1,39 @@
+# A late entry for a closed pay period, part 1 of 4 (API running, period
+# open): the supervisor fills in a labour entry for Neema Period dated
+# ENTRY_DATE (two days ago, so the result does not depend on UTC or EAT).
+# smoke.sh then closes the period up to that date and stops the API.
+# The date field is matched by its value or placeholder, both YYYY-MM-DD.
+appId: com.constructos.app
+---
+- runFlow:
+    file: subflows/ensure-signed-in.yaml
+    env:
+      EMAIL: ${SUP_EMAIL}
+      PASSWORD: ${SMOKE_PASSWORD}
+      TAB: "Home, tab.*"
+- tapOn: "Labour, tab.*"
+- extendedWaitUntil:
+    visible: ".*Wanjiru Kamau.*"
+    timeout: 30000
+- tapOn: "\\+ Add"
+- extendedWaitUntil:
+    visible: "New Labour Entry"
+    timeout: 15000
+- scrollUntilVisible:
+    element:
+      text: ".*Neema Period \\(Driver\\).*"
+    direction: DOWN
+- tapOn: ".*Neema Period \\(Driver\\).*"
+- scrollUntilVisible:
+    element:
+      text: "20\\d\\d-\\d\\d-\\d\\d"
+    direction: DOWN
+- tapOn: "20\\d\\d-\\d\\d-\\d\\d"
+- eraseText: 20
+- inputText: ${ENTRY_DATE}
+- assertVisible: ${ENTRY_DATE}
+- scrollUntilVisible:
+    element:
+      text: "Create Entry"
+    direction: DOWN
+- takeScreenshot: period-01-form

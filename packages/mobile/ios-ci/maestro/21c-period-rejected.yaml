@@ -1,0 +1,11 @@
+# Part 3 of 4: the API is back. Going offline must not get around the closed
+# period: the entry is refused, stays on the phone, and shows the reason.
+appId: com.constructos.app
+---
+- extendedWaitUntil:
+    visible: "Not synced . Labour"
+    timeout: 90000
+- assertVisible: ".*are closed for payroll and cannot be changed.*"
+- assertVisible: ".*Ask a company admin to reopen the period.*"
+- assertVisible: "Retry Neema Period.*"
+- takeScreenshot: period-03-reason-shown
