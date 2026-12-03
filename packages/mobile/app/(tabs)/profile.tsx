@@ -196,10 +196,15 @@ export default function ProfileScreen() {
         // Unsynced entries stay on the phone, bound to this user, unless the
         // user chose to delete them.
         if (deleteUnsynced && userId) await offlineQueue.deleteForUser(userId).catch(() => {});
-        await clearAuth();
-        offlineQueue.resume(); // the next user's entries may sync again
-        router.replace('/login');
-        setLoggingOut(false);
+        try {
+          await clearAuth();
+          router.replace('/login');
+        } catch {
+          Alert.alert('Log Out', 'Could not finish logging out. Try again.');
+        } finally {
+          offlineQueue.resume(); // the next user's entries may sync again
+          setLoggingOut(false);
+        }
       }
     }
 

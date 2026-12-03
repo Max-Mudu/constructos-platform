@@ -5,7 +5,7 @@ import { SafeAreaProvider } from 'react-native-safe-area-context';
 import { StatusBar } from 'expo-status-bar';
 import * as Notifications from 'expo-notifications';
 import { useAuthStore } from '../src/store/auth.store';
-import { getAccessToken, getCachedUser, getRefreshToken } from '../src/auth/secureStorage';
+import { getAccessToken, getCachedUser, getRefreshToken, hasSignedInSinceUpdate } from '../src/auth/secureStorage';
 import { authApi } from '../src/api/auth';
 import { AuthUser } from '../src/types';
 import { notificationsApi } from '../src/api/notifications';
@@ -60,7 +60,7 @@ function AuthGuard({ children }: { children: React.ReactNode }) {
           const me = await authApi.me();
           // Offline entries of the previous app version without a user belong
           // to the session restored at this start, never to a later sign-in.
-          offlineQueue.decideLegacyOwner(me.id);
+          offlineQueue.decideLegacyOwner(me.id, await hasSignedInSinceUpdate());
           await restoreSession(me);
           // Expo push tokens can change (reinstall, OS restore); the API
           // upserts, so re-registering on every restored session is safe.
@@ -74,7 +74,7 @@ function AuthGuard({ children }: { children: React.ReactNode }) {
             // profile if there is one; the server re-checks on the next call.
             const cached = await getCachedUser<AuthUser>();
             if (cached) {
-              offlineQueue.decideLegacyOwner(cached.id);
+              offlineQueue.decideLegacyOwner(cached.id, await hasSignedInSinceUpdate());
               await restoreSession(cached, { offline: true });
             }
           } else {
@@ -84,6 +84,9 @@ function AuthGuard({ children }: { children: React.ReactNode }) {
         }
       } finally {
         offlineQueue.decideLegacyOwner(null); // no session restored (no effect if decided above)
+        // Saves the decision. A failure is logged and shown by the queue and
+        // retried on the next load; it must not keep the app from opening.
+        await offlineQueue.load().catch(() => undefined);
         setLoading(false);
       }
     }

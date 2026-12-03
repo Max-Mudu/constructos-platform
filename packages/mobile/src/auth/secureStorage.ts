@@ -11,6 +11,24 @@ export async function saveTokens(accessToken: string, refreshToken: string): Pro
   ]);
 }
 
+// Set before the tokens of the first sign-in with a version that records who
+// saved an offline entry, and never removed: a session restored later is then
+// not the previous version's, so it adopts none of its unowned entries.
+const SIGNED_IN_SINCE_UPDATE_KEY = 'constructos_signed_in_since_update';
+
+export async function markSignedInSinceUpdate(): Promise<void> {
+  await SecureStore.setItemAsync(SIGNED_IN_SINCE_UPDATE_KEY, '1');
+}
+
+/** Unreadable counts as yes: unowned entries are then kept, not adopted. */
+export async function hasSignedInSinceUpdate(): Promise<boolean> {
+  try {
+    return (await SecureStore.getItemAsync(SIGNED_IN_SINCE_UPDATE_KEY)) !== null;
+  } catch {
+    return true;
+  }
+}
+
 export async function getAccessToken(): Promise<string | null> {
   return SecureStore.getItemAsync(ACCESS_TOKEN_KEY);
 }

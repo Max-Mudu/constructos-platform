@@ -513,9 +513,11 @@ describe('deduplication', () => {
     assert.equal(matchesQueuedEntry(entry, { id: 's', recordedById: 'u1', fields: { ...base, hoursWorked: '8' } }), false);
     assert.equal(matchesQueuedEntry(entry, { id: 's', recordedById: 'u1', fields: { ...base, notes: null } }), false);
     assert.equal(matchesQueuedEntry(entry, { id: 's', recordedById: 'u1', fields: { ...base, dailyRate: '1300' } }), false);
-    // Rate hidden from a non-finance caller: not compared.
+    // A rate was sent but the server hides the stored one: not the same.
     const { dailyRate: _r, ...noRate } = base;
-    assert.equal(matchesQueuedEntry(entry, { id: 's', recordedById: 'u1', fields: noRate }), true);
+    assert.equal(matchesQueuedEntry(entry, { id: 's', recordedById: 'u1', fields: noRate }), false);
+    // No rate was sent: not compared.
+    assert.equal(matchesQueuedEntry({ ...entry, payload: labourPayload({ hoursWorked: 7.5, notes: 'n' }) }, { id: 's', recordedById: 'u1', fields: noRate }), true);
     assert.equal(matchesQueuedEntry({ ...entry, userId: null }, { id: 's', recordedById: 'u1', fields: base }), false);
   });
 });
@@ -597,6 +599,29 @@ describe('migration', () => {
     assert.ok(untouched, 'the file was not migrated before the decision');
   });
 
+  for (const how of ['killed before the migration', 'the migration write failed'] as const) {
+    test(`[legacy] nobody was signed in and ${how}: a user who signs in later never gets the unowned entry`, async () => {
+      const h = new Harness();
+      const raw = v1([{ id: 'n1', type: 'labour_create', payload: labourPayload(), createdAt: '2026-11-23T08:00:00.000Z', retryCount: 0 }]);
+      h.fs.files.set(QUEUE_PATH, raw);
+      h.signOut();
+      const q1 = makeQueue(h, [], true);
+      q1.decideLegacyOwner(null);
+      if (how === 'the migration write failed') {
+        h.fs.killOnNextWrite();
+        await q1.load().catch(() => undefined);
+      }
+      assert.equal(h.fs.files.get(QUEUE_PATH), raw, 'nothing was saved by the first start');
+      h.signIn('user-b'); // recorded by the app before B's tokens are stored
+      const q2 = makeQueue(h, [], true);
+      q2.decideLegacyOwner('user-b', true);
+      await q2.load();
+      await q2.flush({ manual: true });
+      assert.equal(h.server.writeRequests, 0, 'not sent as user-b');
+      assert.equal(only(h).userId, null);
+    });
+  }
+
   test('[legacy] adoption happens only at that first load: a later sign-in does not adopt', async () => {
     const h = new Harness();
     h.fs.files.set(QUEUE_PATH, v1([{ id: 'n1', type: 'labour_create', payload: labourPayload(), createdAt: '2026-11-23T08:00:00.000Z', retryCount: 0 }]));
@@ -630,8 +655,11 @@ describe('migration', () => {
     h.fs.files.set(QUEUE_PATH, raw);
     h.fs.killOnNextWrite();
     const q1 = makeQueue(h);
-    await q1.load();
+    await assert.rejects(q1.load(), 'a migration that was not saved is not reported as done');
+    assert.equal(q1.view('user-a').unreadable, 1, 'and the queue does not look empty');
     assert.equal(h.fs.files.get(QUEUE_PATH), raw, 'old file untouched when the write failed');
+    await q1.load();
+    assert.equal(q1.view('user-a').unreadable, 0);
     const q2 = makeQueue(h);
     await q2.load();
     assert.equal(onDisk(h).entries.length, 1);
@@ -976,6 +1004,50 @@ describe('conflicts and reasons', () => {
     await q.flush();
     assert.equal(only(h).state, 'synced');
     assert.equal(h.server.labour.length, 1);
+  });
+
+  for (const [status, code] of [[409, 'LABOUR_ENTRY_EXISTS'], [409, 'PAY_PERIOD_CLOSED'], [422, 'WORKER_INACTIVE']] as const) {
+    test(`[server-reason] ${code}: a sent rate that the server hides is failed with a clear message, never synced`, async () => {
+      const h = new Harness();
+      const q = makeQueue(h);
+      h.server.labour.push({ id: 'srv-own', projectId: 'proj-1', siteId: 'site-1', workerId: 'worker-1', date: '2026-11-24',
+        hoursWorked: 8, notes: null, registeredById: 'user-a' });
+      await q.enqueue('labour_create', labourPayload({ dailyRate: 1500 }));
+      h.server.failNextWrites(status, 1, 'Refused by the server', code);
+      await q.flush();
+      assert.equal(only(h).state, 'failed');
+      assert.match(only(h).failure!.message, /^Refused by the server\. .*daily rate is not visible to you/);
+    });
+  }
+
+  for (const [status, code] of [[409, 'PAY_PERIOD_CLOSED'], [422, 'WORKER_INACTIVE']] as const) {
+    test(`[server-reason] ${code}: our own record with different details is not this entry: failed with the server's message`, async () => {
+      const h = new Harness();
+      const q = makeQueue(h);
+      h.server.labour.push({ id: 'srv-own', projectId: 'proj-1', siteId: 'site-1', workerId: 'worker-1', date: '2026-11-24',
+        hoursWorked: 6, notes: null, registeredById: 'user-a' });
+      await q.enqueue('labour_create', labourPayload());
+      h.server.failNextWrites(status, 1, 'Refused by the server', code);
+      await q.flush();
+      assert.equal(only(h).state, 'failed');
+      assert.equal(only(h).failure?.message, 'Refused by the server');
+    });
+  }
+
+  test('[server-reason] an unknown 409 code is failed without looking at the server record', async () => {
+    const h = new Harness();
+    const q = makeQueue(h);
+    h.server.labour.push({ id: 'srv-own', projectId: 'proj-1', siteId: 'site-1', workerId: 'worker-1', date: '2026-11-24',
+      hoursWorked: 8, notes: null, registeredById: 'user-a' });
+    let lookups = 0;
+    const original = h.listLabour.bind(h);
+    h.listLabour = async (...a) => { lookups++; return original(...a); };
+    await q.enqueue('labour_create', labourPayload());
+    h.server.failNextWrites(409, 1, 'Some other conflict', 'SOMETHING_ELSE');
+    await q.flush();
+    assert.equal(lookups, 0);
+    assert.equal(only(h).state, 'failed');
+    assert.equal(only(h).failure?.message, 'Some other conflict');
   });
 
   test('[enqueue-outcome] a refused (blocked) offline save is never reported as saved', async () => {

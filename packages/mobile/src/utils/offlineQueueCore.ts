@@ -395,9 +395,8 @@ export function matchesQueuedEntry(entry: QueueEntry, record: ServerRecord): boo
         && sameDay(f['date'], d['date'])
         && sameNumber(f['hoursWorked'], d['hoursWorked'])
         && sameText(f['notes'], d['notes'])
-        // A rate is compared only when it was sent and the server showed it.
-        && (d['dailyRate'] === undefined || f['dailyRate'] === undefined || f['dailyRate'] === null
-            || sameNumber(f['dailyRate'], d['dailyRate']));
+        // A rate that was sent must be seen to be the same; hidden is not the same.
+        && (d['dailyRate'] === undefined || (f['dailyRate'] !== null && sameNumber(f['dailyRate'], d['dailyRate'])));
     case 'attendance_create':
       return str(f['workerId']) === str(d['workerId'])
         && sameDay(f['date'], d['date'])
@@ -408,6 +407,14 @@ export function matchesQueuedEntry(entry: QueueEntry, record: ServerRecord): boo
     case 'attendance_self':
       return false;
   }
+}
+
+/** Everything matches except that a rate was sent and the server does not show the stored one. */
+function onlyRateHidden(entry: QueueEntry, record: ServerRecord): boolean {
+  const { dailyRate, ...rest } = dataOf(entry);
+  return entry.type === 'labour_create' && dailyRate !== undefined
+    && (record.fields['dailyRate'] === undefined || record.fields['dailyRate'] === null)
+    && matchesQueuedEntry({ ...entry, payload: { ...entry.payload, data: rest } }, record);
 }
 
 /** Short description when the screen gave none. */
@@ -606,6 +613,8 @@ const CONFLICT_OTHER_USER =
   'Someone else already recorded this worker on this date. Check the list, then dismiss this one.';
 const CONFLICT_DIFFERENT =
   'An entry for this worker on this date already exists with different details. Check the list, then dismiss this one.';
+const CONFLICT_RATE_HIDDEN =
+  'Your entry for this worker on this date is on the server, but its daily rate is not visible to you, so it cannot be confirmed to be the same. Ask the office to check the rate, then dismiss this one.';
 const CONFLICT_SELF =
   'A record for you on this day is already on the server (perhaps recorded by your supervisor); this check-in was not added to it.';
 
@@ -628,6 +637,8 @@ export class OfflineQueue {
 
   private legacyOwner: string | null = null;
   private legacyDecided = false;
+  /** The file could not be opened or migrated: reported on screen, not shown as empty. */
+  private loadFailed = false;
   private releaseLegacyWait: () => void = () => {};
   private readonly legacyWait: Promise<void>;
 
@@ -642,11 +653,14 @@ export class OfflineQueue {
    * restored: entries of the previous file format without a user become that
    * user's. The first call decides. Until then the file is not read, so no
    * other caller can migrate it first.
+   * signedInSinceUpdate: someone signed in with a version that records the
+   * user, so the restored session is not the previous version's and adopts
+   * nothing, even if an earlier start could not save its decision.
    */
-  decideLegacyOwner(userId: string | null): void {
+  decideLegacyOwner(userId: string | null, signedInSinceUpdate = false): void {
     if (this.legacyDecided) return;
     this.legacyDecided = true;
-    this.legacyOwner = userId;
+    this.legacyOwner = signedInSinceUpdate ? null : userId;
     this.releaseLegacyWait();
   }
 
@@ -682,7 +696,7 @@ export class OfflineQueue {
       lastSyncedAt,
       otherAccounts:   entries.filter((e) => e.userId !== null && e.userId !== userId && e.state !== 'synced').length,
       previousVersion: entries.filter((e) => e.userId === null).length,
-      unreadable:      (this.file?.unreadable.length ?? 0) + (this.file?.invalid.length ?? 0),
+      unreadable:      (this.file?.unreadable.length ?? 0) + (this.file?.invalid.length ?? 0) + (this.loadFailed ? 1 : 0),
     };
   }
 
@@ -710,6 +724,7 @@ export class OfflineQueue {
       raw = await this.deps.storage.read();
     } catch (err) {
       // Could not read: do not start empty, which would overwrite the file.
+      this.reportLoadFailed();
       throw err;
     }
     const parsed = parseQueueFile(raw, nowIso, this.legacyOwner);
@@ -731,11 +746,27 @@ export class OfflineQueue {
     if (needsWrite) {
       // The old (or preserved) file stays on disk until this succeeds; any
       // later change writes the new format again.
-      try { await this.deps.storage.write(JSON.stringify(file)); } catch { /* retried on the next change */ }
+      try {
+        await this.deps.storage.write(JSON.stringify(file));
+      } catch (err) {
+        // A migration that was not saved has not happened: the next load
+        // repeats it from the untouched old file.
+        if (parsed.ok) {
+          this.reportLoadFailed();
+          throw err;
+        }
+      }
     }
+    this.loadFailed = false;
     this.file = file;
     this.emit();
     return file;
+  }
+
+  private reportLoadFailed(): void {
+    this.loadFailed = true;
+    this.warn('the queue file could not be opened; it is left as it is');
+    this.emit();
   }
 
   /** Runs fn on the loaded file and saves it; on a failed save the in-memory state is put back. */
@@ -975,6 +1006,9 @@ export class OfflineQueue {
   }
 
   private conflictFailure(entry: QueueEntry, record: ServerRecord, serverMsg: string): Outcome {
+    if (onlyRateHidden(entry, record)) {
+      return { kind: 'failed', failure: { kind: 'conflict', status: 409, message: `${serverMsg.replace(/[.\s]+$/, '')}. ${CONFLICT_RATE_HIDDEN}` } };
+    }
     return {
       kind: 'failed',
       failure: {
@@ -999,6 +1033,7 @@ export class OfflineQueue {
           const check = await this.checkExisting(entry);
           if (check.kind === 'own') return { kind: 'synced', serverId: check.serverId, already: true };
           if (check.kind === 'unknown') return this.checkFailed(check.err);
+          if (check.kind === 'other' && onlyRateHidden(entry, check.record)) return this.conflictFailure(entry, check.record, c.message);
         }
         return { kind: 'failed', failure: { kind: 'rejected', status: c.status, message: c.message } };
       }
@@ -1011,6 +1046,7 @@ export class OfflineQueue {
             const check = await this.checkExisting(entry);
             if (check.kind === 'own') return { kind: 'synced', serverId: check.serverId, already: true };
             if (check.kind === 'unknown') return this.checkFailed(check.err);
+          if (check.kind === 'other' && onlyRateHidden(entry, check.record)) return this.conflictFailure(entry, check.record, c.message);
           }
           return { kind: 'failed', failure: { kind: 'rejected', status: 409, message: c.message } };
         }
