@@ -329,7 +329,7 @@ describe('response shape and financial gating are unchanged', () => {
     const { stats } = await dash(key);
     expect(stats.labour.thisMonthCost).toBeNull();
     expect(stats.invoices).toEqual({ total: null, totalValue: null, totalPaid: null, outstanding: null, overdueCount: null, pendingApproval: null });
-    expect(stats.budget).toEqual({ totalBudgeted: null, totalSpent: null, totalRemaining: null, budgetsCount: null, overspendCount: null });
+    expect(stats.budget).toEqual({ totalBudgeted: null, totalSpent: null, totalRemaining: null, budgetsCount: null, overspendCount: null, byCurrency: null });
     expect(stats.finance).toBeUndefined();
   });
 
