@@ -1,6 +1,6 @@
 import { create } from 'zustand';
 import { AuthUser } from '../types';
-import { clearTokens, getAccessToken, markSignedInSinceUpdate, saveCachedUser, saveTokens } from '../auth/secureStorage';
+import { clearTokens, getAccessToken, saveCachedUser, saveTokens } from '../auth/secureStorage';
 import { clearLocalCompanyData } from '../utils/localData';
 
 interface AuthState {
@@ -26,7 +26,6 @@ export const useAuthStore = create<AuthState>((set) => ({
   isLoading:   true,
 
   setAuth: async (user, accessToken, refreshToken) => {
-    await markSignedInSinceUpdate(); // before the tokens, see secureStorage
     await saveTokens(accessToken, refreshToken);
     await saveCachedUser(user);
     set({ user, accessToken, isLoading: false });

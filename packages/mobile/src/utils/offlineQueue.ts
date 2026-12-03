@@ -113,6 +113,5 @@ export const offlineQueue = new OfflineQueue({
   transport,
   now: Date.now,
   currentUserId: () => useAuthStore.getState().user?.id ?? null,
-  waitForLegacyOwner: true, // decided by AuthGuard at start (app/_layout.tsx)
   warn: (message) => console.warn(message),
 });

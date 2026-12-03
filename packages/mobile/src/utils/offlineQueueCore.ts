@@ -26,10 +26,9 @@
  *   request (and the app's HTTP client refuses a queued request whose token is
  *   not the owner's). Another user's entries are never shown or sent; the
  *   panel only says that entries from another account are kept.
- * - Entries saved by the previous app version without a user are adopted by
- *   the session restored at the first start after the update (that version
- *   had one signed-in user at a time). Without such a session they are kept,
- *   never sent and never shown in detail; the panel only counts them.
+ * - Entries saved by an app version that did not record the user belong to
+ *   nobody: they are kept and counted, and never sent, shown, retried or
+ *   dismissed, whoever signs in or restores a session.
  * - A queue file (or part of one) that cannot be read is copied aside and the
  *   panel keeps saying so; it is never shown as "nothing waiting".
  * - Log-out pauses syncing and waits for a request in flight before the
@@ -147,8 +146,6 @@ export interface QueueDeps {
   now:           () => number;
   currentUserId: () => string | null;
   newId?:        () => string;
-  /** The app: hold every read of the queue file until decideLegacyOwner() was called. */
-  waitForLegacyOwner?: boolean;
   /** Device log for failures and deliberate removals (no payload contents). */
   warn?:         (message: string) => void;
 }
@@ -480,12 +477,10 @@ function toEntry(raw: unknown): QueueEntry | null {
  * Version 1 (app builds up to this change) stored a bare array of
  * { id, type, payload, createdAt, retryCount, userId? }. Every op becomes a
  * pending entry with no counted failures (version 1 also counted offline
- * attempts). An op with no userId (builds before user tagging) is adopted by
- * adoptUserId: the session restored at the first start after the update, as
- * that version had one signed-in user at a time. Without one it is kept as
- * failed ("unknown_owner"): never sent, never shown in detail, only counted.
+ * attempts). An op with no userId (builds before user tagging) has no owner
+ * and gets none: it is kept as failed ("unknown_owner") and only counted.
  */
-export function migrateV1(ops: unknown[], nowIso: string, adoptUserId: string | null = null): { file: QueueFile; migrated: number } {
+export function migrateV1(ops: unknown[], nowIso: string): { file: QueueFile; migrated: number } {
   const file = emptyFile();
   for (const raw of ops) {
     const r = asRecord(raw);
@@ -495,11 +490,7 @@ export function migrateV1(ops: unknown[], nowIso: string, adoptUserId: string | 
       file.invalid.push(raw);
       continue;
     }
-    const tagged = typeof r['userId'] === 'string' && r['userId'] ? (r['userId'] as string) : null;
-    const userId = tagged ?? adoptUserId;
-    if (!tagged && adoptUserId) {
-      file.log.push({ at: nowIso, event: 'adopted_at_update', entryId: r['id'] as string, type, userId: adoptUserId });
-    }
+    const userId = typeof r['userId'] === 'string' && r['userId'] ? (r['userId'] as string) : null;
     file.entries.push({
       id:                r['id'] as string,
       type,
@@ -528,7 +519,7 @@ type Parsed =
   | { ok: true; file: QueueFile; needsWrite: boolean }
   | { ok: false };
 
-export function parseQueueFile(raw: string | null, nowIso: string, adoptUserId: string | null = null): Parsed {
+export function parseQueueFile(raw: string | null, nowIso: string): Parsed {
   if (raw === null || raw.trim() === '') return { ok: true, file: emptyFile(), needsWrite: false };
   let data: unknown;
   try {
@@ -537,7 +528,7 @@ export function parseQueueFile(raw: string | null, nowIso: string, adoptUserId: 
     return { ok: false };
   }
   if (Array.isArray(data)) {
-    return { ok: true, file: migrateV1(data, nowIso, adoptUserId).file, needsWrite: true };
+    return { ok: true, file: migrateV1(data, nowIso).file, needsWrite: true };
   }
   const r = asRecord(data);
   if (r && r['version'] === 2 && Array.isArray(r['entries'])) {
@@ -635,33 +626,11 @@ export class OfflineQueue {
   lastReport: FlushReport | null = null;
   private readonly deps: QueueDeps;
 
-  private legacyOwner: string | null = null;
-  private legacyDecided = false;
   /** The file could not be opened or migrated: reported on screen, not shown as empty. */
   private loadFailed = false;
-  private releaseLegacyWait: () => void = () => {};
-  private readonly legacyWait: Promise<void>;
 
   constructor(deps: QueueDeps) {
     this.deps = deps;
-    this.legacyWait = new Promise((resolve) => { this.releaseLegacyWait = resolve; });
-    if (!deps.waitForLegacyOwner) this.releaseLegacyWait();
-  }
-
-  /**
-   * Called once at app start, when it is known which session (if any) is
-   * restored: entries of the previous file format without a user become that
-   * user's. The first call decides. Until then the file is not read, so no
-   * other caller can migrate it first.
-   * signedInSinceUpdate: someone signed in with a version that records the
-   * user, so the restored session is not the previous version's and adopts
-   * nothing, even if an earlier start could not save its decision.
-   */
-  decideLegacyOwner(userId: string | null, signedInSinceUpdate = false): void {
-    if (this.legacyDecided) return;
-    this.legacyDecided = true;
-    this.legacyOwner = signedInSinceUpdate ? null : userId;
-    this.releaseLegacyWait();
   }
 
   // ── Observation ──────────────────────────────────────────────────────────
@@ -717,7 +686,6 @@ export class OfflineQueue {
 
   private async ensureLoaded(): Promise<QueueFile> {
     if (this.file) return this.file;
-    await this.legacyWait;
     const nowIso = new Date(this.deps.now()).toISOString();
     let raw: string | null;
     try {
@@ -727,7 +695,7 @@ export class OfflineQueue {
       this.reportLoadFailed();
       throw err;
     }
-    const parsed = parseQueueFile(raw, nowIso, this.legacyOwner);
+    const parsed = parseQueueFile(raw, nowIso);
     let file: QueueFile;
     let needsWrite: boolean;
     if (parsed.ok) {

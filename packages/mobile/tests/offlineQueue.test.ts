@@ -49,9 +49,8 @@ function transportFor(h: Harness): QueueTransport {
 }
 
 let idSeq = 0;
-function makeQueue(h: Harness, warnings: string[] = [], waitForLegacyOwner = false): OfflineQueue {
+function makeQueue(h: Harness, warnings: string[] = []): OfflineQueue {
   return new OfflineQueue({
-    waitForLegacyOwner,
     storage: createFileStorage(h.fs, QUEUE_PATH, h.clock.now),
     transport: transportFor(h),
     now: h.clock.now,
@@ -544,7 +543,7 @@ describe('migration', () => {
     assert.equal(h.server.labour.length, 1, 'retryCount 5 from the old version did not cause a drop');
   });
 
-  test('[legacy] a version-1 op without a user, no session restored at the update: kept, counted, never sent, retried or dismissed', async () => {
+  test('[legacy] a version-1 op without a user: kept, counted, never sent, retried or dismissed', async () => {
     const h = new Harness();
     h.fs.files.set(QUEUE_PATH, v1([{ id: 'n1', type: 'labour_create', payload: labourPayload(), createdAt: '2026-11-23T08:00:00.000Z', retryCount: 0 }]));
     const q = makeQueue(h);
@@ -564,77 +563,57 @@ describe('migration', () => {
     assert.equal(h.server.writeRequests, 0, 'never sent');
   });
 
-  test('[legacy] a version-1 op without a user is adopted by the session restored at the first start after the update, and sent', async () => {
-    const h = new Harness();
-    h.fs.files.set(QUEUE_PATH, v1([{ id: 'n1', type: 'labour_create', payload: labourPayload(), createdAt: '2026-11-23T08:00:00.000Z', retryCount: 0 }]));
-    const q = makeQueue(h);
-    q.decideLegacyOwner('user-a');
-    await q.load();
-    let e = only(h);
-    assert.equal(e.userId, 'user-a');
-    assert.equal(e.state, 'pending');
-    assert.ok(onDisk(h).log.some((l) => l.event === 'adopted_at_update' && l.userId === 'user-a'));
-    await q.flush();
-    e = only(h);
-    assert.equal(e.state, 'synced');
-    assert.equal(h.server.labour[0]!.registeredById, 'user-a');
-  });
-
-  test('[legacy] a load and sync requested before the start-up decision do not migrate first: the entry is still adopted', async () => {
-    const h = new Harness();
-    const raw = v1([{ id: 'n1', type: 'labour_create', payload: labourPayload(), createdAt: '2026-11-23T08:00:00.000Z', retryCount: 0 }]);
-    h.fs.files.set(QUEUE_PATH, raw);
-    const q = makeQueue(h, [], true);
-    const early = q.load().then(() => q.flush()); // the sync runner, ahead of the auth guard
-    await new Promise<void>((r) => { setTimeout(r, 5); });
-    const untouched = h.fs.files.get(QUEUE_PATH) === raw;
-    // The second form is the previous API, so this also runs on older versions.
-    const any = q as unknown as { decideLegacyOwner?: (id: string | null) => void; load(o?: object): Promise<void> };
-    if (any.decideLegacyOwner) any.decideLegacyOwner('user-a');
-    else await any.load({ adoptLegacyFor: 'user-a' });
-    await early;
-    any.decideLegacyOwner?.(null); // a later call changes nothing
-    assert.equal(only(h).userId, 'user-a', 'adopted by the restored session');
-    assert.equal(only(h).state, 'synced');
-    assert.ok(untouched, 'the file was not migrated before the decision');
-  });
-
-  for (const how of ['killed before the migration', 'the migration write failed'] as const) {
-    test(`[legacy] nobody was signed in and ${how}: a user who signs in later never gets the unowned entry`, async () => {
-      const h = new Harness();
-      const raw = v1([{ id: 'n1', type: 'labour_create', payload: labourPayload(), createdAt: '2026-11-23T08:00:00.000Z', retryCount: 0 }]);
-      h.fs.files.set(QUEUE_PATH, raw);
+  const unowned = () => v1([{ id: 'n1', type: 'labour_create', payload: labourPayload(), createdAt: '2026-11-23T08:00:00.000Z', retryCount: 0 }]);
+  type Case = [string, (h: Harness) => Promise<void>];
+  const cases: Case[] = [
+    ['a session restored at the first start', async () => {}],
+    ['a sign-in after a start with nobody signed in', async (h) => {
       h.signOut();
-      const q1 = makeQueue(h, [], true);
-      q1.decideLegacyOwner(null);
-      if (how === 'the migration write failed') {
-        h.fs.killOnNextWrite();
-        await q1.load().catch(() => undefined);
-      }
-      assert.equal(h.fs.files.get(QUEUE_PATH), raw, 'nothing was saved by the first start');
-      h.signIn('user-b'); // recorded by the app before B's tokens are stored
-      const q2 = makeQueue(h, [], true);
-      q2.decideLegacyOwner('user-b', true);
-      await q2.load();
-      await q2.flush({ manual: true });
-      assert.equal(h.server.writeRequests, 0, 'not sent as user-b');
-      assert.equal(only(h).userId, null);
+      await makeQueue(h).load();
+      h.signIn('user-b');
+    }],
+    ['a user switch, with "Delete them" chosen at log-out', async (h) => {
+      const q = makeQueue(h);
+      await q.flush({ manual: true });
+      await q.deleteForUser('user-a');
+      h.signOut();
+      h.signIn('user-b');
+      await q.flush({ manual: true });
+    }],
+    ['restarts', async (h) => {
+      for (let i = 0; i < 3; i++) await makeQueue(h).flush({ manual: true });
+    }],
+    ['a kill before the migration', async (h) => {
+      const raw = h.fs.files.get(QUEUE_PATH);
+      h.signOut();
+      makeQueue(h); // started, killed before it read the file
+      assert.equal(h.fs.files.get(QUEUE_PATH), raw);
+      h.signIn('user-b');
+    }],
+    ['a failed migration write', async (h) => {
+      const raw = h.fs.files.get(QUEUE_PATH);
+      h.fs.killOnNextWrite();
+      await assert.rejects(makeQueue(h).load());
+      assert.equal(h.fs.files.get(QUEUE_PATH), raw, 'the old file is untouched');
+      h.signIn('user-b');
+    }],
+  ];
+  for (const [after, happen] of cases) {
+    test(`[legacy] an entry without a user is kept and never sent after ${after}`, async () => {
+      const h = new Harness();
+      h.fs.files.set(QUEUE_PATH, unowned());
+      await happen(h);
+      const q = makeQueue(h);
+      await q.flush();
+      await q.flush({ manual: true });
+      assert.equal(h.server.writeRequests, 0, 'never sent');
+      assert.equal(only(h).userId, null, 'kept, owned by nobody');
+      const v = q.view(h.userId);
+      assert.equal(v.pending.length + v.failed.length, 0, 'not shown');
+      assert.equal(v.previousVersion, 1, 'counted');
     });
   }
 
-  test('[legacy] adoption happens only at that first load: a later sign-in does not adopt', async () => {
-    const h = new Harness();
-    h.fs.files.set(QUEUE_PATH, v1([{ id: 'n1', type: 'labour_create', payload: labourPayload(), createdAt: '2026-11-23T08:00:00.000Z', retryCount: 0 }]));
-    h.signOut();
-    await makeQueue(h).load(); // first start after the update, nobody signed in
-    h.signIn('user-b');
-    const q = makeQueue(h);
-    q.decideLegacyOwner('user-b');
-    await q.load();
-    await q.flush({ manual: true });
-    assert.equal(only(h).userId, null);
-    assert.equal(h.server.writeRequests, 0);
-  });
   test('[migration] unreadable items in a version-1 file are kept in the file, not dropped', async () => {
     const h = new Harness();
     h.fs.files.set(QUEUE_PATH, v1([{ nonsense: true }, { id: 'ok', type: 'labour_create', payload: labourPayload(), retryCount: 0, userId: 'user-a' }]));
