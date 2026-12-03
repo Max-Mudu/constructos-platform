@@ -14,7 +14,7 @@ import { Alert, AlertDescription } from '@/components/ui/Alert';
 import { EmptyState } from '@/components/ui/EmptyState';
 import { SearchFilterBar } from '@/components/ui/SearchFilterBar';
 import { formatMoney } from '@/lib/utils';
-import { invoiceTotalsByCurrency, formatPerCurrency } from '@/lib/invoice-figures';
+import { invoiceBalance, invoiceTotalsByCurrency, formatPerCurrency } from '@/lib/invoice-figures';
 import {
   Receipt, Plus, AlertCircle, CheckCircle2, Lock,
   Clock, AlertTriangle, Ban, DollarSign, TrendingUp,
@@ -71,7 +71,7 @@ function isOverdue(inv: InvoiceListItem): boolean {
 function InvoiceCard({ invoice }: { invoice: InvoiceListItem }) {
   const total       = Number(invoice.totalAmount);
   const paid        = Number(invoice.paidAmount);
-  const outstanding = total - paid;
+  const { label: balanceLabel, amount: balance } = invoiceBalance(invoice);
   const pct         = total > 0 ? Math.min((paid / total) * 100, 100) : 0;
   const overdue     = isOverdue(invoice);
 
@@ -129,9 +129,9 @@ function InvoiceCard({ invoice }: { invoice: InvoiceListItem }) {
           <p className="text-sm font-semibold text-emerald-600">{fmt(paid, invoice.currency)}</p>
         </div>
         <div>
-          <p className="text-xs text-muted-foreground">Outstanding</p>
-          <p className={`text-sm font-semibold ${outstanding > 0 && overdue ? 'text-red-500' : outstanding > 0 ? 'text-amber-600' : 'text-foreground'}`}>
-            {fmt(outstanding, invoice.currency)}
+          <p className="text-xs text-muted-foreground">{balanceLabel}</p>
+          <p className={`text-sm font-semibold ${balance > 0 && overdue ? 'text-red-500' : balance > 0 ? 'text-amber-600' : 'text-foreground'}`}>
+            {fmt(balance, invoice.currency)}
           </p>
         </div>
       </div>
@@ -187,8 +187,9 @@ export default function InvoicesPage() {
   }, [invoices, search]);
 
   // KPIs over the loaded list: one figure per currency, never a sum across
-  // currencies. Outstanding counts owed invoices only (not draft, not
-  // cancelled), the API's rule (lib/invoice-figures.ts).
+  // currencies. Outstanding counts owed invoices only (not draft,
+  // cancelled or disputed); In Dispute is separate. Same rule as the API
+  // (lib/invoice-figures.ts).
   const totals           = invoiceTotalsByCurrency(invoices);
   const companyCurrency  = user?.currency ?? totals[0]?.currency ?? 'USD';
   const perCurrency      = (pick: Parameters<typeof formatPerCurrency>[1]) =>

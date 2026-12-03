@@ -6,6 +6,7 @@ import Link from 'next/link';
 import { invoiceApi, ApiError } from '@/lib/api';
 import { Invoice } from '@/lib/types';
 import { useAuthStore } from '@/store/auth.store';
+import { invoiceBalance } from '@/lib/invoice-figures';
 import { PageHeader } from '@/components/ui/PageHeader';
 import { Badge } from '@/components/ui/Badge';
 import { Button } from '@/components/ui/Button';
@@ -274,7 +275,7 @@ export default function InvoiceDetailPage() {
 
   const total       = Number(invoice.totalAmount);
   const paid        = Number(invoice.paidAmount);
-  const outstanding = total - paid;
+  const { label: balanceLabel, amount: balance } = invoiceBalance(invoice);
   const pct         = total > 0 ? Math.min((paid / total) * 100, 100) : 0;
   const overdue     = isOverdue(invoice);
 
@@ -396,10 +397,10 @@ export default function InvoiceDetailPage() {
           valueClassName="text-emerald-600"
         />
         <StatCard
-          label="Outstanding"
-          value={fmt(outstanding, invoice.currency)}
+          label={balanceLabel}
+          value={fmt(balance, invoice.currency)}
           icon={<TrendingUp className="h-5 w-5" />}
-          valueClassName={outstanding > 0 && overdue ? 'text-red-500' : outstanding > 0 ? 'text-amber-600' : undefined}
+          valueClassName={balance > 0 && overdue ? 'text-red-500' : balance > 0 ? 'text-amber-600' : undefined}
         />
       </div>
 

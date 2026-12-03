@@ -120,6 +120,7 @@ export const NAV_ITEMS: NavItem[] = [
     icon: 'UserCheck',
     roles: ['company_admin', 'project_manager', 'consultant'],
     requiresFinance: false,
+    hidden: true, // the page is not built yet (Instructions has its own item)
   },
 
   // ── Documents ─────────────────────────────────────────────────────────────
@@ -187,6 +188,7 @@ export const NAV_ITEMS: NavItem[] = [
     roles: ['company_admin'],
     requiresFinance: false,
     group: 'Admin',
+    hidden: true, // the page is not built yet
   },
   {
     // Company user management (GET/POST /companies/me/users are
@@ -196,6 +198,7 @@ export const NAV_ITEMS: NavItem[] = [
     icon: 'Users',
     roles: ['company_admin'],
     requiresFinance: false,
+    group: 'Admin',
   },
   {
     label: 'Settings',

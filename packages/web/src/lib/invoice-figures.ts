@@ -20,6 +20,19 @@ export function isOwedInvoiceStatus(status: InvoiceStatus): boolean {
   return OUTSTANDING_INVOICE_STATUSES.includes(status);
 }
 
+/**
+ * The balance to show on one invoice: disputed invoices show "In Dispute";
+ * every other one shows "Outstanding", which is zero when nothing is owed
+ * (draft, cancelled, paid).
+ */
+export function invoiceBalance(
+  inv: { status: InvoiceStatus; totalAmount: string | number; paidAmount: string | number },
+): { label: 'Outstanding' | 'In Dispute'; amount: number } {
+  const balance = cents(Number(inv.totalAmount) - Number(inv.paidAmount));
+  if (inv.status === 'disputed') return { label: 'In Dispute', amount: balance };
+  return { label: 'Outstanding', amount: isOwedInvoiceStatus(inv.status) ? balance : 0 };
+}
+
 export interface InvoiceCurrencyTotals {
   currency:    string;
   totalValue:  number;

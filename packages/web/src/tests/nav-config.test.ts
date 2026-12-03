@@ -27,8 +27,8 @@ describe('getVisibleNavItems — company_admin', () => {
     expect(labels('company_admin')).toContain('Invoices');
   });
 
-  it('sees Audit Logs', () => {
-    expect(labels('company_admin')).toContain('Audit Logs');
+  it('does NOT see Audit Logs (its page is not built yet)', () => {
+    expect(labels('company_admin')).not.toContain('Audit Logs');
   });
 
   it('sees Settings', () => {
@@ -177,11 +177,11 @@ describe('getVisibleNavItems — contractor', () => {
 // ─── consultant ───────────────────────────────────────────────────────────────
 
 describe('getVisibleNavItems — consultant', () => {
-  it('sees Dashboard, Projects, Consultants, Drawings', () => {
+  it('sees Dashboard, Projects, Instructions, Drawings', () => {
     const v = labels('consultant');
     expect(v).toContain('Dashboard');
     expect(v).toContain('Projects');
-    expect(v).toContain('Consultants');
+    expect(v).toContain('Instructions');
     expect(v).toContain('Drawings');
   });
 
@@ -390,6 +390,38 @@ describe('Invoices and Budget — financial permission gate', () => {
     expect(labels('company_admin', true)).not.toContain('Client Finance');
     expect(labels('finance_officer', false)).not.toContain('Client Finance');
     expect(labels('project_manager', true)).not.toContain('Client Finance');
+  });
+});
+
+// ─── Pages that are not built yet are not linked ──────────────────────────────
+
+describe('items whose page is not built yet', () => {
+  const allRoles: UserRole[] = [
+    'company_admin', 'finance_officer', 'project_manager', 'site_supervisor',
+    'contractor', 'consultant', 'worker', 'viewer',
+  ];
+
+  it.each(allRoles)('%s is not shown Client Finance, Consultants or Audit Logs', (role) => {
+    const hrefs = getVisibleNavItems(role, true).map((i) => i.href);
+    for (const href of ['/finance', '/consultants', '/audit']) expect(hrefs).not.toContain(href);
+  });
+
+  it('keeps their role gates, and Instructions stays visible to its roles', () => {
+    expect(NAV_ITEMS.filter((i) => i.hidden).map((i) => [i.href, i.roles])).toEqual([
+      ['/consultants', ['company_admin', 'project_manager', 'consultant']],
+      ['/finance',     ['company_admin', 'finance_officer']],
+      ['/audit',       ['company_admin']],
+    ]);
+    const item = NAV_ITEMS.find((i) => i.href === '/consultants/instructions');
+    expect(item).toBeDefined();
+    expect(item!.hidden).toBeUndefined();
+    for (const role of item!.roles ?? allRoles) {
+      expect(getVisibleNavItems(role, false).map((i) => i.href)).toContain('/consultants/instructions');
+    }
+  });
+
+  it('Team opens the Admin group while Audit Logs is hidden', () => {
+    expect(getVisibleNavItems('company_admin', true).find((i) => i.group === 'Admin')?.label).toBe('Team');
   });
 });
 

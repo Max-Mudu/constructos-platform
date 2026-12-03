@@ -4,7 +4,7 @@ import { AppError, ForbiddenError, NotFoundError, ValidationError } from '../uti
 import { getAccessibleProjectIds, getAccessibleSiteIds } from '../middleware/requireProjectAccess';
 import { RequestUser } from '../types';
 import { labourCostByCurrency } from '../utils/labour-cost';
-import { invoiceTotalsByCurrency, InvoiceCurrencyTotals } from '../utils/invoice-balance';
+import { invoiceBalance, invoiceTotalsByCurrency, InvoiceCurrencyTotals } from '../utils/invoice-balance';
 
 // ─── Types ─────────────────────────────────────────────────────────────────────
 
@@ -460,6 +460,7 @@ export async function invoiceReport(
   const rows = invoices.map((inv) => {
     const total = Number(inv.totalAmount);
     const paid  = Number(inv.paidAmount);
+    const { outstanding, inDispute } = invoiceBalance(inv);
     if (inv.status === 'overdue') overdue++;
     return [
       inv.invoiceNumber,
@@ -471,7 +472,8 @@ export async function invoiceReport(
       fmtDate(inv.dueDate),
       fmt(total),
       fmt(paid),
-      fmt(total - paid),
+      outstanding.toFixed(2),
+      inDispute.toFixed(2),
       inv.currency,
     ];
   });
@@ -480,7 +482,7 @@ export async function invoiceReport(
   // dashboard's rule): "255000.00 KES + 350.00 USD", never one mixed sum.
   // Outstanding is the unpaid balance of owed invoices (not draft, cancelled
   // or disputed); In Dispute is the disputed invoices' unpaid balance. The
-  // per-row Outstanding column stays each invoice's own balance.
+  // rows follow the same rule, so each column adds up to its summary line.
   const totals = invoiceTotalsByCurrency(invoices);
   const perCurrency = (pick: (t: InvoiceCurrencyTotals) => Prisma.Decimal) => totals.length === 0
     ? fmt(0)
@@ -501,7 +503,7 @@ export async function invoiceReport(
     ],
     columns: [
       'Invoice #', 'Project', 'Vendor', 'Vendor Type', 'Status',
-      'Issue Date', 'Due Date', 'Total', 'Paid', 'Outstanding', 'Currency',
+      'Issue Date', 'Due Date', 'Total', 'Paid', 'Outstanding', 'In Dispute', 'Currency',
     ],
     rows,
   };

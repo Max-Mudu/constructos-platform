@@ -43,6 +43,17 @@ export interface InvoiceAmountRow {
   paidAmount:  DecimalInput;
 }
 
+/** One invoice's share of Outstanding and In dispute (at most one is not zero). */
+export function invoiceBalance(
+  row: Pick<InvoiceAmountRow, 'status' | 'totalAmount' | 'paidAmount'>,
+): { outstanding: Prisma.Decimal; inDispute: Prisma.Decimal } {
+  const balance = new Prisma.Decimal(row.totalAmount).sub(row.paidAmount);
+  return {
+    outstanding: isOwedInvoiceStatus(row.status) ? balance : new Prisma.Decimal(0),
+    inDispute:   row.status === 'disputed'       ? balance : new Prisma.Decimal(0),
+  };
+}
+
 export interface InvoiceCurrencyTotals {
   currency:    string;
   /** Sum of totalAmount over every invoice in the currency (all statuses). */
@@ -66,14 +77,12 @@ export function invoiceTotalsByCurrency(rows: ReadonlyArray<InvoiceAmountRow>): 
     const t = totals.get(row.currency) ?? {
       currency: row.currency, totalValue: ZERO, totalPaid: ZERO, outstanding: ZERO, inDispute: ZERO, overdueValue: ZERO,
     };
-    const total   = new Prisma.Decimal(row.totalAmount);
-    const paid    = new Prisma.Decimal(row.paidAmount);
-    const balance = total.sub(paid);
-    t.totalValue = t.totalValue.add(total);
-    t.totalPaid  = t.totalPaid.add(paid);
-    if (isOwedInvoiceStatus(row.status)) t.outstanding  = t.outstanding.add(balance);
-    if (row.status === 'disputed')       t.inDispute    = t.inDispute.add(balance);
-    if (row.status === 'overdue')        t.overdueValue = t.overdueValue.add(balance);
+    const { outstanding, inDispute } = invoiceBalance(row);
+    t.totalValue  = t.totalValue.add(row.totalAmount);
+    t.totalPaid   = t.totalPaid.add(row.paidAmount);
+    t.outstanding = t.outstanding.add(outstanding);
+    t.inDispute   = t.inDispute.add(inDispute);
+    if (row.status === 'overdue') t.overdueValue = t.overdueValue.add(outstanding);
     totals.set(row.currency, t);
   }
   return Array.from(totals.values())

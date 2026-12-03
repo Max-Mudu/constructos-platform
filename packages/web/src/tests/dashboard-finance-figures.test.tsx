@@ -7,6 +7,8 @@
  *    "In Dispute"; every money figure is shown per currency, never one sum
  *    across currencies or in a hard-coded "$".
  */
+import { readFileSync } from 'fs';
+import { join } from 'path';
 import { render, screen } from '@testing-library/react';
 
 const api = {
@@ -34,6 +36,7 @@ jest.mock('@/hooks/useSSEEvent', () => ({ useSSEEvent: jest.fn() }));
 import type { AuthUser, DashboardStats, InvoiceListItem, InvoiceStatus } from '@/lib/types';
 import { useAuthStore } from '@/store/auth.store';
 import { formatMoney } from '@/lib/utils';
+import { invoiceTotalsByCurrency, OUTSTANDING_INVOICE_STATUSES } from '@/lib/invoice-figures';
 import DashboardPage from '@/app/(app)/dashboard/page';
 import InvoicesPage from '@/app/(app)/invoices/page';
 
@@ -152,6 +155,44 @@ function invoice(status: InvoiceStatus, total: number, paid: number, currency: s
     payments: [], _count: { lineItems: 0 },
   };
 }
+
+/** Label of the third money cell on an invoice card, with its value. */
+function cardBalance(invoiceNumber: string): string {
+  const card = screen.getByText(invoiceNumber).closest('a') as HTMLElement;
+  const label = Array.from(card.querySelectorAll('p')).find((p) => ['Outstanding', 'In Dispute'].includes(p.textContent ?? ''));
+  return `${label?.textContent}: ${label?.nextElementSibling?.textContent}`;
+}
+
+describe('Invoice cards follow the same rule as the totals', () => {
+  it('draft and cancelled owe nothing; a disputed balance is In Dispute', async () => {
+    const list = [
+      invoice('draft', 1000, 0, 'USD'), invoice('cancelled', 2000, 500, 'USD'),
+      invoice('disputed', 900, 200, 'USD'), invoice('partially_paid', 800, 300, 'USD'),
+    ];
+    api.invoiceList.mockResolvedValue({ invoices: list });
+    render(<InvoicesPage />);
+    await screen.findByText(list[0].invoiceNumber);
+    expect(list.map((i) => cardBalance(i.invoiceNumber))).toEqual([
+      'Outstanding: $0', 'Outstanding: $0', 'In Dispute: $700', 'Outstanding: $500',
+    ]);
+  });
+});
+
+describe('invoiceTotalsByCurrency', () => {
+  it('counts the unpaid balance, to the cent, per currency', () => {
+    const rows = [invoice('disputed', 100.10, 40.05, 'KES'), invoice('partially_paid', 0.30, 0.10, 'KES'), invoice('overdue', 10, 9.99, 'KES')];
+    expect(invoiceTotalsByCurrency(rows)).toEqual([
+      { currency: 'KES', totalValue: 110.4, totalPaid: 50.14, outstanding: 0.21, inDispute: 60.05 },
+    ]);
+    expect(invoiceTotalsByCurrency([])).toEqual([]);
+  });
+
+  it('uses the same owed statuses as the API', () => {
+    const source = readFileSync(join(__dirname, '../../../api/src/utils/invoice-balance.ts'), 'utf8');
+    const list = /OUTSTANDING_INVOICE_STATUSES[^=]*=\s*\[([^\]]*)\]/.exec(source)![1];
+    expect(list.match(/[a-z_]+/g)).toEqual([...OUTSTANDING_INVOICE_STATUSES]);
+  });
+});
 
 describe('Invoices page KPIs', () => {
   const invoices = [

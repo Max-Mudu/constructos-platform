@@ -7,7 +7,6 @@
  *    Draft and cancelled invoices are not owed; a paid invoice has no balance.
  *  - Disputed invoices are shown separately as "In dispute" (their unpaid
  *    balance, per currency) and are not part of Outstanding.
- *    Draft and cancelled invoices are not owed; a paid invoice has no balance.
  *  - Every money figure is given per currency (`byCurrency`); the single
  *    number kept for older clients is the company currency's figure only.
  *  - The dashboard, GET /invoices/summary and the invoice report agree.
@@ -270,5 +269,57 @@ describe('GET /reports/invoices summary', () => {
     expect(summaryValue(summary, 'Outstanding')).toBe('52000.00 KES + 300.00 USD');
     expect(summaryValue(summary, 'In Dispute')).toBe('64000.00 KES + 0.00 USD');
     expect(summaryValue(summary, 'Overdue')).toBe('1');
+  });
+
+  it('the Outstanding and In Dispute columns add up to the summary, per currency', async () => {
+    const { columns, rows, summary } = (await get('/api/v1/reports/invoices', w.admin)).json().report;
+    const at = (name: string) => columns.indexOf(name);
+    expect(at('In Dispute')).toBe(at('Outstanding') + 1);
+    const add = (column: string, currency: string) => rows
+      .filter((r: string[]) => r[at('Currency')] === currency)
+      .reduce((n: number, r: string[]) => n + Number(r[at(column)]), 0)
+      .toFixed(2);
+    for (const column of ['Outstanding', 'In Dispute']) {
+      expect(`${add(column, 'KES')} KES + ${add(column, 'USD')} USD`).toBe(summaryValue(summary, column));
+    }
+    const byStatus = (status: string) => rows.filter((r: string[]) => r[at('Status')] === status)
+      .map((r: string[]) => [r[at('Outstanding')], r[at('In Dispute')]]);
+    expect(byStatus('draft')).toEqual([['0.00', '0.00'], ['0.00', '0.00']]);
+    expect(byStatus('cancelled')).toEqual([['0.00', '0.00']]);
+    expect(byStatus('disputed')).toEqual([['0.00', '64000.00']]);
+    expect(byStatus('overdue')).toEqual([['30000.00', '0.00']]);
+  });
+});
+
+describe('edge cases', () => {
+  it('a company with no invoices: zero figures, no currency entries, empty report', async () => {
+    const { admin } = await createTestCompany(app, 'dff-empty');
+    const { invoices } = (await get('/api/v1/dashboard', admin)).json().stats;
+    expect(invoices).toMatchObject({ total: 0, totalValue: 0, totalPaid: 0, outstanding: 0, inDispute: 0, byCurrency: [] });
+    const { rows, summary } = (await get('/api/v1/reports/invoices', admin)).json().report;
+    expect(rows).toEqual([]);
+    for (const label of ['Total Value', 'Total Paid', 'Outstanding', 'In Dispute']) {
+      expect(summaryValue(summary, label)).toBe('0.00');
+    }
+  });
+
+  it('no invoice in the company currency, a part-paid disputed invoice and cents', async () => {
+    const { company, admin } = await createTestCompany(app, 'dff-foreign'); // works in USD
+    const project = await createTestProject(company.id);
+    const make = async (status: import('@prisma/client').InvoiceStatus, totalAmount: number, paidAmount: number) => {
+      const inv = await createTestInvoice(company.id, project.id, { status, totalAmount, currency: 'KES' });
+      await prisma.invoice.update({ where: { id: inv.id }, data: { paidAmount } });
+    };
+    await make('disputed', 100.10, 40.05);
+    await make('partially_paid', 0.30, 0.10);
+    await make('overdue', 10.00, 9.99);
+
+    const kes = { currency: 'KES', totalValue: 110.4, totalPaid: 50.14, outstanding: 0.21, inDispute: 60.05 };
+    const { invoices } = (await get('/api/v1/dashboard', admin)).json().stats;
+    expect(invoices).toMatchObject({ total: 3, totalValue: 0, totalPaid: 0, outstanding: 0, inDispute: 0 });
+    expect(invoices.byCurrency).toEqual([kes]);
+    const { summary } = (await get('/api/v1/invoices/summary', admin)).json();
+    expect(summary).toMatchObject({ currency: 'USD', totalOutstanding: 0, totalInDispute: 0 });
+    expect(summary.byCurrency).toEqual([{ ...kes, overdueValue: 0.01 }]);
   });
 });
