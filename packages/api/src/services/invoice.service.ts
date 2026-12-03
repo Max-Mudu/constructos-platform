@@ -148,6 +148,36 @@ async function getInvoiceOrThrow(invoiceId: string, actor: RequestUser) {
   return invoice;
 }
 
+// ─── Status changes, one at a time ────────────────────────────────────────────
+//
+// Every change that depends on the invoice's status locks the invoice row,
+// reads the status again and writes in the same transaction. Two people acting
+// on one invoice at once are applied one after the other: when the first
+// change makes the second one impossible (an approval after a cancellation, an
+// edit after an approval), the second gets 409 and nothing is written.
+
+const ALL_STATUSES: readonly InvoiceStatus[] = ['draft', 'submitted', 'approved', 'partially_paid', 'paid', 'overdue', 'disputed', 'cancelled'];
+const except = (...s: InvoiceStatus[]) => ALL_STATUSES.filter((x) => !s.includes(x));
+
+async function lockInvoiceStatus(
+  tx: Prisma.TransactionClient,
+  invoiceId: string,
+  companyId: string,
+  allowed: readonly InvoiceStatus[],
+): Promise<void> {
+  const rows = await tx.$queryRaw<Array<{ status: InvoiceStatus }>>`
+    SELECT "status" FROM "invoices"
+    WHERE "id" = ${invoiceId} AND "companyId" = ${companyId}
+    FOR UPDATE`;
+  if (rows.length === 0) throw new NotFoundError('Invoice not found');
+  const status = rows[0]!.status;
+  if (!allowed.includes(status)) {
+    throw new ConflictError(
+      `This invoice was changed by someone else at the same time and is now ${status.replace('_', ' ')}. Reload it and try again.`,
+    );
+  }
+}
+
 // ─── Link-ID validation (never trust a supplied ID) ──────────────────────────
 
 type InvoiceLinkInput = Pick<
@@ -374,38 +404,42 @@ export async function updateInvoice(invoiceId: string, input: UpdateInvoiceInput
   // Every supplied link must belong to this company and the invoice's project.
   await assertInvoiceLinksInScope(input, actor.companyId, invoice.projectId);
 
-  // Check invoice number uniqueness if changing
-  if (input.invoiceNumber && input.invoiceNumber !== invoice.invoiceNumber) {
-    const existing = await prisma.invoice.findFirst({
-      where: { companyId: actor.companyId, invoiceNumber: input.invoiceNumber, id: { not: invoiceId } },
-    });
-    if (existing) throw new ConflictError(`Invoice number "${input.invoiceNumber}" already exists`);
-  }
+  const updated = await prisma.$transaction(async (tx) => {
+    await lockInvoiceStatus(tx, invoiceId, actor.companyId, ['draft', 'submitted']);
 
-  const updated = await prisma.invoice.update({
-    where: { id: invoiceId },
-    data: {
-      invoiceNumber:          input.invoiceNumber          ?? undefined,
-      vendorName:             input.vendorName             ?? undefined,
-      siteId:                 input.siteId,
-      contractorId:           input.contractorId,
-      supplierId:             input.supplierId,
-      consultantUserId:       input.consultantUserId,
-      budgetLineItemId:       input.budgetLineItemId,
-      variationOrderId:       input.variationOrderId,
-      deliveryRecordId:       input.deliveryRecordId,
-      labourEntryId:          input.labourEntryId,
-      marketingBudgetEntryId: input.marketingBudgetEntryId,
-      consultantCostEntryId:  input.consultantCostEntryId,
-      subtotal:               input.subtotal               ?? undefined,
-      taxAmount:              input.taxAmount              ?? undefined,
-      totalAmount:            input.totalAmount            ?? undefined,
-      currency:               input.currency              ?? undefined,
-      issueDate:              input.issueDate ? new Date(input.issueDate) : undefined,
-      dueDate:                input.dueDate   ? new Date(input.dueDate)   : undefined,
-      notes:                  input.notes,
-    },
-    include: INVOICE_INCLUDE,
+    // Check invoice number uniqueness if changing
+    if (input.invoiceNumber && input.invoiceNumber !== invoice.invoiceNumber) {
+      const existing = await tx.invoice.findFirst({
+        where: { companyId: actor.companyId, invoiceNumber: input.invoiceNumber, id: { not: invoiceId } },
+      });
+      if (existing) throw new ConflictError(`Invoice number "${input.invoiceNumber}" already exists`);
+    }
+
+    return tx.invoice.update({
+      where: { id: invoiceId },
+      data: {
+        invoiceNumber:          input.invoiceNumber          ?? undefined,
+        vendorName:             input.vendorName             ?? undefined,
+        siteId:                 input.siteId,
+        contractorId:           input.contractorId,
+        supplierId:             input.supplierId,
+        consultantUserId:       input.consultantUserId,
+        budgetLineItemId:       input.budgetLineItemId,
+        variationOrderId:       input.variationOrderId,
+        deliveryRecordId:       input.deliveryRecordId,
+        labourEntryId:          input.labourEntryId,
+        marketingBudgetEntryId: input.marketingBudgetEntryId,
+        consultantCostEntryId:  input.consultantCostEntryId,
+        subtotal:               input.subtotal               ?? undefined,
+        taxAmount:              input.taxAmount              ?? undefined,
+        totalAmount:            input.totalAmount            ?? undefined,
+        currency:               input.currency              ?? undefined,
+        issueDate:              input.issueDate ? new Date(input.issueDate) : undefined,
+        dueDate:                input.dueDate   ? new Date(input.dueDate)   : undefined,
+        notes:                  input.notes,
+      },
+      include: INVOICE_INCLUDE,
+    });
   });
 
   await audit(actor, 'update', 'Invoice', invoiceId);
@@ -422,7 +456,10 @@ export async function deleteInvoice(invoiceId: string, actor: RequestUser) {
     throw new ValidationError('Only draft or cancelled invoices can be deleted');
   }
 
-  await prisma.invoice.delete({ where: { id: invoiceId } });
+  await prisma.$transaction(async (tx) => {
+    await lockInvoiceStatus(tx, invoiceId, actor.companyId, ['draft', 'cancelled']);
+    await tx.invoice.delete({ where: { id: invoiceId } });
+  });
   await audit(actor, 'delete', 'Invoice', invoiceId);
 }
 
@@ -433,10 +470,13 @@ export async function submitInvoice(invoiceId: string, actor: RequestUser) {
   const invoice = await getInvoiceOrThrow(invoiceId, actor);
   if (invoice.status !== 'draft') throw new ValidationError('Only draft invoices can be submitted');
 
-  const updated = await prisma.invoice.update({
-    where: { id: invoiceId },
-    data:  { status: 'submitted' },
-    include: INVOICE_INCLUDE,
+  const updated = await prisma.$transaction(async (tx) => {
+    await lockInvoiceStatus(tx, invoiceId, actor.companyId, ['draft']);
+    return tx.invoice.update({
+      where: { id: invoiceId },
+      data:  { status: 'submitted' },
+      include: INVOICE_INCLUDE,
+    });
   });
 
   await audit(actor, 'update', 'Invoice', invoiceId);
@@ -462,10 +502,13 @@ export async function approveInvoice(invoiceId: string, actor: RequestUser) {
   const invoice = await getInvoiceOrThrow(invoiceId, actor);
   if (!['submitted', 'draft'].includes(invoice.status)) throw new ValidationError('Invoice must be in draft or submitted state to approve');
 
-  const updated = await prisma.invoice.update({
-    where: { id: invoiceId },
-    data:  { status: 'approved', approvedById: actor.id, approvedAt: new Date() },
-    include: INVOICE_INCLUDE,
+  const updated = await prisma.$transaction(async (tx) => {
+    await lockInvoiceStatus(tx, invoiceId, actor.companyId, ['submitted', 'draft']);
+    return tx.invoice.update({
+      where: { id: invoiceId },
+      data:  { status: 'approved', approvedById: actor.id, approvedAt: new Date() },
+      include: INVOICE_INCLUDE,
+    });
   });
 
   await audit(actor, 'update', 'Invoice', invoiceId);
@@ -491,10 +534,13 @@ export async function disputeInvoice(invoiceId: string, notes: string | undefine
   const invoice = await getInvoiceOrThrow(invoiceId, actor);
   if (['paid', 'cancelled'].includes(invoice.status)) throw new ValidationError('Paid or cancelled invoices cannot be disputed');
 
-  const updated = await prisma.invoice.update({
-    where: { id: invoiceId },
-    data:  { status: 'disputed', notes: notes ?? invoice.notes },
-    include: INVOICE_INCLUDE,
+  const updated = await prisma.$transaction(async (tx) => {
+    await lockInvoiceStatus(tx, invoiceId, actor.companyId, except('paid', 'cancelled'));
+    return tx.invoice.update({
+      where: { id: invoiceId },
+      data:  { status: 'disputed', notes: notes ?? invoice.notes },
+      include: INVOICE_INCLUDE,
+    });
   });
 
   await audit(actor, 'update', 'Invoice', invoiceId);
@@ -520,10 +566,13 @@ export async function cancelInvoice(invoiceId: string, actor: RequestUser) {
   const invoice = await getInvoiceOrThrow(invoiceId, actor);
   if (invoice.status === 'paid') throw new ValidationError('Paid invoices cannot be cancelled');
 
-  const updated = await prisma.invoice.update({
-    where: { id: invoiceId },
-    data:  { status: 'cancelled' },
-    include: INVOICE_INCLUDE,
+  const updated = await prisma.$transaction(async (tx) => {
+    await lockInvoiceStatus(tx, invoiceId, actor.companyId, except('paid'));
+    return tx.invoice.update({
+      where: { id: invoiceId },
+      data:  { status: 'cancelled' },
+      include: INVOICE_INCLUDE,
+    });
   });
 
   await audit(actor, 'update', 'Invoice', invoiceId);
@@ -553,16 +602,19 @@ export async function addLineItem(invoiceId: string, input: CreateLineItemInput,
     throw new ValidationError('Line items can only be added to draft or submitted invoices');
   }
 
-  await prisma.invoiceLineItem.create({
-    data: {
-      invoiceId,
-      companyId:   actor.companyId,
-      description: input.description,
-      quantity:    input.quantity,
-      unitRate:    input.unitRate,
-      amount:      input.amount,
-      notes:       input.notes ?? null,
-    },
+  await prisma.$transaction(async (tx) => {
+    await lockInvoiceStatus(tx, invoiceId, actor.companyId, ['draft', 'submitted']);
+    await tx.invoiceLineItem.create({
+      data: {
+        invoiceId,
+        companyId:   actor.companyId,
+        description: input.description,
+        quantity:    input.quantity,
+        unitRate:    input.unitRate,
+        amount:      input.amount,
+        notes:       input.notes ?? null,
+      },
+    });
   });
 
   await audit(actor, 'update', 'Invoice', invoiceId);
@@ -581,7 +633,10 @@ export async function deleteLineItem(invoiceId: string, lineItemId: string, acto
   });
   if (!item) throw new NotFoundError('Line item not found');
 
-  await prisma.invoiceLineItem.delete({ where: { id: lineItemId } });
+  await prisma.$transaction(async (tx) => {
+    await lockInvoiceStatus(tx, invoiceId, actor.companyId, ['draft', 'submitted']);
+    await tx.invoiceLineItem.delete({ where: { id: lineItemId } });
+  });
   await audit(actor, 'update', 'Invoice', invoiceId);
 }
 
@@ -608,7 +663,10 @@ async function lockInvoiceForPayment(tx: Prisma.TransactionClient, invoiceId: st
 
 export async function recordPayment(invoiceId: string, input: RecordPaymentInput, actor: RequestUser) {
   if (!canFinanceApprove(actor)) throw new ForbiddenError('Only finance staff can record payments');
-  await getInvoiceOrThrow(invoiceId, actor);
+  const PAYABLE: InvoiceStatus[] = ['approved', 'partially_paid', 'overdue'];
+  const PAYABLE_MESSAGE = 'Payments can only be recorded for approved, partially paid, or overdue invoices';
+  const current = await getInvoiceOrThrow(invoiceId, actor);
+  if (!PAYABLE.includes(current.status)) throw new ValidationError(PAYABLE_MESSAGE);
 
   // The status and balance checks run on the locked row, inside the same
   // transaction as the writes, so two payments arriving together cannot both
@@ -616,8 +674,8 @@ export async function recordPayment(invoiceId: string, input: RecordPaymentInput
   const payment = await prisma.$transaction(async (tx) => {
     const invoice = await lockInvoiceForPayment(tx, invoiceId, actor.companyId);
 
-    if (!['approved', 'partially_paid', 'overdue'].includes(invoice.status)) {
-      throw new ValidationError('Payments can only be recorded for approved, partially paid, or overdue invoices');
+    if (!PAYABLE.includes(invoice.status)) {
+      throw new ConflictError(`This invoice was changed by someone else at the same time and is now ${invoice.status.replace('_', ' ')}. Reload it and try again.`);
     }
 
     if (input.amount <= 0) throw new ValidationError('Payment amount must be greater than zero');
