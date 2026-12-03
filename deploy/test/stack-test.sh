@@ -96,7 +96,7 @@ cd "$APP_DIR/repo"
 # ── Settings with generated throwaway values ─────────────────────────────────
 TLS="sslmode=require&sslaccept=strict&sslcert=/etc/constructos/certs/db-ca.crt"
 # For a sed replacement: "&" and "|" must be escaped.
-sedesc() { printf '%s' "$1" | sed 's/[&|\]/\&/g'; }
+sedesc() { printf '%s' "$1" | sed 's/[&|\\]/\\&/g'; }
 url() { echo "postgresql://${2:-postgres:$PG_PASSWORD}@$PG_HOST:5432/$1?schema=public&${3:-$TLS}"; }
 set_api_env() { # <database> [user:password] [TLS parameters]
   (umask 027; sed -E \
