@@ -21,6 +21,7 @@ import {
   unregisterClient,
   liveUpdatesSettled,
   emitToReaders,
+  emitToUser,
   liveUpdateLimits,
   Client,
 } from '../src/services/event-emitter.service';
@@ -433,5 +434,66 @@ describe('recipient checks per event', () => {
     } finally {
       warn.mockRestore();
     }
+  });
+});
+
+// ─── Notifications and the end of a token ────────────────────────────────────
+
+/** Connects `user` again with a token that ends in `seconds` from now. */
+function connectEnding(name: string, user: TestUser, seconds: number): void {
+  const session = { ...app.jwt.verify<JwtPayload>(user.accessToken), exp: Date.now() / 1000 + seconds };
+  received.set(name, []);
+  const client: Client = {
+    id: randomUUID(), userId: user.id, companyId: user.companyId, session,
+    write: (line) => received.get(name)!.push({ type: /^event: (.+)$/m.exec(line)?.[1] ?? '', data: {} }),
+  };
+  registerClient(client);
+  clients.push(client);
+}
+
+const notify = (user: TestUser) =>
+  emitToUser(user.companyId, user.id, { type: 'notification', payload: { title: 'Hello' } });
+
+describe('notifications', () => {
+  it('reach only the recipient\'s own connections', async () => {
+    notify(world.users.pm1);
+    expect(await receiversOf('notification')).toEqual(['pm1']);
+  });
+
+  it('do not reach a connection whose user is deactivated or whose session has ended', async () => {
+    notify(world.users.inactive);
+    notify(world.users.ended);
+    expect(await receiversOf('notification')).toEqual([]);
+  });
+
+  it('do not reach a connection whose token has expired', async () => {
+    connectEnding('expired', world.users.admin, -1);
+    notify(world.users.admin);
+    expect(await receiversOf('notification')).toEqual(['admin']);
+  });
+});
+
+describe('shortly before a token expires', () => {
+  it('neither notifications nor record events are sent any more; with a minute left they are', async () => {
+    connectEnding('ending', world.users.admin, 20);
+    connectEnding('minuteLeft', world.users.admin, 60);
+    notify(world.users.admin);
+    await createDelivery(world.users.admin, world.p1, world.s1);
+    const notified = await receiversOf('notification');
+    expect(notified).toEqual(['admin', 'minuteLeft']);
+    const told = await receiversOf('delivery_created');
+    expect(told).not.toContain('ending');
+    expect(told).toContain('minuteLeft');
+  });
+
+  it('a check that finishes after that moment does not send either', async () => {
+    connectEnding('ending', world.users.admin, 30.5);
+    emitToReaders(world.companyId, { type: 'probe', payload: {} }, async () => {
+      await new Promise((r) => setTimeout(r, 1_000));
+      return true;
+    });
+    const got = await receiversOf('probe');
+    expect(got).toContain('admin');
+    expect(got).not.toContain('ending');
   });
 });

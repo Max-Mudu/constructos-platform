@@ -8,7 +8,11 @@
  *    unexpired token of a current session, the user's role and finance
  *    permission as stored now, then the record's own read rule (role, project
  *    membership, site scope, contractor link, finance scope).
- *  - emitToUser() sends to one user's own connections (their notifications).
+ *  - emitToUser() sends to one user's own connections (their notifications),
+ *    with the same session check.
+ * Nothing is sent in the last seconds of the access token a stream was opened
+ * with: clients answer an event with ordinary requests, and those must not
+ * arrive after the token has expired and renew the session of an idle screen.
  * There is no company-wide broadcast.
  *
  * This is intentionally simple — no Redis, no clustering.
@@ -74,16 +78,22 @@ export function unregisterClient(client: Client): void {
 /**
  * Per event: at most `concurrency` recipient checks run at once, so one event
  * cannot take the whole database pool; a check that takes longer than
- * `timeoutMs` counts as "not allowed" and is logged. Mutable for tests.
+ * `timeoutMs` counts as "not allowed" and is logged. Nothing is sent to a
+ * stream whose token expires within `stopBeforeExpiryMs`, which leaves room
+ * for a client's 1 s wait and 15 s request time limit. Mutable for tests.
  */
-export const liveUpdateLimits = { concurrency: 8, timeoutMs: 10_000 };
+export const liveUpdateLimits = { concurrency: 8, timeoutMs: 10_000, stopBeforeExpiryMs: 30_000 };
+
+function tokenEndsSoon(session: JwtPayload): boolean {
+  return typeof session.exp === 'number' && session.exp * 1000 - Date.now() <= liveUpdateLimits.stopBeforeExpiryMs;
+}
 
 const TIMED_OUT = Symbol('timed out');
 
 /** Whether `session` may receive the event: current user row, then canRead. */
 async function allowed(companyId: string, session: JwtPayload, canRead: ReaderCheck): Promise<boolean> {
   // The registry groups by company; the token must agree.
-  if (session.companyId !== companyId) return false;
+  if (session.companyId !== companyId || tokenEndsSoon(session)) return false;
   const reader = await currentUserForSession(session);
   return reader !== null && (await canRead(reader));
 }
@@ -125,6 +135,7 @@ async function deliverToReaders(
   const worker = async (): Promise<void> => {
     for (let group = queue.shift(); group; group = queue.shift()) {
       if (!(await decideWithTimeout(companyId, group.session, canRead))) continue;
+      if (tokenEndsSoon(group.session)) continue; // the check took time
       for (const client of group.clients) {
         if (!registry.get(companyId)?.has(client)) continue; // disconnected meanwhile
         try { client.write(line); } catch { /* client already disconnected */ }
@@ -141,11 +152,13 @@ async function deliverToReaders(
  * background and never throw, so a write's response does not wait for them.
  */
 export function emitToReaders(companyId: string, event: SSEEvent, canRead: ReaderCheck): void {
-  const clients = registry.get(companyId);
-  if (!clients || clients.size === 0) return;
+  startDelivery(companyId, [...(registry.get(companyId) ?? [])], event, canRead);
+}
 
+function startDelivery(companyId: string, clients: Client[], event: SSEEvent, canRead: ReaderCheck): void {
+  if (clients.length === 0) return;
   const line = formatSSE(event.type, event.payload ?? {});
-  const task = deliverToReaders(companyId, [...clients], line, canRead).catch(() => undefined);
+  const task = deliverToReaders(companyId, clients, line, canRead).catch(() => undefined);
   pending.add(task);
   void task.finally(() => pending.delete(task));
 }
@@ -161,19 +174,13 @@ export async function liveUpdatesSettled(): Promise<void> {
 }
 
 /**
- * Send an event to a single user (identified by userId within the company).
+ * Send an event to a single user's own connections (identified by userId within
+ * the company), in the background and only while their session is current.
  * Falls back to no-op if the user has no connected clients.
  */
 export function emitToUser(companyId: string, userId: string, event: SSEEvent): void {
-  const clients = registry.get(companyId);
-  if (!clients) return;
-
-  const line = formatSSE(event.type, event.payload ?? {});
-  for (const client of clients) {
-    if (client.userId === userId) {
-      try { client.write(line); } catch { /* ignore */ }
-    }
-  }
+  const own = [...(registry.get(companyId) ?? [])].filter((client) => client.userId === userId);
+  startDelivery(companyId, own, event, async (reader) => reader.id === userId);
 }
 
 /** How many clients are currently registered (for testing) */

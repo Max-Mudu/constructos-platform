@@ -74,23 +74,14 @@ describe('EventEmitter service', () => {
     unregisterClient(c1);
   });
 
-  it('emitToUser only sends to matching userId within company', () => {
-    const writes1: string[] = [];
-    const writes2: string[] = [];
-
-    const c1 = { id: 'd1', userId: 'user-alpha', companyId: 'co-X', write: (d: string) => writes1.push(d) };
-    const c2 = { id: 'd2', userId: 'user-beta',  companyId: 'co-X', write: (d: string) => writes2.push(d) };
-
+  it('emitToUser never writes to a client without a verified session', async () => {
+    const writes: string[] = [];
+    const c1 = { id: 'd1', userId: 'user-alpha', companyId: 'co-X', write: (d: string) => writes.push(d) };
     registerClient(c1);
-    registerClient(c2);
-
     emitToUser('co-X', 'user-alpha', { type: 'notification', payload: { title: 'Hello' } });
-
-    expect(writes1).toHaveLength(1);
-    expect(writes2).toHaveLength(0); // different user
-
+    await liveUpdatesSettled();
+    expect(writes).toHaveLength(0);
     unregisterClient(c1);
-    unregisterClient(c2);
   });
 
   it('emitToReaders is no-op when no clients registered', async () => {
