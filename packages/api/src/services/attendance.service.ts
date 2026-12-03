@@ -333,18 +333,18 @@ export async function selfAttendance(
   input: { checkInTime?: string; notes?: string },
   actor: RequestUser,
 ) {
-  // Date: today (server date)
+  // Date: today in UTC, whatever the server's time zone is (attendance dates
+  // are stored as UTC calendar dates).
   const today = new Date();
-  today.setHours(0, 0, 0, 0);
+  today.setUTCHours(0, 0, 0, 0);
   const tomorrow = new Date(today);
-  tomorrow.setDate(tomorrow.getDate() + 1);
+  tomorrow.setUTCDate(tomorrow.getUTCDate() + 1);
 
   // The worker row is locked while its status is checked and today's record
   // is written; the write and its audit row commit together.
   return prisma.$transaction(async (tx) => {
-    // Checked against the calendar date the record is stored under (the
-    // UTC date of the server's midnight), like every other attendance write.
-    await assertPayPeriodOpen(tx, actor.companyId, [new Date(today.toISOString().slice(0, 10))]);
+    // Checked like every other attendance write.
+    await assertPayPeriodOpen(tx, actor.companyId, [today]);
 
     // Find the worker record linked to this user account
     const worker = await lockWorkerForBooking(tx, { userId: actor.id, companyId: actor.companyId });

@@ -124,14 +124,18 @@ async function writeLockEvent(
   validate: (current: Date | null) => void,
 ): Promise<PayPeriodLockView> {
   await prisma.$transaction(async (tx) => {
+    // createdAt is set below in UTC, as Prisma stores it, whatever the
+    // database session's time zone is.
     // Exclusive: waits for labour/attendance writes in flight, holds new ones until commit.
     await tx.$queryRaw`SELECT 1 AS ok FROM pg_advisory_xact_lock(hashtext(${lockKey(actor.companyId)}))`;
     const current = await currentLockedThrough(tx, actor.companyId);
     validate(current);
     const inserted = await tx.$queryRaw<Array<{ id: number }>>`
-      INSERT INTO "pay_period_locks" ("companyId", "action", "lockedThrough", "previousLockedThrough", "reason", "createdById")
+      INSERT INTO "pay_period_locks"
+        ("companyId", "action", "lockedThrough", "previousLockedThrough", "reason", "createdById", "createdAt")
       VALUES (${actor.companyId}, ${action}::"PayPeriodLockAction", ${next ? ymd(next) : null}::date,
-              ${current ? ymd(current) : null}::date, ${reason}, ${actor.id})
+              ${current ? ymd(current) : null}::date, ${reason}, ${actor.id},
+              now() AT TIME ZONE 'UTC')
       RETURNING "id"`;
     await tx.auditLog.create({
       data: {

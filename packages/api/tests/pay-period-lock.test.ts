@@ -10,7 +10,9 @@
  */
 import { FastifyInstance } from 'fastify';
 import { buildApp } from '../src/server';
+import { Prisma } from '@prisma/client';
 import { prisma } from '../src/utils/prisma';
+import { assertPayPeriodOpen } from '../src/services/pay-period-lock.service';
 import {
   createTestCompany,
   createTestUser,
@@ -79,8 +81,13 @@ const reopen = (u: TestUser, lockedThrough: string | null, reason: string) =>
 describe('close and reopen authorization', () => {
   it('company_admin and finance_officer may close; others are refused', async () => {
     const w = await world('ppl-auth-close');
-    for (const u of [w.pm, w.sup, w.viewer]) {
+    const others = [w.pm, w.sup, w.viewer];
+    for (const role of ['contractor', 'consultant', 'worker'] as const) {
+      others.push(await createTestUser(app, w.company.id, role, `ppl-auth-${role}`, { canViewFinance: true }));
+    }
+    for (const u of others) {
       expect((await close(u, day(-10))).statusCode).toBe(403);
+      expect((await reopen(u, null, 'fix')).statusCode).toBe(403);
     }
     expect((await close(w.fo, day(-10))).statusCode).toBe(200);
     expect((await close(w.admin, day(-5))).statusCode).toBe(200);
@@ -203,9 +210,37 @@ describe('attendance in a closed period', () => {
 
     const after = await call('POST', `${w.base}/attendance`, w.sup, { workerId: w.worker.id, date: day(-3), status: 'present' });
     expect(after.statusCode).toBe(201);
+    // The closed date itself is closed.
+    const onDate = await call('POST', `${w.base}/attendance`, w.sup, { workerId: w.worker.id, date: day(-5), status: 'present' });
+    expect(onDate.statusCode).toBe(409);
+    expect(onDate.json().code).toBe('PAY_PERIOD_CLOSED');
     const recId = after.json().record.id;
     expect((await call('PATCH', `${w.base}/attendance/${recId}`, w.sup, { status: 'late' })).statusCode).toBe(200);
     expect((await call('DELETE', `${w.base}/attendance/${recId}`, w.pm)).statusCode).toBe(204);
+  });
+});
+
+describe('worker self check-in', () => {
+  it('is stored under the UTC date, and is refused when that day is closed', async () => {
+    const w = await world('ppl-self');
+    const user = await createTestUser(app, w.company.id, 'worker', 'ppl-self-worker');
+    await prisma.worker.update({ where: { id: w.worker.id }, data: { userId: user.id } });
+    const checkIn = () => call('POST', `${w.base}/attendance/self`, user, { checkInTime: '07:30' });
+
+    const ok = await checkIn();
+    expect(ok.statusCode).toBe(201);
+    expect(ok.json().record.date.slice(0, 10)).toBe(day(0));
+
+    // The API cannot close today, so the row is written directly here.
+    await prisma.$executeRaw`
+      INSERT INTO "pay_period_locks" ("companyId", "action", "lockedThrough", "createdById")
+      VALUES (${w.company.id}, 'close', ${day(0)}::date, ${w.admin.id})`;
+    const again = await checkIn();
+    expect(again.statusCode).toBe(409);
+    expect(again.json().code).toBe('PAY_PERIOD_CLOSED');
+    await prisma.attendanceRecord.deleteMany({ where: { companyId: w.company.id } });
+    expect((await checkIn()).statusCode).toBe(409);
+    expect(await prisma.attendanceRecord.count({ where: { companyId: w.company.id } })).toBe(0);
   });
 });
 
@@ -227,6 +262,8 @@ describe('close and reopen are recorded', () => {
       ['close',  day(-10), null,     w.fo.id],
     ]);
     expect(lock.history[0].reason).toBe('Hours correction for one worker');
+    // Stored in UTC whatever the database session's time zone.
+    expect(Math.abs(Date.now() - Date.parse(lock.history[0].createdAt))).toBeLessThan(60_000);
 
     const audits = await prisma.auditLog.findMany({
       where: { companyId: w.company.id, entityType: 'pay_period_lock' }, orderBy: { createdAt: 'asc' },
@@ -247,6 +284,62 @@ describe('close and reopen are recorded', () => {
 });
 
 // ─── Concurrency ──────────────────────────────────────────────────────────────
+
+/** 'waiting' when the request has not been answered after a short pause. */
+async function stateAfterPause(p: Promise<unknown>): Promise<'answered' | 'waiting'> {
+  return Promise.race([
+    p.then(() => 'answered' as const),
+    new Promise<'waiting'>((r) => { setTimeout(() => r('waiting'), 700); }),
+  ]);
+}
+
+/** Runs `inTx` in a transaction that stays open until release() is called. */
+async function holdTransaction(inTx: (tx: Prisma.TransactionClient) => Promise<unknown>) {
+  let release!: () => void;
+  const gate = new Promise<void>((r) => { release = r; });
+  let ready!: () => void;
+  const started = new Promise<void>((r) => { ready = r; });
+  const done = prisma.$transaction(async (tx) => { await inTx(tx); ready(); await gate; }, { timeout: 20_000 });
+  await Promise.race([started, done]);
+  return { release: async () => { release(); await done; } };
+}
+
+describe('close and writes wait for each other', () => {
+  it('a close waits for a labour write that has passed its check', async () => {
+    const w = await world('ppl-wait-close');
+    const write = await holdTransaction((tx) => assertPayPeriodOpen(tx, w.company.id, [asDate(day(-3))]));
+    const closing = close(w.fo, day(-1));
+    const state = await stateAfterPause(closing);
+    await write.release();
+    expect(state).toBe('waiting');
+    expect((await closing).statusCode).toBe(200);
+  });
+
+  it('labour and attendance writes wait for a close in progress, then are refused', async () => {
+    const w = await world('ppl-wait-write');
+    const date = asDate(day(-3));
+    const entry  = await createTestLabourEntry(w.company.id, w.project.id, w.site.id, w.worker.id, w.admin.id, { date });
+    const record = await createTestAttendanceRecord(w.company.id, w.project.id, w.site.id, w.worker.id, w.admin.id, { date });
+    const closing = await holdTransaction(async (tx) => {
+      await tx.$queryRaw`SELECT 1 AS ok FROM pg_advisory_xact_lock(hashtext(${`pay_period_lock:${w.company.id}`}))`;
+      await tx.$executeRaw`
+        INSERT INTO "pay_period_locks" ("companyId", "action", "lockedThrough", "createdById")
+        VALUES (${w.company.id}, 'close', ${day(-1)}::date, ${w.fo.id})`;
+    });
+    const writes = [
+      call('POST',   `${w.base}/labour`, w.sup, { workerId: w.worker.id, date: day(-2), hoursWorked: 8 }),
+      call('PATCH',  `${w.base}/labour/${entry.id}`, w.admin, { hoursWorked: 4 }),
+      call('POST',   `${w.base}/attendance`, w.sup, { workerId: w.worker.id, date: day(-2), status: 'present' }),
+      call('DELETE', `${w.base}/attendance/${record.id}`, w.admin),
+    ];
+    const states = await Promise.all(writes.map(stateAfterPause));
+    await closing.release();
+    expect(states).toEqual(['waiting', 'waiting', 'waiting', 'waiting']);
+    expect((await Promise.all(writes)).map((r) => r.statusCode)).toEqual([409, 409, 409, 409]);
+    expect(await prisma.labourEntry.count({ where: { companyId: w.company.id } })).toBe(1);
+    expect(await prisma.attendanceRecord.count({ where: { companyId: w.company.id } })).toBe(1);
+  });
+});
 
 describe('a close racing labour writes', () => {
   it('every write either committed before the close or was refused', async () => {
