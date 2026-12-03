@@ -11,7 +11,7 @@ ssh-keygen -q -t ed25519 -N '' -f key
 sudo systemctl stop docker docker.socket containerd
 # shellcheck disable=SC2046 # one argument per package
 sudo apt-get purge -y -q $(dpkg-query -W -f='${Package}
-' 'docker*' 'moby*' 'containerd*' | sort -u) > purge.log
+' 'docker*' 'moby*' 'containerd*' | sort -u) | tail -n 2
 sudo rm -rf /etc/docker /etc/apt/sources.list.d/*docker* /etc/apt/keyrings/docker* /usr/local/lib/docker /usr/libexec/docker
 rm -rf ~/.docker; sudo rm -rf /root/.docker
 sudo groupdel docker 2>/dev/null || true
