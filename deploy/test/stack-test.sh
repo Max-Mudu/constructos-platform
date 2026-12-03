@@ -95,10 +95,12 @@ cd "$APP_DIR/repo"
 
 # ── Settings with generated throwaway values ─────────────────────────────────
 TLS="sslmode=require&sslaccept=strict&sslcert=/etc/constructos/certs/db-ca.crt"
+# For a sed replacement: "&" and "|" must be escaped.
+sedesc() { printf '%s' "$1" | sed 's/[&|\]/\&/g'; }
 url() { echo "postgresql://${2:-postgres:$PG_PASSWORD}@$PG_HOST:5432/$1?schema=public&${3:-$TLS}"; }
 set_api_env() { # <database> [user:password] [TLS parameters]
   (umask 027; sed -E \
-    -e "s|^DATABASE_URL=.*|DATABASE_URL=$(url "$1" "${2:-cos_app:$APP_PASSWORD}" "${3:-$TLS}")|" \
+    -e "s|^DATABASE_URL=.*|DATABASE_URL=$(sedesc "$(url "$1" "${2:-cos_app:$APP_PASSWORD}" "${3:-$TLS}")")|" \
     -e "s|^JWT_SECRET=.*|JWT_SECRET=$(openssl rand -hex 32)|" \
     -e "s|^JWT_REFRESH_SECRET=.*|JWT_REFRESH_SECRET=$(openssl rand -hex 32)|" \
     -e "s|^(APP_URL\|CORS_ORIGIN)=.*|\1=https://$APP|" \
@@ -107,7 +109,7 @@ set_api_env() { # <database> [user:password] [TLS parameters]
 }
 set_api_env deploy_main
 set_migrate_env() { # [TLS parameters]
-  (umask 027; sed "s|^MIGRATION_DATABASE_URL=.*|MIGRATION_DATABASE_URL=$(url deploy_main "" "${1:-$TLS}")|" "$SOURCE/deploy/migrate.env.example" > "$CONFIG_DIR/migrate.env")
+  (umask 027; sed "s|^MIGRATION_DATABASE_URL=.*|MIGRATION_DATABASE_URL=$(sedesc "$(url deploy_main "" "${1:-$TLS}")")|" "$SOURCE/deploy/migrate.env.example" > "$CONFIG_DIR/migrate.env")
 }
 set_migrate_env
 set_stack_env() { # <backup check command>
@@ -133,7 +135,7 @@ set_api_env deploy_main
 set_migrate_env "sslmode=require&sslaccept=strict&sslcert=/etc/constructos/certs/missing.crt"
 expect_stop "a missing CA file is refused" "is not in" "$DEPLOY" deploy --commit "$A"
 set_migrate_env "sslmode=require&sslaccept=strict&sslcert=/etc/constructos/certs/other-ca.crt"
-expect_stop "a database certificate from another CA is refused" "reports a problem" "$DEPLOY" preflight --commit "$A" --confirm-database "$DB"
+expect_stop "a database certificate from another CA is refused" "TLS" "$DEPLOY" preflight --commit "$A" --confirm-database "$DB"
 set_migrate_env
 
 # ── Preflight and the migration gates ────────────────────────────────────────
