@@ -14,7 +14,7 @@ This is the reference for every environment variable the API (`packages/api`) re
 | `CORS_ORIGIN`: the exact web app origin | This is a single origin with credentials. A production boot warns if it still contains `localhost`. |
 | `TRUST_PROXY=1` on Railway | Without it, rate limits and audit-log addresses see the proxy instead of the client. A production boot warns when it is unset. Verify it after deploy (§3). |
 | Exactly one API instance | Rate-limit counters and live-update connections live in the API process (§5). |
-| `SSE_ENABLED`, `ALLOW_PUBLIC_REGISTRATION` and `CI` unset | Live updates stay off until they are scoped per audience; companies are created by an operator; `CI` is for CI runners only (§6). |
+| `SSE_ENABLED`, `ALLOW_PUBLIC_REGISTRATION` and `CI` unset | Live updates stay off for the pilot; companies are created by an operator; `CI` is for CI runners only (§6). |
 | SMTP configured and tested | Without it, no reset or setup email is sent. A production boot warns when `SMTP_HOST` is empty. |
 
 Generate a secret with:
@@ -54,7 +54,7 @@ Run it once per secret. Never reuse a value across variables or environments.
 | Variable | Required? | Default | Production guidance |
 |---|---|---|---|
 | `TRUST_PROXY` | Recommended | trust none | The number of reverse-proxy hops between the client and the API, or a comma-separated list of proxy IPs/CIDRs (or `loopback`, `linklocal`, `uniquelocal`). `true` (trust everything) is rejected at boot. See §3. |
-| `SSE_ENABLED` | Optional | `false` in production, `true` elsewhere | Server-sent events at `GET /api/v1/events`. Keep it off in production until event delivery is scoped per audience. With it off, the web and Android apps stop trying to connect after the first `404 SSE_DISABLED` answer and load fresh data when a page is opened or pulled to refresh; nothing updates in place, and the web sidebar shows the live-update status as disconnected. |
+| `SSE_ENABLED` | Optional | `false` in production, `true` elsewhere | Server-sent events at `GET /api/v1/events`. Keep it off for the pilot. With it off, the web and Android apps stop trying to connect after the first `404 SSE_DISABLED` answer and load fresh data when a page is opened or pulled to refresh; nothing updates in place, and the web sidebar shows the live-update status as disconnected. |
 | `SITE_SCOPE_STRICT` | Optional | `false` | Opt-in site scoping: it applies the membership site rule to more roles and modules. Turn it on only after reviewing project memberships. Only `true` or `false` is accepted. |
 
 ### Email (SMTP)
@@ -107,23 +107,17 @@ Railway terminates TLS at its edge proxy and forwards to the service, so the API
 TRUST_PROXY=1
 ```
 
-Set it to the real number of proxy layers and never higher; a value above the real number makes the recorded address unreliable. If you put another proxy or CDN in front of the Railway domain (for example a proxied custom domain), add one hop for that layer, or list its published IP ranges as CIDRs.
+Set it to the real number of proxy layers, never higher. If you put another proxy or CDN in front of the Railway domain (for example a proxied custom domain), add one hop for that layer, or list its published IP ranges as CIDRs.
 
 ### How each client reaches the API
 
-| Client | Path | Address the API records with `TRUST_PROXY=1` |
-|---|---|---|
-| Android app | Phone → Railway edge → API | The phone's public address |
-| Web app, file downloads (`/uploads/...`) | Browser → Railway edge → API | The browser's public address |
-| Web app, every other API call (`/api/v1/*`) | Browser → web service (Next.js rewrite) → API's public URL → API | The **web service's** outbound address, the same for every web user |
+| Client | Path |
+|---|---|
+| Android app | Phone → Railway edge → API |
+| Web app, file downloads (`/uploads/...`) | Browser → Railway edge → API |
+| Web app, every other API call (`/api/v1/*`) | Browser → web service (Next.js rewrite) → API's public URL → API |
 
-Until the API identifies web users individually (the client-address change on branch `fix/api-client-address-and-rate-limit`), this means for the pilot:
-
-- All web users share one rate-limit allowance (100 requests a minute in total), so several busy web users can receive "Too many requests" at the same time. Phones behind the same mobile-network address also share an allowance.
-- Web sign-ins record the web service's address in `audit_logs.ipAddress`, not the user's.
-- Do **not** raise `TRUST_PROXY` to 2 for the web path: requests that reach the API's public URL directly would then be recorded with an address the client supplied.
-
-Once that change is merged, follow the configuration it documents and repeat the verification below.
+Keep `TRUST_PROXY` at `1`. Do not raise it for the web path. When a later release changes how the client address is configured, follow that release's instructions and repeat the verification below.
 
 ### Verify after deploy
 
@@ -145,8 +139,9 @@ The activity feed does not show addresses, so read the audit log directly (read-
 3. Read the result:
    - The **Android** sign-in shows your public address: `TRUST_PROXY` is right.
    - It shows a private or proxy address (`10.x`, `100.64.x`, `fd..`): there is one more proxy layer than configured. Add one hop and redeploy.
-   - The **web** sign-in shows the same non-personal address for every user: expected until the client-address change is merged (see above).
-4. Record the result in the launch notes.
+   - The **web** sign-in may show the web service's address instead of yours. Note it; do not change `TRUST_PROXY` for it.
+4. Check that the setting is not too high: repeat one sign-in directly against the API with an extra documentation address, `curl -H 'X-Forwarded-For: 203.0.113.9' ...`, and run the query again. The row must still show your own public address. If it shows `203.0.113.9`, lower `TRUST_PROXY` by one, redeploy and repeat.
+5. Record the result in the launch notes.
 
 ## 4. SMTP providers
 
@@ -194,7 +189,7 @@ These pieces of state live in the memory of the API process:
 
 | State | Where | Effect with more than one instance |
 |---|---|---|
-| Rate-limit counters | `@fastify/rate-limit` in-memory store (`src/server.ts`) | Each instance counts separately: limits multiply by the instance count. |
+| Rate-limit counters | `@fastify/rate-limit` in-memory store (`src/server.ts`) | Each instance counts separately. |
 | Live-update connections | `src/services/event-emitter.service.ts` | An event reaches only clients connected to the instance that made the change. |
 | Live-update heartbeats | `src/routes/events.routes.ts` (one 25-second timer per open stream) | Per instance; harmless. |
 | Upload files on disk (`STORAGE_DRIVER=local` only) | `<cwd>/uploads` | Each instance sees only its own files. Use `s3`. |
@@ -215,10 +210,10 @@ Set the API service to **one replica** and check it after every settings change 
 | `CORS_ORIGIN` | Exactly the web app's https origin. Only one origin is supported, with credentials. | A production boot warns if it contains `localhost`. |
 | HTTPS | Railway serves https; `APP_URL`, `CORS_ORIGIN`, `NEXT_PUBLIC_API_URL`, `EXPO_PUBLIC_API_URL` and `S3_ENDPOINT` all use https. | `S3_ENDPOINT` is refused on http in production; `APP_URL` warns. |
 | Security headers | `@fastify/helmet` defaults (including `Strict-Transport-Security`), with the Content Security Policy on in production. | `src/server.ts` |
-| `SSE_ENABLED` | Unset (off). The live-update stream carries the access token in its URL and delivers events company-wide; keep it off until per-audience delivery is merged (branch `fix/live-updates-scoped`). | Default off in production. |
+| `SSE_ENABLED` | Unset (off). Keep it off for the pilot. | Default off in production. |
 | `ALLOW_PUBLIC_REGISTRATION` | Unset (off). | Default off in production. |
-| `NODE_ENV` | `production`. Development mode returns reset and setup links in API responses and prints them to the log. | Boot fails on an unset or unknown value. |
-| `CI` | Unset. It only matters outside production: when set, development builds stop printing account links. In production links are never printed or returned, whatever `CI` says, so never rely on `CI` to protect a hosted environment; rely on `NODE_ENV=production`. | `src/services/email.service.ts` |
+| `NODE_ENV` | `production` on every hosted environment. | Boot fails on an unset or unknown value. |
+| `CI` | Unset. It is for CI runners only; never rely on `CI` in a hosted environment, rely on `NODE_ENV=production`. | `src/services/email.service.ts` |
 | Logging | Request logs omit query strings, and `authorization`, `cookie`, password and token fields are redacted. Do not add request bodies or headers to log calls. | `src/server.ts` (`loggerOptions`) |
 
 ## 7. Pre-launch checklist
@@ -232,7 +227,7 @@ Set the API service to **one replica** and check it after every settings change 
 - [ ] The token and session settings match §6.
 - [ ] Database backups are on, and a restore test has passed (`docs/DEPLOYMENT.md`, "Backups and restore").
 - [ ] The company and its first administrator were created with the operator command (`docs/DEPLOYMENT.md`, "First company and administrator"); the demo seed was never run against this database.
-- [ ] SMTP is configured and the §4 test passed.
+- [ ] SMTP is configured, the administrator's setup email arrived, and the §4 test passed.
 - [ ] Storage:
   - either `STORAGE_DRIVER=s3` with a private bucket and a bucket-scoped key,
   - or a persistent volume with `ALLOW_LOCAL_STORAGE_IN_PRODUCTION=true` and `FILE_URL_SECRET`.
@@ -281,10 +276,10 @@ Storage details, costs and the move from local disk are in [STORAGE-R2.md](STORA
 | Do not set | Why |
 |---|---|
 | `NODE_ENV` to anything other than `production` | `development` is accepted at boot and enables development-only behaviour. |
-| `TRUST_PROXY=true`, or a hop count above the real number of proxies | `true` is refused at boot. A hop count above the real number of proxies makes the recorded client address unreliable (§3). |
+| `TRUST_PROXY=true`, or a hop count above the real number of proxies | `true` is refused at boot. Use the real number of proxies (§3). |
 | `ALLOW_PUBLIC_REGISTRATION=true` | Companies are onboarded by an operator. |
-| `SSE_ENABLED=true` | Keep it off in production until event delivery is scoped per audience. |
-| `CI` | For CI runners only; it has no protective effect in production (§6). |
+| `SSE_ENABLED=true` | Keep it off for the pilot. |
+| `CI` | For CI runners only; see §6. |
 | `DAILY_REPORT_AI_PROVIDER=fake`, `DAILY_REPORT_AI_FAKE_DRAFT_FILE` | `fake` is refused in production; the draft file is for local demos. |
 | `ALLOW_LOCAL_STORAGE_IN_PRODUCTION=true` (with `STORAGE_DRIVER=s3`) | Not needed with a bucket. Set it only for a deliberate persistent-volume setup. |
 | `FILE_URL_SECRET` (with `STORAGE_DRIVER=s3`) | Used only by the local driver. Harmless, but one less secret to manage. |
@@ -297,14 +292,14 @@ Storage details, costs and the move from local disk are in [STORAGE-R2.md](STORA
 
 - [ ] `curl -sS https://<api host>/health` returns `{"status":"ok",...}`.
 - [ ] The boot log has no `[WARN]` lines.
-- [ ] Sign in on the Android app and the web app; check the audit-log addresses (§3).
 - [ ] Exactly one API instance is running (§5).
-- [ ] Create the company and its first administrator (`docs/DEPLOYMENT.md`).
+- [ ] Create the company and its first administrator (`docs/DEPLOYMENT.md`). Their setup email is the first SMTP test.
+- [ ] Sign in on the web app and the Android app; check the audit-log addresses (§3).
 - [ ] Run the SMTP test (§4).
 - [ ] Upload and open a delivery photo and a Daily Report photo; download a Daily Report PDF; redeploy and open them again (`docs/DEPLOYMENT.md`, "Redeploy test").
 - [ ] Sign in on a mobile build whose `EXPO_PUBLIC_API_URL` is `https://<api host>/api/v1`.
 
-### 8.5 Documentation and code mismatches (as of `main` @ `4d13033`)
+### 8.5 Documentation and code mismatches (as of `main` @ `1edbc5a`)
 
 - `JWT_REFRESH_EXPIRES_IN` and the four `AWS_*` variables are read by `env.ts` but have no effect.
 - No variable that `env.ts` reads is missing from §2.

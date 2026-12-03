@@ -26,7 +26,7 @@ Work through this in order on the day of the first real-user deploy. Check off e
 
 ```bash
 # 1a. API health
-curl https://mellow-acceptance-production-3902.up.railway.app/health
+curl https://<api host>/health
 # Expected: {"status":"ok","timestamp":"..."}
 # If 503: check Railway → PostgreSQL service is running
 
@@ -45,14 +45,20 @@ curl https://mellow-acceptance-production-3902.up.railway.app/health
 In Railway → API service → Variables, confirm:
 
 - [ ] `NODE_ENV` = `production`
-- [ ] `JWT_SECRET` is set and ≥ 32 characters (check length — paste into `echo -n "value" | wc -c`)
+- [ ] `JWT_SECRET` is set and ≥ 32 characters (the API refuses to start otherwise; do not paste secrets into a terminal)
 - [ ] `JWT_REFRESH_SECRET` is set, ≥ 32 characters, and **different** from `JWT_SECRET`
 - [ ] `CORS_ORIGIN` = exact URL of the web app (e.g. `https://your-web.up.railway.app`, no trailing slash)
 - [ ] `DATABASE_URL` is present (auto-set by Railway if PostgreSQL is linked)
+- [ ] `APP_URL` = the https URL of the web app
+- [ ] `TRUST_PROXY` = `1`
+- [ ] `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASS` and `SMTP_FROM` are set
+- [ ] `STORAGE_DRIVER` = `s3`, and `S3_ENDPOINT`, `S3_BUCKET`, `S3_REGION`, `S3_ACCESS_KEY_ID` and `S3_SECRET_ACCESS_KEY` are set
+- [ ] `SSE_ENABLED`, `ALLOW_PUBLIC_REGISTRATION` and `CI` are not set
+- [ ] Every other value matches PRODUCTION-CONFIG.md §8.2 and §8.3
 
 In Railway → Web service → Variables, confirm:
 
-- [ ] `NEXT_PUBLIC_API_URL` = `https://mellow-acceptance-production-3902.up.railway.app` (no trailing slash, no `/api/v1`)
+- [ ] `NEXT_PUBLIC_API_URL` = `https://<api host>` (no trailing slash, no `/api/v1`; set before the build)
 
 ---
 
@@ -139,7 +145,7 @@ For each pilot user:
 
 - [ ] Pilot users know how to report issues to you (WhatsApp / email / Slack — whichever you use)
 - [ ] You have sent the pilot user onboarding guide (Part 2 of this document) to each user
-- [ ] File upload limitation communicated (see Part 2)
+- [ ] File storage redeploy test passed (DEPLOYMENT.md, "File storage")
 - [ ] Offline-only scope communicated: attendance check-in and labour entries work offline; everything else requires connectivity
 
 ---
@@ -164,7 +170,7 @@ Review:
 | Web app loads and login works | Must be ✅ |
 | Admin account works on both web and mobile | Must be ✅ |
 | Pre-pilot backup taken | Must be ✅ |
-| All pilot users registered with correct roles | Must be ✅ |
+| All pilot user accounts created with the correct roles | Must be ✅ |
 | `defaultProjectId` / `defaultSiteId` set for all users | Must be ✅ |
 | Mobile build distributed | Must be ✅ for mobile pilot users; optional if web-only |
 | Smoke test passed | Must be ✅ |
@@ -210,10 +216,10 @@ Install the ConstructOS app using the link we sent you. Make sure you install th
 ### Logging In
 
 1. Go to the login screen.
-2. Enter the email and password we set up for you (or that you chose when registering).
+2. First time: open the setup email we sent you and choose your password. The link works once and expires after 60 minutes. Then sign in with your email and that password.
 3. You'll land on the Dashboard — this is your operational home screen.
 
-If you forget your password, message the pilot coordinator directly — there is no self-service reset yet.
+If you forget your password, or your setup link expired, use **Forgot password** on the sign-in page.
 
 ---
 
@@ -227,7 +233,6 @@ Your access level depends on your role. Here is what each role can do:
 | Project Manager | Projects, schedules, instructions, drawings, reports |
 | Site Supervisor | Daily operations: attendance, deliveries, labour, inventory |
 | Finance Officer | Invoices, budgets, financial reports |
-| Worker | Attendance self check-in only |
 
 ---
 
@@ -246,18 +251,15 @@ On mobile, the same modules load your default site automatically.
 
 ---
 
-### Important: File Upload Limitation
+### Photos and Files
 
-During the pilot, photos and file attachments you upload (delivery photos, drawings, instruction files) are **stored temporarily**. If the app is updated during the pilot, uploaded files may disappear. **The text records are always permanent — only the files can be lost.**
-
-We recommend keeping your own copies of important site photos until after the pilot.
+Photos and files you upload are kept in private storage and stay available when the app is updated. If a photo or file you could open before stops opening, tell us. We recommend keeping your own copies of important site photos until after the pilot.
 
 ---
 
 ### Working Offline (Mobile Only)
 
 The mobile app supports offline mode for:
-- Attendance check-in (your own)
 - Attendance recording (supervisor)
 - Labour entry creation
 

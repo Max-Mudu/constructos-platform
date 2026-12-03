@@ -56,7 +56,7 @@ Leave `ALLOW_PUBLIC_REGISTRATION`, `SSE_ENABLED`, `CI` and `PORT` unset. The `AW
 
 The pilot runs **one** API instance. Keep the replica count of the API service at 1 and do not enable horizontal scaling.
 
-The API keeps some state in the memory of its process: the rate-limit counters and the live-update connections. With two instances, each instance counts requests on its own, so every limit is effectively multiplied by the number of instances, and a live update would reach only the clients connected to the instance that made the change. Running several instances needs a shared store first (see PRODUCTION-CONFIG.md §5).
+The API keeps some state in the memory of its process: the rate-limit counters and the live-update connections. Running several instances needs a shared store first (see PRODUCTION-CONFIG.md §5).
 
 Check after every change to the service settings:
 
@@ -95,9 +95,9 @@ Work through this in order.
 4. [ ] Set the API variables (PRODUCTION-CONFIG.md §8.2) and the web variable `NEXT_PUBLIC_API_URL`.
 5. [ ] Deploy the API. The deploy log shows the migrations and `API server running on port ...`, and no `[WARN]` lines.
 6. [ ] Deploy the web app.
-7. [ ] Run the smoke tests below.
-8. [ ] Create the company and its first administrator ([First company](#first-company-and-administrator)).
-9. [ ] Verify the client address ([PRODUCTION-CONFIG.md §3](../packages/api/docs/PRODUCTION-CONFIG.md#3-client-address-and-trust_proxy)), the SMTP test (§4) and file storage ([File storage](#file-storage)).
+7. [ ] Run the smoke tests that need no account ([Smoke tests](#smoke-tests)).
+8. [ ] Create the company and its first administrator ([First company](#first-company-and-administrator)). The setup email is the first SMTP test: it must arrive and its link must work.
+9. [ ] With that account, run the remaining smoke tests, then verify the client address ([PRODUCTION-CONFIG.md §3](../packages/api/docs/PRODUCTION-CONFIG.md#3-client-address-and-trust_proxy)), the forgot-password SMTP test (§4) and file storage ([File storage](#file-storage)).
 10. [ ] Take a manual backup and run a restore test ([Backups and restore](#backups-and-restore)) before inviting users.
 
 ---
@@ -108,8 +108,8 @@ Production has no public sign-up: `ALLOW_PUBLIC_REGISTRATION` is off, so `POST /
 
 Before running it:
 
-- SMTP works (PRODUCTION-CONFIG.md §4) and `APP_URL` is the web app's https URL. In production the command refuses to create the account otherwise, because the administrator could not receive a working link.
-- The database is the one you mean to change. The command refuses to create a company when any company already exists, so it will not add a second company to a database that already has one (for example demo data).
+- The `SMTP_*` variables are set and `APP_URL` is the web app's https URL. In production the command refuses to issue or re-send a setup link otherwise. No earlier SMTP test is possible, because the reset test needs an account: this command's email is the first one.
+- The database is the one you mean to change. The command shows its target as `host:port/name` (no user or password) and changes nothing until `--confirm-database` repeats that text. Two Railway environments can show the same private host and name, so also check which project and environment your shell is in. The command refuses to create a company when any company already exists, so it will not add a second company to a database that already has one (for example demo data).
 
 Run it **in the API service's own environment** (a shell in the running API service, for example with `railway ssh`), so it uses the same `DATABASE_URL`, SMTP and `APP_URL` as the API. First check with `--dry-run`, then run it for real:
 
@@ -119,12 +119,13 @@ node dist/scripts/create-first-company.js \
   --country Kenya --timezone Africa/Nairobi \
   --admin-email admin@example.com --admin-first-name Ada --admin-last-name Admin \
   --confirm-production --dry-run
+# prints: Target database: <host:port/name>
 
 node dist/scripts/create-first-company.js \
   --company-name "Example Builders Ltd" --currency KES \
   --country Kenya --timezone Africa/Nairobi \
   --admin-email admin@example.com --admin-first-name Ada --admin-last-name Admin \
-  --confirm-production
+  --confirm-database "<host:port/name from the dry run>" --confirm-production
 ```
 
 What it does:
@@ -134,7 +135,7 @@ What it does:
 - Running it again with the same details changes nothing. If the link expired or the email did not arrive, run it again with `--resend-setup-email` (the earlier link stops working), or ask the administrator to use **Forgot password** on the sign-in page.
 - With `NODE_ENV=production` it refuses to run without `--confirm-production`. Adding a further company needs `--allow-existing-companies`.
 - The administrator's email must be written in lower case, and the currency as a three-letter code in capitals.
-- Exit codes: `0` done or nothing to do, `1` refused, `2` invalid arguments or unconfirmed production run, `3` the account exists but the email failed (fix SMTP, then `--resend-setup-email`).
+- Exit codes: `0` done or nothing to do, `1` refused or an unexpected failure (the message says which), `2` invalid arguments, or an unconfirmed database or production run, `3` the account exists but the email failed; the message names the cause (connection, sign-in, sender or recipient). Fix SMTP, then use `--resend-setup-email`.
 
 Then the administrator:
 
@@ -146,7 +147,7 @@ Then the administrator:
 
 ## Smoke tests
 
-Run after every deploy.
+Run after every deploy. On the first deploy no account exists yet: run the items marked *(no account)* first, and the rest after creating the administrator.
 
 ### API
 
@@ -155,14 +156,16 @@ curl https://<api host>/health
 # {"status":"ok","timestamp":"..."}; 503 means the database is unreachable
 ```
 
-- [ ] `POST /api/v1/auth/register` answers 403 `REGISTRATION_DISABLED`.
+- [ ] *(no account)* `/health` answers 200.
+- [ ] *(no account)* `POST /api/v1/auth/register` answers 403 `REGISTRATION_DISABLED`.
 - [ ] `POST /api/v1/auth/login` with a pilot account returns an access token and sets the refresh cookie.
 - [ ] `GET /api/v1/auth/me` with that token returns the user.
-- [ ] `GET /api/v1/events` answers 404 `SSE_DISABLED` while live updates are off.
+- [ ] *(no account)* `GET /api/v1/events` answers 404 `SSE_DISABLED` while live updates are off.
 
 ### Web
 
-- [ ] The web root redirects to `/login`; signing in reaches the dashboard without console errors.
+- [ ] *(no account)* The web root redirects to `/login`.
+- [ ] Signing in reaches the dashboard without console errors.
 - [ ] A delivery photo opens (file download from the API origin works, so `CORS_ORIGIN` is right).
 
 ### Android (EAS preview build)
@@ -250,7 +253,7 @@ Prisma has no automatic down-migrations. If a migration causes a problem, write 
 | Web pages load but files do not | `CORS_ORIGIN` is not exactly the web origin | Set it to the web origin (scheme and host, no trailing slash) |
 | Android "Network Error" | `EXPO_PUBLIC_API_URL` wrong | Make a new EAS build with the right URL |
 | `/health` returns 503 | Database unreachable | Check the Postgres service and `DATABASE_URL` |
-| Many web users get "Too many requests" at once | Shared client address (PRODUCTION-CONFIG.md §3) or more than one API instance | Check `TRUST_PROXY` and the replica count |
+| Users get "Too many requests" | A request limit was reached (PRODUCTION-CONFIG.md §5) | Wait a minute and retry; check `TRUST_PROXY` (§3) if it continues |
 | Uploaded files disappear after a deploy | Files stored on the container disk | `STORAGE_DRIVER=s3` with the `S3_*` variables |
 
 ---
