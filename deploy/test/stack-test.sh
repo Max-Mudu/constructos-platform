@@ -1,0 +1,201 @@
+#!/usr/bin/env bash
+# End-to-end test of deploy.sh, compose.yml, the images and the Caddyfile.
+# Runs on a throwaway machine only (the "Deploy check" workflow): it needs ports
+# 80 and 443, Docker, and a PostgreSQL server with two empty databases.
+#
+# Environment: PG_HOST (address the containers use), PG_PASSWORD (throwaway).
+set -euo pipefail
+
+[ "${CI:-}" = true ] || { echo "stack-test.sh only runs on a CI machine" >&2; exit 1; }
+SOURCE="$(git rev-parse --show-toplevel)"
+HERE="$SOURCE/deploy/test"
+WORK="$(mktemp -d)"
+export APP_DIR="$WORK/app" CONFIG_DIR="$WORK/config" GITHUB_API=http://127.0.0.1:9100
+export CURL_HOME="$WORK" HEALTH_TRIES=20 MIN_FREE_GB=4
+APP=app.constructos.test
+API=api.constructos.test
+DB="$PG_HOST:5432/deploy_main"
+HOST_IP="$(ip -4 route get 1.1.1.1 | awk '{ for (i = 1; i < NF; i++) if ($i == "src") print $(i + 1) }')"
+SPOOF=203.0.113.9
+PASSED=0
+
+pass() { PASSED=$((PASSED + 1)); echo "PASS $*"; }
+bad()  { echo "FAIL $*" >&2; docker ps -a >&2 || true; docker logs --tail 60 constructos-api >&2 || true; docker logs --tail 60 constructos-caddy >&2 || true; exit 1; }
+
+# expect_stop <description> <text in the output> <command...>
+expect_stop() {
+  local what="$1" text="$2"; shift 2
+  if "$@" > "$WORK/out" 2>&1 < /dev/null; then cat "$WORK/out"; bad "$what: the command succeeded"; fi
+  grep -qF -- "$text" "$WORK/out" || { cat "$WORK/out"; bad "$what: the output does not contain: $text"; }
+  pass "$what"
+}
+expect_ok() {
+  local what="$1"; shift
+  "$@" > "$WORK/out" 2>&1 < /dev/null || { cat "$WORK/out"; bad "$what"; }
+  cat "$WORK/out"
+  pass "$what"
+}
+# Requests arrive from the machine's own address, not from 127.0.0.1.
+req() { local host="$1" path="$2"; shift 2; curl -sS --max-time 60 --resolve "$host:443:$HOST_IP" "$@" "https://$host$path"; }
+code() { req "$@" -o /dev/null -w '%{http_code}'; }
+equals() { [ "$2" = "$3" ] || bad "$1: expected $3, got $2"; pass "$1 ($3)"; }
+
+# Caddy's local certificate authority is not trusted by the machine.
+echo insecure > "$WORK/.curlrc"
+
+# ── A local origin whose main holds the releases under test ──────────────────
+git clone --quiet "$SOURCE" "$WORK/work"
+cd "$WORK/work"
+git config user.name test; git config user.email test@example.invalid
+git checkout --quiet -B main
+A="$(git rev-parse HEAD)"
+git commit --quiet --allow-empty -m 'second release'; B="$(git rev-parse HEAD)"
+sed -i '1i process.exit(3);' packages/api/src/server.ts
+git commit --quiet -am 'a release that cannot start'; BROKEN="$(git rev-parse HEAD)"
+git checkout --quiet -b other "$A"
+git commit --quiet --allow-empty -m 'not on main'; OFF_MAIN="$(git rev-parse HEAD)"
+git clone --quiet --bare "$WORK/work" "$WORK/origin.git"
+mkdir -p "$APP_DIR" "$CONFIG_DIR" "$WORK/checks"
+git clone --quiet --branch main "$WORK/origin.git" "$APP_DIR/repo"
+git -C "$APP_DIR/repo" fetch --quiet origin other
+cd "$APP_DIR/repo"
+DEPLOY="$APP_DIR/repo/deploy/deploy.sh"
+
+node "$HERE/fake-github.js" "$WORK/checks" & FAKE=$!
+trap 'kill $FAKE 2>/dev/null || true' EXIT
+checks() { # <sha> <conclusion of the web build>
+  jq -n --arg web "$2" '{check_runs: ([
+    "API (tsc + jest)", "API migrations match schema.prisma", "Web (tsc + jest)", "Mobile (tsc)"
+    ] | map({name: ., status: "completed", conclusion: "success", app: {slug: "github-actions"}}))
+    + [{name: "Web (next build)", status: "completed", conclusion: $web, app: {slug: "github-actions"}}]}' > "$WORK/checks/$1.json"
+}
+
+# ── Settings with generated throwaway values ─────────────────────────────────
+url() { echo "postgresql://postgres:$PG_PASSWORD@$PG_HOST:5432/$1?schema=public"; }
+set_api_env() { # <database>
+  (umask 027; sed -E \
+    -e "s|^DATABASE_URL=.*|DATABASE_URL=$(url "$1")|" \
+    -e "s|^JWT_SECRET=.*|JWT_SECRET=$(openssl rand -hex 32)|" \
+    -e "s|^JWT_REFRESH_SECRET=.*|JWT_REFRESH_SECRET=$(openssl rand -hex 32)|" \
+    -e "s|^(APP_URL\|CORS_ORIGIN)=.*|\1=https://$APP|" \
+    -e "s|^SMTP_HOST=.*|SMTP_HOST=smtp.example.invalid|" \
+    "$SOURCE/deploy/.env.production.example" > "$CONFIG_DIR/api.env")
+}
+set_api_env deploy_main
+(umask 027; sed "s|^MIGRATION_DATABASE_URL=.*|MIGRATION_DATABASE_URL=$(url deploy_main)|" "$SOURCE/deploy/migrate.env.example" > "$CONFIG_DIR/migrate.env")
+set_stack_env() { # <backup check command>
+  sed -e "s|^APP_DOMAIN=.*|APP_DOMAIN=$APP|" -e "s|^API_DOMAIN=.*|API_DOMAIN=$API|" \
+    -e "s|^ACME_EMAIL=.*|ACME_EMAIL=ops@example.invalid|" -e "s|^CADDY_GLOBAL_OPTIONS=.*|CADDY_GLOBAL_OPTIONS=local_certs|" \
+    -e "s|^BACKUP_CHECK_COMMAND=.*|BACKUP_CHECK_COMMAND=$1|" "$SOURCE/deploy/stack.env.example" > "$CONFIG_DIR/stack.env"
+}
+set_stack_env /bin/false
+
+# ── Refusals before anything is built or changed ─────────────────────────────
+expect_stop "a short commit id is refused" "full 40-character" "$DEPLOY" deploy --commit "${A:0:10}"
+expect_stop "a commit that is not on main is refused" "not on origin/main" "$DEPLOY" deploy --commit "$OFF_MAIN"
+expect_stop "a commit without CI results is refused" "CI is not green" "$DEPLOY" deploy --commit "$A"
+checks "$A" failure
+expect_stop "a commit with a failed CI job is refused" "CI is not green" "$DEPLOY" deploy --commit "$A"
+checks "$A" success
+chmod o+r "$CONFIG_DIR/api.env"
+expect_stop "a world-readable settings file is refused" "can be read by other users" "$DEPLOY" deploy --commit "$A"
+chmod o-r "$CONFIG_DIR/api.env"
+
+# ── Preflight and the migration gates ────────────────────────────────────────
+expect_stop "an unconfirmed database is refused" "--confirm-database \"$DB\"" "$DEPLOY" preflight --commit "$A"
+expect_stop "a wrong database confirmation is refused" "does not match" "$DEPLOY" preflight --commit "$A" --confirm-database "$PG_HOST:5432/other"
+expect_ok "preflight passes and reports pending migrations" "$DEPLOY" preflight --commit "$A" --confirm-database "$DB"
+grep -q 'migrations are pending' "$WORK/out" || bad "pending migrations were not reported"
+equals "preflight started no container" "$(docker ps -q --filter label=com.docker.compose.project=constructos | wc -l)" 0
+expect_stop "a failing backup check stops the deploy" "backup check failed" "$DEPLOY" deploy --commit "$A" --confirm-database "$DB" --backup-ref "test backup"
+set_stack_env /bin/true
+expect_stop "pending migrations without a backup reference are refused" "--backup-ref" "$DEPLOY" deploy --commit "$A" --confirm-database "$DB"
+set_api_env deploy_other
+expect_stop "an API database without the migrations is refused" "does not match this release" "$DEPLOY" deploy --commit "$A" --confirm-database "$DB" --backup-ref "test backup"
+set_api_env deploy_main
+
+# ── First deploy ─────────────────────────────────────────────────────────────
+expect_ok "the first release is deployed" "$DEPLOY" deploy --commit "$A" --confirm-database "$DB"
+equals "API /health" "$(code "$API" /health)" 200
+equals "API through the web origin" "$(code "$APP" /api/v1/auth/me)" 401
+equals "public registration is off" "$(code "$APP" /api/v1/auth/register -X POST -H 'content-type: application/json' -d '{}')" 403
+equals "live updates are off" "$(code "$API" /api/v1/events)" 404
+equals "http is redirected to https" "$(curl -s -o /dev/null -w '%{http_code} %{redirect_url}' --resolve "$APP:80:$HOST_IP" "http://$APP/login")" "308 https://$APP/login"
+equals "the web root redirects to the sign-in page" "$(req "$APP" / -o /dev/null -w '%{http_code} %{redirect_url}')" "307 https://$APP/login?next=%2F"
+req "$APP" /login -D "$WORK/headers" -o /dev/null
+for h in strict-transport-security x-content-type-options x-frame-options referrer-policy permissions-policy content-security-policy; do
+  equals "web header $h is sent once" "$(grep -ci "^$h:" "$WORK/headers")" 1
+done
+if grep -qi '^x-powered-by:' "$WORK/headers"; then bad "X-Powered-By is sent"; fi
+req "$APP" /api/v1/auth/me -D "$WORK/headers" -o /dev/null
+equals "API headers are not doubled by the proxy" "$(grep -ci '^strict-transport-security:' "$WORK/headers")" 1
+
+# The API's address is baked into the browser code; the old host is not.
+docker exec constructos-web grep -rqF "https://$API" .next/static || bad "the API address is not in the web build"
+if docker exec constructos-web grep -rqF railway.app .next; then bad "the web build mentions railway.app"; fi
+pass "the web build uses the configured API address"
+
+# ── Client addresses ─────────────────────────────────────────────────────────
+address_of() { docker logs constructos-api 2>&1 | grep -F "/api/v1/$1" | jq -r 'select(.req) | .req.remoteAddress' | tail -n 1; }
+code "$API" /api/v1/probe-direct -H "X-Forwarded-For: $SPOOF" >/dev/null
+code "$APP" /api/v1/probe-web -H "X-Forwarded-For: $SPOOF" -H "X-Real-IP: $SPOOF" >/dev/null
+curl -s -o /dev/null -H 'X-Forwarded-For: 198.51.100.7' http://127.0.0.1:3000/api/v1/probe-rewrite
+sleep 1
+equals "API origin: the API sees the real client" "$(address_of probe-direct)" "$HOST_IP"
+equals "web origin: the API sees the real client" "$(address_of probe-web)" "$HOST_IP"
+equals "web rewrite: forwards the proxy's header unchanged" "$(address_of probe-rewrite)" 198.51.100.7
+if docker logs constructos-api 2>&1 | grep -qF "$SPOOF"; then bad "an address written by the client reached the API log"; fi
+pass "X-Forwarded-For written by a client is discarded"
+
+# ── Upload limit ─────────────────────────────────────────────────────────────
+head -c $((24 * 1024 * 1024)) /dev/zero > "$WORK/24m"; head -c $((28 * 1024 * 1024)) /dev/zero > "$WORK/28m"
+echo "INFO 24 MiB body to the API without a session: $(code "$API" /api/v1/auth/login -X POST -H 'content-type: application/octet-stream' --data-binary "@$WORK/24m" || true)"
+equals "a body over the limit is refused" "$(code "$API" /api/v1/auth/login -X POST -H 'content-type: application/json' --data-binary "@$WORK/28m" || true)" 413
+
+# ── Containers ───────────────────────────────────────────────────────────────
+for c in api web; do
+  equals "$c does not run as root" "$(docker exec "constructos-$c" id -u)" 1000
+  equals "$c runs in UTC" "$(docker exec "constructos-$c" date +%Z)" UTC
+done
+if docker exec constructos-api env | grep -q MIGRATION; then bad "the API container has the migration connection"; fi
+pass "the API container does not have the migration connection"
+equals "3000 and 3001 listen on 127.0.0.1 only" "$(ss -Hltn '( sport = :3000 or sport = :3001 )' | awk '{ print $4 }' | sort | tr '\n' ' ')" "127.0.0.1:3000 127.0.0.1:3001 "
+if RELEASE="$A" APP_DOMAIN=$APP API_DOMAIN=$API ACME_EMAIL=x docker compose -p constructos -f "$APP_DIR/current/deploy/compose.yml" up -d --no-build --scale api=2 api > "$WORK/out" 2>&1; then bad "a second API container was started"; fi
+pass "a second API container cannot be started"
+docker exec constructos-api node dist/scripts/create-first-company.js \
+  --company-name "Test Builders" --currency KES --country Kenya --timezone Africa/Nairobi \
+  --admin-email admin@example.invalid --admin-first-name Ada --admin-last-name Admin \
+  --confirm-production --dry-run > "$WORK/out" 2>&1 || { cat "$WORK/out"; bad "the first-company command (dry run)"; }
+grep -qF "$DB" "$WORK/out" || bad "the first-company command does not name the database"
+pass "the first-company command runs in the API container (dry run)"
+echo "INFO image sizes:"; docker images --format '{{.Repository}} {{.Size}}' | grep '^constructos-' | sort -u
+echo "INFO memory:"; docker stats --no-stream --format '{{.Name}} {{.MemUsage}}'
+
+# ── Second release, rollback, a release that cannot start ────────────────────
+checks "$B" success; checks "$BROKEN" success
+expect_ok "a second release needs no backup when nothing is pending" "$DEPLOY" deploy --commit "$B" --confirm-database "$DB"
+equals "current release" "$(basename "$(readlink "$APP_DIR/current")")" "$B"
+expect_stop "a release that cannot start is replaced by the previous one" "returned to the previous release $B" "$DEPLOY" deploy --commit "$BROKEN" --confirm-database "$DB"
+equals "API /health after the automatic return" "$(code "$API" /health)" 200
+equals "running API image" "$(docker inspect -f '{{.Config.Image}}' constructos-api)" "constructos-api:$B"
+equals "current release is unchanged" "$(basename "$(readlink "$APP_DIR/current")")" "$B"
+expect_ok "rollback to the previous release" "$DEPLOY" rollback
+equals "running API image" "$(docker inspect -f '{{.Config.Image}}' constructos-api)" "constructos-api:$A"
+equals "running web image" "$(docker inspect -f '{{.Config.Image}}' constructos-web)" "constructos-web:$A"
+expect_stop "a second rollback needs an explicit release" "Choose one with --to" "$DEPLOY" rollback
+expect_ok "status" "$DEPLOY" status
+
+# ── Nothing secret in the proxy log, also when the API is down ───────────────
+code "$APP" '/reset-password?token=LOGCANARY1' -H 'Authorization: Bearer LOGCANARY2' -H 'Referer: https://x.invalid/?t=LOGCANARY3' >/dev/null
+code "$API" '/api/v1/events?token=LOGCANARY4' >/dev/null
+start="$(date +%s%N)"; docker stop constructos-api >/dev/null
+echo "INFO the API container stopped in $((($(date +%s%N) - start) / 1000000)) ms"
+equals "the proxy answers 502 while the API is down" "$(code "$API" '/api/v1/x?token=LOGCANARY5')" 502
+equals "restart" "$(docker start constructos-api)" constructos-api
+docker logs constructos-caddy > "$WORK/caddy.log" 2>&1
+grep -q '/reset-password' "$WORK/caddy.log" || bad "the access log has no entry for the request (control)"
+grep -q '"level":"error"' "$WORK/caddy.log" || bad "the proxy error was not logged (control)"
+if grep -o 'LOGCANARY[0-9]' "$WORK/caddy.log"; then bad "a token or a header reached the proxy log"; fi
+pass "no query string, credential or referrer in the proxy log"
+
+echo "ALL $PASSED CHECKS PASSED"

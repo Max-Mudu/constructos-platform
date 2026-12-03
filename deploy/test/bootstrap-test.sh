@@ -1,0 +1,47 @@
+#!/usr/bin/env bash
+# Applies bootstrap-vps.sh to the machine it runs on. Throwaway CI machine only.
+set -euo pipefail
+[ "${CI:-}" = true ] || { echo "bootstrap-test.sh only runs on a CI machine" >&2; exit 1; }
+BOOTSTRAP="$(git rev-parse --show-toplevel)/deploy/bootstrap-vps.sh"
+cd "$(mktemp -d)"
+ssh-keygen -q -t ed25519 -N '' -f key
+
+snapshot() { sudo sh -c 'ls -la /etc/ssh/sshd_config.d /etc/fail2ban/jail.d /etc/apt/apt.conf.d /etc/docker /opt; cat /etc/passwd /etc/group; ufw status 2>&1; swapon --show=NAME; dpkg -l | grep ^ii' 2>&1 | sed 's/^total .*//'; }
+run() { sudo "$BOOTSTRAP" --ssh-key-file key.pub "$@"; }
+
+sudo rm -f /root/.ssh/authorized_keys
+if run > out 2>&1; then cat out; echo "FAIL: accepted a server without a root key"; exit 1; fi
+grep -q 'root has no SSH key' out
+echo "PASS refuses while root has no key"
+sudo install -D -m 0600 key.pub /root/.ssh/authorized_keys
+
+snapshot > before
+run | tee plan
+snapshot > after
+diff before after
+grep -q 'would   ' plan
+echo "PASS the plan changes nothing"
+
+run --apply | tee first
+run --apply | tee second
+grep -q 'No change was needed' second
+echo "PASS the second run changes nothing"
+
+# The result, read from the system and not from the script's output.
+sudo sshd -T > sshd
+grep -qx 'passwordauthentication no' sshd
+grep -qx 'kbdinteractiveauthentication no' sshd
+grep -qxE 'permitrootlogin (prohibit-password|without-password)' sshd
+sudo ufw status verbose | tee ufw
+grep -q 'deny (incoming)' ufw
+[ "$(sudo ufw status | grep -E 'ALLOW' | grep -vE '^(22|80|443)/tcp' | wc -l)" = 0 ]
+[ "$(timedatectl show -p Timezone --value)" = Etc/UTC ]
+sudo fail2ban-client status sshd
+[ "$(sudo passwd --status deploy | cut -d' ' -f2)" = L ]
+if sudo -u deploy sudo -n true 2>/dev/null; then echo "FAIL: deploy has sudo"; exit 1; fi
+sudo -u deploy docker version --format '{{.Server.Version}}'
+[ "$(stat -c '%a %U:%G' /etc/constructos)" = '750 root:deploy' ]
+sudo unattended-upgrades --dry-run
+ssh -i key -o StrictHostKeyChecking=no -o BatchMode=yes deploy@127.0.0.1 'ls /opt/constructos/repo/package.json'
+if ssh -i key -o StrictHostKeyChecking=no -o PubkeyAuthentication=no -o BatchMode=yes deploy@127.0.0.1 true 2>/dev/null; then exit 1; fi
+echo "ALL BOOTSTRAP CHECKS PASSED"

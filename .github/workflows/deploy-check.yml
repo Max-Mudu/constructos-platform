@@ -1,0 +1,87 @@
+name: Deploy check
+
+# Tests the files in deploy/ on throwaway GitHub runners: builds the production
+# images, runs deploy.sh end to end against a local PostgreSQL and a local Git
+# remote, and applies bootstrap-vps.sh to the runner itself. It never connects
+# to a server, has no secrets and publishes nothing.
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - .github/workflows/deploy-*.yml
+      - deploy/**
+      - package-lock.json
+      - packages/web/next.config.js
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deploy-check-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  static:
+    name: Deploy files (static)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Shell scripts
+        run: shellcheck deploy/*.sh deploy/test/*.sh
+      - name: Node scripts
+        run: for f in deploy/*.js deploy/test/*.js; do node --check "$f"; done
+      - name: The production workflow only starts by hand and has no write permission
+        run: |
+          python3 - <<'PY'
+          import yaml
+          w = yaml.safe_load(open('.github/workflows/deploy-production.yml'))
+          assert list(w[True]) == ['workflow_dispatch'], w[True]   # YAML reads "on" as True
+          assert w['permissions'] == {}
+          assert all(j['environment'] == 'production' for j in w['jobs'].values())
+          print('ok')
+          PY
+      - name: Templates contain no values for secrets or addresses
+        run: |
+          if grep -nE '^(DATABASE_URL|MIGRATION_DATABASE_URL|JWT_[A-Z_]*|SMTP_(HOST|USER|PASS|FROM)|S3_[A-Z_]+|APP_[A-Z]+|API_DOMAIN|CORS_ORIGIN|ACME_EMAIL)=.' \
+            deploy/.env.production.example deploy/*.env.example; then exit 1; fi
+
+  stack:
+    name: Deploy, roll back and proxy (end to end)
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_PASSWORD: throwaway
+          POSTGRES_DB: deploy_main
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Second, empty database
+        run: PGPASSWORD=throwaway psql -h 127.0.0.1 -U postgres -c 'CREATE DATABASE deploy_other'
+      - name: End-to-end test
+        env:
+          # Throwaway CI database on this runner. Not a real secret.
+          PG_HOST: 172.17.0.1
+          PG_PASSWORD: throwaway
+        run: deploy/test/stack-test.sh
+
+  bootstrap:
+    name: Server bootstrap (plan, apply, apply again)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Plan, apply and re-apply on this runner
+        run: deploy/test/bootstrap-test.sh
