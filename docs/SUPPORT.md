@@ -13,10 +13,22 @@
 | API logs | Railway → API service → Deployments → current → Logs |
 | Web logs | Railway → Web service → Deployments → current → Logs |
 | Live log tail | `railway logs --tail` (Railway CLI) |
-| Database access | `cd packages/api && npx prisma studio` |
+| Database access | Read-only SQL session (see "Data access rule" below) |
 | API health | `curl https://<api-url>/health` |
 | Activity log | GET `/api/v1/activity` (company_admin token) |
-| Audit log table | `audit_logs` in Prisma Studio |
+| Audit log table | `audit_logs`, in a read-only session |
+
+### Data access rule
+
+Never edit, insert or delete production rows by hand, in Prisma Studio or in SQL. Look things up in a read-only session:
+
+```sql
+BEGIN TRANSACTION READ ONLY;
+-- SELECT ... ;
+ROLLBACK;
+```
+
+Correct data in the app, with an account whose role allows it, so that the rules and the audit log apply. If the app cannot make the correction, record the case and ask the developer for a reviewed migration or code change. Take a backup first (DEPLOYMENT.md, "Backups and restore").
 
 ---
 
@@ -27,9 +39,9 @@ When a user reports a problem, run through this checklist in order:
 1. **Get specifics** — exact page/screen, exact action, exact error message shown, time of incident, which account (email), which project/site they were working in.
 2. **Check Railway logs** — filter by the reported time. Look for lines with `error`, `Error`, `500`, `Unhandled`.
 3. **Check activity log** — `GET /api/v1/activity` shows recent mutations per company. Cross-reference with the reported time.
-4. **Check audit log** — open Prisma Studio → `audit_logs` table, filter by `userId` or timestamp.
+4. **Check audit log** — query `audit_logs` read-only, filtered by `userId` or timestamp.
 5. **Reproduce** — use the same role and the same project/site context.
-6. **Fix or workaround** — use Prisma Studio to correct bad data, or redeploy after a code fix.
+6. **Fix or workaround** — correct the data in the app, or deploy a reviewed fix.
 
 ---
 
@@ -41,8 +53,8 @@ When a user reports a problem, run through this checklist in order:
 
 | Symptom | Cause | Fix |
 |---------|-------|-----|
-| "Invalid credentials" | Wrong email/password | Confirm the email in Prisma Studio → `users` table. Reset password (see §8). |
-| "Invalid credentials" but creds are right | User account `isActive = false` | Prisma Studio → `users` → set `isActive = true` |
+| "Invalid email or password" | Wrong email/password | Confirm the email in Settings → Team. The user resets their own password (see §6). |
+| "Invalid email or password" but both are right | User account `isActive = false` | A company admin reactivates them in Settings → Team |
 | Login form submits but nothing happens | API unreachable from browser | Check `NEXT_PUBLIC_API_URL`, check `/health`, check CORS |
 | Mobile "Network Error" on login | Wrong `EXPO_PUBLIC_API_URL` in build | Rebuild EAS with correct env var |
 | Token refresh loop on web (redirected to login repeatedly) | Expired refresh token or token revoked | User should log out fully and log back in |
@@ -50,15 +62,15 @@ When a user reports a problem, run through this checklist in order:
 ### 2b. "Dashboard shows no data / zeros"
 
 1. Confirm the user's `defaultProjectId` and `defaultSiteId` are set — `GET /api/v1/auth/me` returns them.
-2. If both are null: the auto-create hook may not have run. Check Prisma Studio → `projects` and `jobsites` for the company. Create one manually if missing, then update `users.defaultProjectId` and `users.defaultSiteId`.
+2. If both are null: create the project and site in the web app if they are missing, then the user picks them in Settings → Default workspace.
 3. If project/site exist but stats are zero: the data truly is empty — this is expected for a new account.
 4. If the dashboard returns a 500: check Railway logs immediately and look for a Prisma query error.
 
 ### 2c. "I submitted something and it disappeared"
 
-1. The record may exist but be in a draft or inactive state. Check the relevant table in Prisma Studio.
+1. The record may exist but be in a draft or inactive state. Check the list filters in the app, then the relevant table read-only.
 2. If on mobile and offline at the time: check whether the offline queue flushed (see §9).
-3. If a delivery/drawing/instruction upload was involved: files are ephemeral during pilot — a redeploy since submission will have deleted the file (the record still exists, only the file is gone). See §16.
+3. If a delivery/drawing/instruction upload was involved: see §15.
 
 ### 2d. "App is completely down"
 
@@ -121,12 +133,12 @@ When a user reports a web error, the `error.tsx` boundary shows a **digest** cod
 
 ### "Offline actions didn't sync"
 
-The offline queue covers three operation types only: **attendance check-in (self)**, **attendance create (supervisor)**, **labour entry create**. All other actions require connectivity at the time of submission.
+In the pilot, two actions work offline: **recording attendance (supervisor)** and **creating a labour entry**. Worker self check-in is not part of the pilot. All other actions require connectivity at the time of submission.
 
 Offline sync happens automatically when connectivity resumes. If it did not:
 1. Ask the user to fully close and reopen the app — the queue flushes on app foreground.
-2. If still stuck: the offline queue file is stored in the app's document directory. The user can clear it by logging out and back in (the queue is wiped on logout).
-3. If the same record was submitted twice (once offline, once online), a `P2002` unique constraint error appears in Railway logs. The duplicate will be rejected by the API — only one record is stored. Verify in Prisma Studio.
+2. If still stuck: the user must **not** log out. With the current app version, logging out deletes every entry that has not synced. Write down the unsynced entries (worker, date, times or hours) first, then ask the developer. Log out only when the entries are recorded elsewhere, and enter them again after signing in.
+3. If the same record was submitted twice (once offline, once online), a `P2002` unique constraint error appears in Railway logs. The duplicate will be rejected by the API — only one record is stored. Verify in the app.
 
 ---
 
@@ -142,6 +154,8 @@ Offline sync happens automatically when connectivity resumes. If it did not:
 
 ### SSE (real-time updates) not working
 
+Live updates are off in production for the pilot (`SSE_ENABLED` unset), so the sidebar shows "disconnected" and pages show new data when they are opened or refreshed. That is expected. The steps below apply only where live updates are on.
+
 The web app connects to `GET /api/v1/events` for real-time updates. If a user says dashboard/notifications aren't updating live:
 1. Check Railway API logs for SSE connection errors.
 2. The SSE client retries up to 10 times after failure, then stops. A page refresh re-initiates the connection.
@@ -153,51 +167,41 @@ The web app connects to `GET /api/v1/events` for real-time updates. If a user sa
 
 ### User forgot password
 
-There is no self-service password reset in the pilot. Steps:
+The user opens **Forgot password** on the sign-in page (web or mobile) and follows the emailed link, which expires after 60 minutes. If no email arrives, check SMTP (PRODUCTION-CONFIG.md §4). Never set a password for a user.
 
-1. Open Prisma Studio: `cd packages/api && npx prisma studio`
-2. Go to the `users` table. Find the user by email.
-3. Generate a bcrypt hash for a temporary password:
-   ```
-   node -e "require('bcryptjs').hash('TempPassword1', 10).then(console.log)"
-   ```
-4. Update the user's `password` field with the hash.
-5. Tell the user their temporary password and ask them to change it after login.
+A user who never finished setup can be sent a new setup link by a company admin in **Settings → Team**.
 
-> Note: `bcryptjs` is already a dependency of the API package.
+### User account inactive
 
-### User locked out (account inactive)
+A company admin reactivates the account in **Settings → Team**.
 
-1. Prisma Studio → `users` → find user by email.
-2. Set `isActive` to `true`.
-3. User can now log in.
+### Account temporarily locked
+
+After 10 wrong passwords in a row the account is locked for 15 minutes. It unlocks by itself; the user can then sign in or use "Forgot password".
 
 ### "Token expired" error in mobile app
 
 Access tokens expire after 15 minutes. The mobile app should refresh automatically using the stored refresh token (7-day lifetime). If the user is seeing this error:
-1. Ask them to log out fully and log back in — this issues a fresh token pair.
+1. Check that no offline entries are waiting to sync (§4: logging out deletes them). Then ask them to log out fully and log back in — this issues a fresh token pair.
 2. If the refresh token is also expired (user has not opened the app in 7+ days): same fix — full re-login.
 
 ### Revoke all sessions for a user (security incident)
 
-```sql
--- Run via Prisma Studio → raw SQL (or psql connection)
-DELETE FROM "refresh_tokens" WHERE "userId" = '<user-id>';
-```
+A company admin deactivates the user in **Settings → Team**. This ends every session of that user and removes their registered devices.
 
-This immediately invalidates all refresh tokens. The user's current access token remains valid for up to 15 minutes, then they are forced to re-login.
+- Reactivate the account only when the user is ready, with you, to reset their password at once. "Forgot password" does not work while the account is inactive.
+- If their mailbox may be compromised, do not reactivate the account. Follow "Recovering company_admin access" step 2 (§8) for any role: a new account with an address they control, and the old one stays deactivated.
+- If only the password may be known to someone else and the mailbox is safe, the user can reset it with "Forgot password" without a deactivation. Completing the reset also ends every session.
 
 ---
 
 ## 7. Default Workspace Issues
 
-On first registration, the system auto-creates a default project and site for the company. If a user reports their workspace context is missing:
+A company created with the operator command starts without a project or site. If a user reports that their workspace context is missing:
 
-1. Check Prisma Studio → `projects` table, filter by `companyId`.
-2. Check Prisma Studio → `jobsites` table, filter by `companyId`.
-3. Check the user's `defaultProjectId` and `defaultSiteId` fields in the `users` table.
-4. If project/site exist but `defaultProjectId`/`defaultSiteId` are null, update those fields directly in Prisma Studio.
-5. If no project/site exist for the company: create them via the web app (company_admin role → Projects → New Project → New Site) then set as defaults.
+1. Check that the project and site exist in the web app. If not, a company admin creates them (Projects → New Project → New Site).
+2. Check that the user has access to that project (project members).
+3. The user picks them in **Settings → Default workspace**.
 
 ---
 
@@ -205,17 +209,15 @@ On first registration, the system auto-creates a default project and site for th
 
 ### Recovering company_admin access
 
-If the only `company_admin` for a company loses access:
+Keep **two** active company admins so that one can help the other.
 
-1. Prisma Studio → `users` → find an active user in the same company.
-2. Change their `role` to `company_admin`.
-3. Inform the user — they now have admin access.
+1. The admin uses "Forgot password" on the sign-in page.
+2. If they cannot receive email, another company admin adds a **new** account for them in **Settings → Team**, with the same role and an address they control, and then deactivates the old account. An account's email address cannot be changed there.
+3. If no company admin can sign in and the mailbox is gone, verify the person's identity and ask the developer for a reviewed change. Do not change roles in the database.
 
 ### Creating an additional admin
 
-The company_admin can invite team members via the Members section of the web app. To promote an existing member to admin:
-1. Prisma Studio → `users` → find user by email and `companyId`.
-2. Set `role` to `company_admin`.
+An existing company admin adds a new account with the Company Admin role in **Settings → Team**.
 
 ---
 
@@ -223,16 +225,12 @@ The company_admin can invite team members via the Members section of the web app
 
 ### Delivery record exists but photo is missing
 
-During the pilot, uploaded files are stored on Railway's local disk and are **lost on every redeploy or restart**. This is expected and documented. Tell the user:
-
-> "During the pilot, uploaded photos and documents are stored temporarily and may be lost when the app is updated. The delivery record itself (quantities, status, notes) is permanent. Photos would need to be re-uploaded after an update."
-
-The database record (delivery, photos array) still exists with the original filename — only the actual file on disk is gone. The API will return a URL that results in a 404 when the file is missing.
+Uploaded files are kept in the private bucket and survive a redeploy. A missing file is a fault: see §15.
 
 ### Inventory quantity looks wrong
 
 Inventory quantities are computed from `inventory_transactions`. To investigate:
-1. Prisma Studio → `inventory_transactions` table, filter by `itemId`.
+1. Query `inventory_transactions` read-only, filtered by `itemId`.
 2. Check `txType` (delivery_in, usage_out, adjustment_in, adjustment_out, transfer_in, transfer_out) and `quantity` for each transaction.
 3. Sum them manually: `delivery_in + adjustment_in + transfer_in - usage_out - adjustment_out - transfer_out` = current stock.
 4. If the computed total does not match the displayed total, there is a bug — record the itemId and the computed vs displayed values and report.
@@ -243,17 +241,17 @@ Inventory quantities are computed from `inventory_transactions`. To investigate:
 
 ### Attendance record submitted twice
 
-If a supervisor or worker accidentally submits attendance twice for the same person/day, the API will return a `P2002` conflict error. Only one record is stored. Verify in Prisma Studio → `attendance_records`, filter by `workerId` and `date`.
+If a supervisor or worker accidentally submits attendance twice for the same person/day, the API will return a `P2002` conflict error. Only one record is stored. Verify on the Attendance page for that date.
 
 To correct a wrong attendance record (e.g. wrong status):
-1. Prisma Studio → `attendance_records` → find the record.
-2. Update the `status` field to the correct value (present, absent, late, half_day, excused).
+1. Open the Attendance page for the site and date, with an account that may correct records.
+2. Edit the record and choose the correct status.
 
 ### Labour entry shows wrong rate
 
 Labour entries store the `dailyRate` at the time of submission. If a worker's base rate changed after submission, existing entries are not retroactively updated — this is by design.
 
-To correct: update the `dailyRate` on the specific `labour_entries` record in Prisma Studio.
+To correct: a user whose role allows it edits the entry on the Labour page. If the app refuses the change, do not work around it: record the entry and ask the developer.
 
 ---
 
@@ -278,44 +276,26 @@ Railway runs `prisma migrate deploy` before starting the server. If a migration 
 2. Click the failed deploy → Logs tab. The migration error will appear near the top (before "server running").
 3. Common causes:
    - **SQL syntax error in migration file** — fix the migration file and redeploy.
-   - **Constraint violation** — existing data violates the new constraint. Inspect the data in Prisma Studio and clean it before redeploying.
-   - **Column already exists / does not exist** — migration was already partially applied. Check `_prisma_migrations` table in Prisma Studio for the migration's `applied` and `logs` fields.
-4. If the migration must be skipped: mark it as applied in Prisma Studio → `_prisma_migrations` → set `applied_steps_count` to match `steps_applied` and clear `logs`. **Do this only if you understand the exact state of the schema.**
+   - **Constraint violation** — existing data violates the new constraint. Inspect the data read-only, then add a reviewed data migration that runs before the constraint.
+   - **Column already exists / does not exist** — migration was already partially applied. Run `npx prisma migrate status` and read the migration's row in `_prisma_migrations` (read-only).
+4. If the migration must be skipped: never edit `_prisma_migrations`. With a fresh backup and the developer's review, use `npx prisma migrate resolve` (`--applied` or `--rolled-back`) for that one migration.
 5. Railway will automatically keep the last successful deploy running during a failed deploy — users are not affected.
 
 ---
 
 ## 13. Database Backup / Restore
 
-### Taking a manual backup
-
-Railway PostgreSQL does not have a one-click backup UI in all plans. To take a manual backup:
-
-```
-# Railway CLI — dumps the connected database
-railway run pg_dump $DATABASE_URL > backup-$(date +%Y%m%d-%H%M%S).sql
-```
-
-Store the `.sql` file in a safe location (not the Railway container — it is ephemeral).
-
-### Restoring from backup
-
-```
-# Restore into the Railway database (will overwrite existing data)
-railway run psql $DATABASE_URL < backup-YYYYMMDD-HHMMSS.sql
-```
-
-**Warning:** Restoring overwrites all data since the backup was taken. Only do this for a true data loss incident, not for individual record corrections — use Prisma Studio for those.
+Follow DEPLOYMENT.md, "Backups and restore", for taking an encrypted off-platform copy and for restoring. Always restore into a **new** database first; never restore over the live one.
 
 ### Recommended pilot cadence
 
-Take a manual backup before every deploy during the pilot. Railway higher-tier plans include automated daily backups — check your Railway plan.
+Follow the schedule in DEPLOYMENT.md, and take a manual backup before every deploy that adds a migration.
 
 ---
 
 ## 14. Rollback Procedure
 
-See also: DEPLOYMENT.md § Rollback Procedure
+See also: DEPLOYMENT.md, "Rollback"
 
 ### Code rollback (Railway)
 
@@ -330,17 +310,17 @@ Prisma does not generate automatic down-migrations. If a migration introduced a 
 
 1. Write a corrective migration that reverses the schema change.
 2. Apply it as a normal deploy.
-3. If the migration added a column with bad data: update the data in Prisma Studio first, then redeploy with the corrective migration.
+3. If the migration added a column with bad data: correct the data in the same reviewed corrective migration.
 
 ---
 
-## 15. File Upload Loss Caveat (Pilot Communication)
+## 15. Missing Uploaded Files
 
-**Tell pilot users this before they start:**
+Uploaded files live in the private bucket (`STORAGE_DRIVER=s3`) and must survive a redeploy. If a file that used to open is missing:
 
-> "During the pilot, any photos, drawings, or file attachments you upload are stored temporarily. If the app is updated (which may happen several times during the pilot), uploaded files may be deleted. The records themselves (delivery details, instruction text, drawing metadata) are always saved permanently. Only the attached files are at risk. We recommend keeping your own copies of important photos during the pilot."
-
-When a file is missing after a redeploy, the API returns the URL from the database record but the file itself is gone — the browser or mobile app will show a broken image or download error. This is not a bug; it is the expected behavior of the local disk storage used during the pilot.
+1. Check `STORAGE_DRIVER` and the `S3_*` variables on the API service, and the API log for storage errors.
+2. Check whether the object exists in the bucket (read-only). The key is the part of the file URL after `/uploads/`.
+3. If it is gone, restore it from the bucket backup (STORAGE-R2.md §7), and treat it as data loss (§21).
 
 ---
 
@@ -348,13 +328,13 @@ When a file is missing after a redeploy, the API returns the URL from the databa
 
 ### Recommended pilot setup
 
-1. Register one **admin test account** (e.g. `pilot-admin@yourcompany.com`) before handing off to users. Use this account to verify the system is working after each deploy.
-2. Invite pilot users through the Members section — they each register with their own email.
+1. Have the company admin add one **test account** in Settings → Team before handing off to users. Use this account to verify the system is working after each deploy.
+2. The company admin adds pilot users in Settings → Team; each receives a setup email.
 3. Do not use the admin test account for real pilot data — keep it clean for troubleshooting.
 
 ### Account isolation
 
-All data is scoped to a `companyId`. Pilot users all share one company and can see each other's projects/sites/data within that company. This is expected behavior for the multi-user construction management use case.
+All data is scoped to a `companyId`. Within the company, what a user sees depends on their role and project membership.
 
 ---
 
@@ -369,20 +349,20 @@ Complete this before handing off to pilot users:
 - [ ] All Railway environment variables verified (JWT secrets ≥ 32 chars, `CORS_ORIGIN` correct, `NODE_ENV=production`)
 
 **Admin setup**
-- [ ] Admin account registered via web app `/register`
+- [ ] Company and first admin created with the operator command (DEPLOYMENT.md)
 - [ ] Admin can log in to web app and reach `/dashboard`
 - [ ] Admin can log in to mobile app
 - [ ] At least one project and one site created
-- [ ] Admin has invited or briefed pilot users on how to register/join
+- [ ] Admin has added the pilot users, and each completed their setup email
 
 **Communication to users**
-- [ ] File upload limitation communicated (photos lost on redeploy)
-- [ ] Offline queue scope communicated (attendance + labour only)
+- [ ] File storage redeploy test passed (DEPLOYMENT.md, "File storage")
+- [ ] Offline scope communicated (supervisor attendance recording and labour entry creation only)
 - [ ] Reporting channel established (how users report issues to you)
 
 **Operator readiness**
 - [ ] Railway CLI installed and logged in (`railway login`)
-- [ ] Prisma Studio tested (`cd packages/api && npx prisma studio`)
+- [ ] Read-only SQL session tested
 - [ ] Smoke test completed (see §18)
 - [ ] Manual database backup taken
 
@@ -400,14 +380,13 @@ curl https://<api-url>/health
 
 ### 2. Auth round-trip (curl or Postman)
 ```
-# Register (only on first deploy)
+# Public registration is off
 POST /api/v1/auth/register
-{ "email": "smoke@test.com", "password": "Smoke1234", "firstName": "Smoke",
-  "lastName": "Test", "companyName": "Smoke Co" }
+# Expected: 403 REGISTRATION_DISABLED
 
-# Login
+# Login with the test account
 POST /api/v1/auth/login
-{ "email": "smoke@test.com", "password": "Smoke1234" }
+{ "email": "<test account>", "password": "<its password>" }
 # → save the accessToken
 
 # Me
@@ -445,7 +424,7 @@ These are the error messages users will see and what they mean:
 
 | Error message / code | Meaning | User-facing response |
 |----------------------|---------|----------------------|
-| `"Invalid credentials"` | Wrong email or password | "Please check your email and password. If you've forgotten your password, contact support." |
+| `"Invalid email or password"` | Wrong email or password | "Please check your email and password. If you've forgotten your password, use Forgot password on the sign-in page." |
 | `"UNAUTHORIZED"` | Session expired | "Your session has expired. Please log in again." |
 | `"FORBIDDEN"` | Role doesn't allow this action | "Your account doesn't have permission for this action. Contact your company admin." |
 | `"NOT_FOUND"` | The record was deleted or ID is wrong | "This item no longer exists. It may have been deleted." |
@@ -460,9 +439,9 @@ These are the error messages users will see and what they mean:
 
 | Situation | Action |
 |-----------|--------|
-| User can't log in, password needs reset | Self-recover via Prisma Studio (§6) |
-| Wrong data in a record | Self-recover via Prisma Studio |
-| File/photo missing after redeploy | Expected — communicate the pilot caveat (§15) |
+| User can't log in, password needs reset | User uses "Forgot password" (§6) |
+| Wrong data in a record | Correct it in the app; otherwise ask the developer ("Data access rule") |
+| File/photo missing after redeploy | Not expected — check storage settings (§15) |
 | Offline action didn't sync | Ask user to restart app; check logs (§4) |
 | Deploy failed, old version still running | Fix migration or code issue, redeploy |
 | Database unreachable (503) | Check Railway PostgreSQL service; Railway support if service is down |
@@ -485,7 +464,7 @@ Use this table to classify incidents and calibrate your response.
 ### Classification decision tree
 
 1. Can users log in and perform their primary workflow (attendance, deliveries, labour)? **No** → Critical or High.
-2. Is data being corrupted or lost beyond the known file-upload caveat? **Yes** → Critical.
+2. Is data being corrupted or lost in any way? **Yes** → Critical.
 3. Is the broken feature the only way to do something? **Yes, and user is blocked** → High.
 4. Does a page refresh or app restart resolve it? **Yes** → Medium at most.
 5. Is it visual/cosmetic with no functional impact? **Yes** → Low.

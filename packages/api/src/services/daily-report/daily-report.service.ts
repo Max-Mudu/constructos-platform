@@ -20,6 +20,7 @@
 import { randomUUID } from 'crypto';
 import { Prisma, DailyReport } from '@prisma/client';
 import { prisma } from '../../utils/prisma';
+import { todayInTimeZone } from '../../utils/company-date';
 import { env } from '../../utils/env';
 import { RequestUser } from '../../types';
 import { getAccessibleSiteIds } from '../../middleware/requireProjectAccess';
@@ -74,17 +75,7 @@ export function isValidIsoDate(value: string): boolean {
   return !Number.isNaN(d.getTime()) && isoDate(d) === value;
 }
 
-/** Today's date (YYYY-MM-DD) in the given IANA time zone; UTC if the zone is invalid. */
-export function todayInTimeZone(timeZone: string, now: Date = new Date()): string {
-  try {
-    // en-CA formats as YYYY-MM-DD.
-    return new Intl.DateTimeFormat('en-CA', {
-      timeZone, year: 'numeric', month: '2-digit', day: '2-digit',
-    }).format(now);
-  } catch {
-    return isoDate(now);
-  }
-}
+export { todayInTimeZone };
 
 function startOfUtcDay(now: Date = new Date()): Date {
   return new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()));

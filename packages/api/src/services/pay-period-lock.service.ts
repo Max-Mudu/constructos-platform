@@ -4,9 +4,10 @@
  * A company has one "closed up to" date for labour and attendance. Labour
  * entries and attendance records dated on or before it cannot be created,
  * edited or deleted by anyone. The date moves forward by "close" (company
- * admins and finance officers, up to yesterday) and back by "reopen"
- * (company admins only, with a reason). Every close and reopen is kept as a
- * row in pay_period_locks (append-only) and written to the audit log.
+ * admins and finance officers, up to yesterday in the company's time zone)
+ * and back by "reopen" (company admins only, with a reason). Every close and
+ * reopen is kept as a row in pay_period_locks (append-only) and written to
+ * the audit log.
  * Closing or reopening never changes an existing labour or attendance row.
  *
  * Concurrency: a close or reopen takes a transaction-level exclusive
@@ -21,6 +22,7 @@ import { Prisma, UserRole } from '@prisma/client';
 import { prisma } from '../utils/prisma';
 import { AppError, ForbiddenError, ValidationError } from '../utils/errors';
 import { RequestUser } from '../types';
+import { companyToday } from '../utils/company-date';
 
 // ─── Policy ───────────────────────────────────────────────────────────────────
 
@@ -157,7 +159,7 @@ async function writeLockEvent(
 export async function closePayPeriod(actor: RequestUser, lockedThrough: string, reason?: string): Promise<PayPeriodLockView> {
   if (!PAY_PERIOD_CLOSE_ROLES.includes(actor.role)) throw new ForbiddenError('You cannot close a pay period');
   const next = parseDay(lockedThrough, 'lockedThrough');
-  const today = parseDay(new Date().toISOString().slice(0, 10), 'today');
+  const today = await companyToday(prisma, actor.companyId);
   if (next.getTime() >= today.getTime()) throw new ValidationError('A pay period can only be closed up to yesterday');
   return writeLockEvent(actor, 'close', next, reason?.trim() || null, (current) => {
     if (current && next.getTime() <= current.getTime()) {

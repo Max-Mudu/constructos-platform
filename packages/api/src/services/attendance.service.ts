@@ -4,6 +4,7 @@ import { NotFoundError, ForbiddenError, ValidationError } from '../utils/errors'
 import { RequestUser } from '../types';
 import { getAccessibleSiteIds } from '../middleware/requireProjectAccess';
 import { assertPayPeriodOpen, withPayPeriodOpen } from './pay-period-lock.service';
+import { companyToday } from '../utils/company-date';
 import { assertWorkerActive, lockBookableWorkerOnSite, lockWorkerForBooking } from './worker-booking';
 
 // ─── Types ────────────────────────────────────────────────────────────────────
@@ -333,10 +334,8 @@ export async function selfAttendance(
   input: { checkInTime?: string; notes?: string },
   actor: RequestUser,
 ) {
-  // Date: today in UTC, whatever the server's time zone is (attendance dates
-  // are stored as UTC calendar dates).
-  const today = new Date();
-  today.setUTCHours(0, 0, 0, 0);
+  // Date: today in the company's time zone, whatever the server's is.
+  const today = await companyToday(prisma, actor.companyId);
   const tomorrow = new Date(today);
   tomorrow.setUTCDate(tomorrow.getUTCDate() + 1);
 
