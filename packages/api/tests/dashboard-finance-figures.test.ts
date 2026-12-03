@@ -291,6 +291,30 @@ describe('GET /reports/invoices summary', () => {
   });
 });
 
+describe('GET /reports/project-health', () => {
+  it('Invoice Value is one figure per currency; its gate is unchanged', async () => {
+    // A single project billed in two currencies.
+    const { company, admin } = await createTestCompany(app, 'dff-health');
+    const both  = await createTestProject(company.id, 'Two currencies');
+    await createTestProject(company.id, 'No invoices');
+    await createTestInvoice(company.id, both.id, { status: 'approved', totalAmount: 1000.25, currency: 'KES' });
+    await createTestInvoice(company.id, both.id, { status: 'draft',    totalAmount: 500,     currency: 'KES' });
+    await createTestInvoice(company.id, both.id, { status: 'approved', totalAmount: 20,      currency: 'USD' });
+
+    const { columns, rows } = (await get('/api/v1/reports/project-health', admin)).json().report;
+    const cells = (name: string) => {
+      const row = rows.find((r: string[]) => r[0] === name);
+      return [row[columns.indexOf('Invoices')], row[columns.indexOf('Invoice Value')]];
+    };
+    expect(cells('Two currencies')).toEqual(['3', '1500.25 KES + 20.00 USD']);
+    expect(cells('No invoices')).toEqual(['0', '0.00']);
+
+    for (const key of ['pmNoFin', 'supervisor', 'viewerFlag', 'worker'] as const) {
+      expect((await get('/api/v1/reports/project-health', w[key])).statusCode).toBe(403);
+    }
+  });
+});
+
 describe('edge cases', () => {
   it('a company with no invoices: zero figures, no currency entries, empty report', async () => {
     const { admin } = await createTestCompany(app, 'dff-empty');

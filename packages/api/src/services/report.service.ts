@@ -702,10 +702,11 @@ export async function projectHealthReport(
   // Batch counts per project
   const [invoiceRows, budgetRows, deliveryRows, instructionRows] = await Promise.all([
     prisma.invoice.groupBy({
-      by: ['projectId'],
+      by: ['projectId', 'currency'],
       where: { companyId, projectId: { in: projectIds } },
       _count: { _all: true },
-      _sum:   { totalAmount: true, paidAmount: true },
+      _sum:   { totalAmount: true },
+      orderBy: [{ projectId: 'asc' }, { currency: 'asc' }],
     }),
     prisma.budget.findMany({
       where: { companyId, projectId: { in: projectIds } },
@@ -728,12 +729,14 @@ export async function projectHealthReport(
   ]);
 
   // Index counts by projectId
-  const invoiceByProject: Record<string, { count: number; value: number; paid: number }> = {};
+  // Invoice value: one amount per currency ("1500.25 KES + 20.00 USD").
+  const invoiceByProject: Record<string, { count: number; value: string }> = {};
   for (const r of invoiceRows) {
+    const prev   = invoiceByProject[r.projectId];
+    const amount = `${(r._sum.totalAmount ?? new Prisma.Decimal(0)).toFixed(2)} ${r.currency}`;
     invoiceByProject[r.projectId] = {
-      count: r._count._all,
-      value: Number(r._sum.totalAmount ?? 0),
-      paid:  Number(r._sum.paidAmount  ?? 0),
+      count: (prev?.count ?? 0) + r._count._all,
+      value: prev ? `${prev.value} + ${amount}` : amount,
     };
   }
 
@@ -758,7 +761,7 @@ export async function projectHealthReport(
   }
 
   const rows = projects.map((p) => {
-    const inv  = invoiceByProject[p.id]  ?? { count: 0, value: 0, paid: 0 };
+    const inv  = invoiceByProject[p.id]  ?? { count: 0, value: fmt(0) };
     const bud  = budgetByProject[p.id]   ?? { budgeted: 0, spent: 0 };
     const del  = deliveryByProject[p.id] ?? 0;
     const inst = openInstructionsByProject[p.id] ?? 0;
@@ -770,7 +773,7 @@ export async function projectHealthReport(
       fmtDate(p.startDate),
       fmtDate(p.endDate),
       String(inv.count),
-      fmt(inv.value),
+      inv.value,
       fmt(bud.budgeted),
       fmt(bud.spent),
       String(del),
