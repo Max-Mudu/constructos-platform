@@ -263,7 +263,7 @@ The mobile app supports offline mode for:
 - Attendance recording (supervisor)
 - Labour entry creation
 
-Everything else requires an internet connection. When you reconnect, offline actions sync automatically. If they don't sync after 10 minutes, close and reopen the app. Do not log out while entries are waiting to sync: logging out deletes them.
+Everything else requires an internet connection. When you reconnect, offline actions sync automatically. If they don't sync after 10 minutes, close and reopen the app. If you log out while entries are waiting, they stay on that phone and are sent when you sign in again on it. Choose "Delete them" only if you really want them removed. Do not uninstall the app or clear its data while entries are waiting: that deletes them.
 
 ---
 

@@ -136,9 +136,10 @@ When a user reports a web error, the `error.tsx` boundary shows a **digest** cod
 In the pilot, two actions work offline: **recording attendance (supervisor)** and **creating a labour entry**. Worker self check-in is not part of the pilot. All other actions require connectivity at the time of submission.
 
 Offline sync happens automatically when connectivity resumes. If it did not:
-1. Ask the user to fully close and reopen the app — the queue flushes on app foreground.
-2. If still stuck: the user must **not** log out. With the current app version, logging out deletes every entry that has not synced. Write down the unsynced entries (worker, date, times or hours) first, then ask the developer. Log out only when the entries are recorded elsewhere, and enter them again after signing in.
-3. If the same record was submitted twice (once offline, once online), a `P2002` unique constraint error appears in Railway logs. The duplicate will be rejected by the API — only one record is stored. Verify in the app.
+1. Ask the user to open the Labour or Attendance screen and tap **Sync now**, or to close and reopen the app. Waiting and failed entries are listed there. An entry marked "Not synced" shows the reason, with **Retry** and **Dismiss**. Dismiss removes it for good.
+2. If still stuck: logging out does **not** delete unsynced entries. **Log Out** keeps them on that phone, and they are sent only when the same user signs in again on the same phone. Only **Delete them**, confirmed a second time, removes them. Ask the user not to uninstall the app or clear its data: that deletes everything waiting. If it is still stuck after signing in again, write the entries down (worker, date, times or hours) and ask the developer.
+   - To clean a shared phone, logging out is not enough. Entries of other accounts, entries saved by an old app version without a user, and files that could not be read stay on the phone and are only counted on screen. Make sure nobody has entries waiting, then uninstall the app.
+3. If the same record was submitted twice (once offline, once online), the API answers 409 and only one record is stored. The app marks the entry as synced if the stored record is the same user's with the same details. Otherwise it shows "Not synced" with the reason: compare it with the list, then dismiss it or correct the stored record.
 
 ---
 
@@ -182,7 +183,7 @@ After 10 wrong passwords in a row the account is locked for 15 minutes. It unloc
 ### "Token expired" error in mobile app
 
 Access tokens expire after 15 minutes. The mobile app should refresh automatically using the stored refresh token (7-day lifetime). If the user is seeing this error:
-1. Check that no offline entries are waiting to sync (§4: logging out deletes them). Then ask them to log out fully and log back in — this issues a fresh token pair.
+1. Ask them to log out with **Log Out**, not **Delete them**, and log back in as the same user (offline entries that are waiting stay on the phone and are sent afterwards, see §4) — this issues a fresh token pair.
 2. If the refresh token is also expired (user has not opened the app in 7+ days): same fix — full re-login.
 
 ### Revoke all sessions for a user (security incident)
