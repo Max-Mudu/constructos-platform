@@ -8,6 +8,7 @@ import { useAuthStore } from '../../src/store/auth.store';
 import { getExpoPushToken } from '../../src/utils/push';
 import { withTimeout } from '../../src/utils/withTimeout';
 import { offlineQueue } from '../../src/utils/offlineQueue';
+import { runLogOut } from '../../src/utils/logOutSteps';
 import { authApi } from '../../src/api/auth';
 import { notificationsApi } from '../../src/api/notifications';
 import { Project, JobSite } from '../../src/types';
@@ -179,33 +180,31 @@ export default function ProfileScreen() {
 
     async function logOut(deleteUnsynced: boolean) {
       setLoggingOut(true);
-      // No queued request may start or still be running when the session
-      // ends (or when the user's entries are deleted).
-      await pauseSync();
-      try {
-        try {
-          // The lookup waits on APNs and an HTTPS call to Expo with no
-          // time limit; on a poor connection it must not block logout.
-          const pushToken = await withTimeout(getExpoPushToken(), PUSH_TOKEN_LOOKUP_MS);
-          if (pushToken) await notificationsApi.unregisterPushToken(pushToken);
-        } catch { /* non-fatal */ }
-
-        // Never throws; refreshes once if the access token has expired.
-        await authApi.logout();
-      } finally {
+      const result = await runLogOut({
+        // No queued request may start or still be running when the session
+        // ends (or when the user's entries are deleted).
+        pause: pauseSync,
         // Unsynced entries stay on the phone, bound to this user, unless the
         // user chose to delete them.
-        if (deleteUnsynced && userId) await offlineQueue.deleteForUser(userId).catch(() => {});
-        try {
-          await clearAuth();
-          router.replace('/login');
-        } catch {
-          Alert.alert('Log Out', 'Could not finish logging out. Try again.');
-        } finally {
-          offlineQueue.resume(); // the next user's entries may sync again
-          setLoggingOut(false);
-        }
-      }
+        deleteEntries: deleteUnsynced && userId ? () => offlineQueue.deleteForUser(userId) : undefined,
+        endSession: async () => {
+          try {
+            // The lookup waits on APNs and an HTTPS call to Expo with no
+            // time limit; on a poor connection it must not block logout.
+            const pushToken = await withTimeout(getExpoPushToken(), PUSH_TOKEN_LOOKUP_MS);
+            if (pushToken) await notificationsApi.unregisterPushToken(pushToken);
+          } catch { /* non-fatal */ }
+          // Never throws; refreshes once if the access token has expired.
+          await authApi.logout();
+        },
+        clearAuth,
+        resume: () => offlineQueue.resume(), // the next user's entries may sync again
+      });
+      setLoggingOut(false);
+      if (result === 'done') router.replace('/login');
+      else if (result === 'delete_failed') {
+        Alert.alert('Not deleted', 'Your offline entries could not be deleted. They are still on this phone, and you are still signed in. Free some storage and try again.');
+      } else Alert.alert('Log Out', 'Could not finish logging out. Try again.');
     }
 
     if (pending === 0) {
