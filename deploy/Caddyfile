@@ -1,0 +1,127 @@
+# Reverse proxy for the ConstructOS server. Caddy rather than Nginx: it obtains
+# and renews certificates itself, so there is no certbot timer or reload hook to
+# maintain, and its default proxy behaviour does not buffer streamed responses.
+#
+# Values come from stack.env through compose.yml. Check a change with:
+#   docker compose ... run --rm caddy caddy validate --config /etc/caddy/Caddyfile
+{
+	email {$ACME_EMAIL}
+	# No runtime admin API: configuration changes are deploys.
+	admin off
+	# Optional extra global option, for example the Let's Encrypt staging
+	# directory while testing (stack.env). Empty in normal use.
+	{$CADDY_GLOBAL_OPTIONS}
+	servers {
+		# HTTP/3 needs UDP 443, which the firewall keeps closed.
+		protocols h1 h2
+		timeouts {
+			read_header 10s
+			# Generous: slow mobile uploads, and an HTTP/1.1 live-update stream (if
+			# ever enabled) is cut and reconnected when this runs out.
+			read_body 1h
+			idle 2m
+		}
+	}
+	# Links can carry one-time tokens in the query string and requests carry
+	# credentials in headers: neither may reach a log. This is the log of proxy
+	# errors; access logs have the same filter below. (Global options cannot
+	# import a snippet, so it is written twice.)
+	log {
+		format filter {
+			wrap json
+			fields {
+				request>uri regexp [?].* ?-
+				request>headers delete
+				resp_headers delete
+			}
+		}
+	}
+}
+
+(access_log) {
+	log {
+		output stdout
+		format filter {
+			wrap json
+			fields {
+				request>uri regexp [?].* ?-
+				request>headers delete
+				resp_headers delete
+			}
+		}
+	}
+}
+
+# The API (Fastify). Every request reaches it through exactly one proxy, this
+# one, so TRUST_PROXY=1 is the right setting for all clients.
+(api) {
+	# API limit: 25 MiB per file (packages/api/src/server.ts) plus the multipart
+	# envelope.
+	request_body {
+		max_size 27MiB
+	}
+	# JSON only: never uploads, PDFs or text/event-stream.
+	encode {
+		gzip
+		match {
+			header Content-Type application/json*
+		}
+	}
+	reverse_proxy 127.0.0.1:3001 {
+		# Replaces whatever the client sent with the address of the connection.
+		# There is no CDN in front of this server; adding one needs a new design
+		# for this line and for TRUST_PROXY.
+		header_up X-Forwarded-For {remote_host}
+		header_up -Forwarded
+		header_up -X-Real-IP
+		transport http {
+			# Shorter than the server's own keep-alive (72 s), so a request is
+			# never sent on a connection the server is closing.
+			keepalive 60s
+		}
+	}
+}
+
+{$API_DOMAIN} {
+	import access_log
+	import api
+}
+
+{$APP_DOMAIN} {
+	import access_log
+
+	# The browser calls the API on the web app's own origin (the refresh cookie
+	# belongs to it). These requests go straight to the API instead of through
+	# the web server's /api/v1 rewrite: one hop less, and the API sees the real
+	# client address. The rewrite stays in the web build (API_INTERNAL_URL) and
+	# forwards X-Forwarded-For unchanged, so both ways give the same address.
+	@api path /api/v1 /api/v1/*
+	handle @api {
+		import api
+	}
+
+	handle {
+		# ">" sets the header on the final response, replacing any other value.
+		header {
+			>Strict-Transport-Security "max-age=31536000"
+			>X-Content-Type-Options nosniff
+			>X-Frame-Options DENY
+			>Referrer-Policy same-origin
+			>Permissions-Policy "camera=(self), geolocation=(self), microphone=(), payment=(), usb=()"
+			>Content-Security-Policy "frame-ancestors 'none'; base-uri 'self'; form-action 'self'"
+			-X-Powered-By
+		}
+		request_body {
+			max_size 1MiB
+		}
+		reverse_proxy 127.0.0.1:3000 {
+			header_up X-Forwarded-For {remote_host}
+			header_up -Forwarded
+			header_up -X-Real-IP
+			transport http {
+				# Below Node's 5 s keep-alive of `next start`.
+				keepalive 4s
+			}
+		}
+	}
+}
