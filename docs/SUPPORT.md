@@ -53,8 +53,8 @@ When a user reports a problem, run through this checklist in order:
 
 | Symptom | Cause | Fix |
 |---------|-------|-----|
-| "Invalid credentials" | Wrong email/password | Confirm the email in Settings → Team. The user resets their own password (see §6). |
-| "Invalid credentials" but creds are right | User account `isActive = false` | A company admin reactivates them in Settings → Team |
+| "Invalid email or password" | Wrong email/password | Confirm the email in Settings → Team. The user resets their own password (see §6). |
+| "Invalid email or password" but both are right | User account `isActive = false` | A company admin reactivates them in Settings → Team |
 | Login form submits but nothing happens | API unreachable from browser | Check `NEXT_PUBLIC_API_URL`, check `/health`, check CORS |
 | Mobile "Network Error" on login | Wrong `EXPO_PUBLIC_API_URL` in build | Rebuild EAS with correct env var |
 | Token refresh loop on web (redirected to login repeatedly) | Expired refresh token or token revoked | User should log out fully and log back in |
@@ -133,11 +133,11 @@ When a user reports a web error, the `error.tsx` boundary shows a **digest** cod
 
 ### "Offline actions didn't sync"
 
-The offline queue covers three operation types only: **attendance check-in (self)**, **attendance create (supervisor)**, **labour entry create**. All other actions require connectivity at the time of submission.
+In the pilot, two actions work offline: **recording attendance (supervisor)** and **creating a labour entry**. Worker self check-in is not part of the pilot. All other actions require connectivity at the time of submission.
 
 Offline sync happens automatically when connectivity resumes. If it did not:
 1. Ask the user to fully close and reopen the app — the queue flushes on app foreground.
-2. If still stuck: the offline queue file is stored in the app's document directory. The user can clear it by logging out and back in (the queue is wiped on logout).
+2. If still stuck: the user must **not** log out. With the current app version, logging out deletes every entry that has not synced. Write down the unsynced entries (worker, date, times or hours) first, then ask the developer. Log out only when the entries are recorded elsewhere, and enter them again after signing in.
 3. If the same record was submitted twice (once offline, once online), a `P2002` unique constraint error appears in Railway logs. The duplicate will be rejected by the API — only one record is stored. Verify in the app.
 
 ---
@@ -182,12 +182,16 @@ After 10 wrong passwords in a row the account is locked for 15 minutes. It unloc
 ### "Token expired" error in mobile app
 
 Access tokens expire after 15 minutes. The mobile app should refresh automatically using the stored refresh token (7-day lifetime). If the user is seeing this error:
-1. Ask them to log out fully and log back in — this issues a fresh token pair.
+1. Check that no offline entries are waiting to sync (§4: logging out deletes them). Then ask them to log out fully and log back in — this issues a fresh token pair.
 2. If the refresh token is also expired (user has not opened the app in 7+ days): same fix — full re-login.
 
 ### Revoke all sessions for a user (security incident)
 
-A company admin deactivates the user in **Settings → Team**. This ends every session of that user and removes their registered devices. When it is safe, reactivate the account and have the user choose a new password with "Forgot password".
+A company admin deactivates the user in **Settings → Team**. This ends every session of that user and removes their registered devices.
+
+- Reactivate the account only when the user is ready, with you, to reset their password at once. "Forgot password" does not work while the account is inactive.
+- If their mailbox may be compromised, do not reactivate the account. Follow "Recovering company_admin access" step 2 (§8) for any role: a new account with an address they control, and the old one stays deactivated.
+- If only the password may be known to someone else and the mailbox is safe, the user can reset it with "Forgot password" without a deactivation. Completing the reset also ends every session.
 
 ---
 
@@ -208,7 +212,7 @@ A company created with the operator command starts without a project or site. If
 Keep **two** active company admins so that one can help the other.
 
 1. The admin uses "Forgot password" on the sign-in page.
-2. If they cannot receive email, another company admin handles access in **Settings → Team**.
+2. If they cannot receive email, another company admin adds a **new** account for them in **Settings → Team**, with the same role and an address they control, and then deactivates the old account. An account's email address cannot be changed there.
 3. If no company admin can sign in and the mailbox is gone, verify the person's identity and ask the developer for a reviewed change. Do not change roles in the database.
 
 ### Creating an additional admin
@@ -353,7 +357,7 @@ Complete this before handing off to pilot users:
 
 **Communication to users**
 - [ ] File storage redeploy test passed (DEPLOYMENT.md, "File storage")
-- [ ] Offline queue scope communicated (attendance + labour only)
+- [ ] Offline scope communicated (supervisor attendance recording and labour entry creation only)
 - [ ] Reporting channel established (how users report issues to you)
 
 **Operator readiness**
@@ -420,7 +424,7 @@ These are the error messages users will see and what they mean:
 
 | Error message / code | Meaning | User-facing response |
 |----------------------|---------|----------------------|
-| `"Invalid credentials"` | Wrong email or password | "Please check your email and password. If you've forgotten your password, use Forgot password on the sign-in page." |
+| `"Invalid email or password"` | Wrong email or password | "Please check your email and password. If you've forgotten your password, use Forgot password on the sign-in page." |
 | `"UNAUTHORIZED"` | Session expired | "Your session has expired. Please log in again." |
 | `"FORBIDDEN"` | Role doesn't allow this action | "Your account doesn't have permission for this action. Contact your company admin." |
 | `"NOT_FOUND"` | The record was deleted or ID is wrong | "This item no longer exists. It may have been deleted." |

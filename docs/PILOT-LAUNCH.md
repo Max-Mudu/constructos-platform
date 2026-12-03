@@ -146,7 +146,7 @@ For each pilot user:
 - [ ] Pilot users know how to report issues to you (WhatsApp / email / Slack — whichever you use)
 - [ ] You have sent the pilot user onboarding guide (Part 2 of this document) to each user
 - [ ] File storage redeploy test passed (DEPLOYMENT.md, "File storage")
-- [ ] Offline-only scope communicated: attendance check-in and labour entries work offline; everything else requires connectivity
+- [ ] Offline scope communicated: supervisor attendance recording and labour entry creation work offline; everything else requires connectivity
 
 ---
 
@@ -263,7 +263,7 @@ The mobile app supports offline mode for:
 - Attendance recording (supervisor)
 - Labour entry creation
 
-Everything else requires an internet connection. When you reconnect, offline actions sync automatically. If they don't sync after 10 minutes, close and reopen the app.
+Everything else requires an internet connection. When you reconnect, offline actions sync automatically. If they don't sync after 10 minutes, close and reopen the app. Do not log out while entries are waiting to sync: logging out deletes them.
 
 ---
 
