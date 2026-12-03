@@ -1,15 +1,13 @@
 /**
  * Live-updates reconnect. The server closes a stream when the access token it
- * opened with expires. The provider gets a fresh token through the shared
- * refresh before reconnecting, waits longer after each failure, and never
- * signs the user out because a refresh could not be made.
+ * opened with expires. The provider never refreshes the session: it waits,
+ * without sending the refused token again, until an ordinary request has put a
+ * new token for the same user in the auth store.
  */
 import { act, render } from '@testing-library/react';
 import { SSEProvider } from '@/providers/SSEProvider';
-import { configureApiClient } from '@/lib/api';
-
-let token: string | null = 'old';
-jest.mock('@/store/auth.store', () => ({ getAccessToken: () => token }));
+import { useAuthStore } from '@/store/auth.store';
+import type { AuthUser } from '@/lib/types';
 
 class FakeEventSource {
   static CONNECTING = 0; static OPEN = 1; static CLOSED = 2;
@@ -27,34 +25,30 @@ class FakeEventSource {
   drop() { this.readyState = 0; this.onerror?.(); }
 }
 
-type Reply = { status: number; body?: unknown } | 'network-error';
-let refreshReply: Reply;
-let probeReply: Reply;
+const ana = { id: 'ana' } as AuthUser;
+const ben = { id: 'ben' } as AuthUser;
+let probe: number | 'network-error';
 let calls: string[];
-const onUnauthorized = jest.fn();
 
-const last = () => FakeEventSource.all[FakeEventSource.all.length - 1];
-const tokenOf = (es: FakeEventSource) => new URL(es.url, 'http://x').searchParams.get('token');
+const all = () => FakeEventSource.all;
+const last = () => all()[all().length - 1];
+const tokens = () => all().map((es) => new URL(es.url, 'http://x').searchParams.get('token'));
 const advance = (ms: number) => act(async () => { await jest.advanceTimersByTimeAsync(ms); });
-const refreshes = () => calls.filter((c) => c.endsWith('/auth/refresh')).length;
+const signIn = (user: AuthUser, token: string) => act(async () => { useAuthStore.getState().setAuth(user, token); });
 
 beforeEach(() => {
   jest.useFakeTimers();
   jest.spyOn(Math, 'random').mockReturnValue(0);
-  token = 'old';
-  calls = [];
   FakeEventSource.all = [];
-  onUnauthorized.mockReset();
-  refreshReply = { status: 200, body: { user: { id: 'u' }, accessToken: 'new' } };
-  probeReply = { status: 401 };
+  calls = [];
+  probe = 401;
   (globalThis as Record<string, unknown>).EventSource = FakeEventSource;
   (globalThis as Record<string, unknown>).fetch = jest.fn(async (url: string) => {
     calls.push(url);
-    const r = url.endsWith('/auth/refresh') ? refreshReply : probeReply;
-    if (r === 'network-error') throw new TypeError('Failed to fetch');
-    return { ok: r.status === 200, status: r.status, json: async () => r.body ?? {} };
+    if (probe === 'network-error') throw new TypeError('Failed to fetch');
+    return { ok: false, status: probe, json: async () => ({}) };
   });
-  configureApiClient(() => token, onUnauthorized, (_user, t) => { token = t; });
+  useAuthStore.getState().setAuth(ana, 'old');
 });
 
 afterEach(() => {
@@ -62,87 +56,114 @@ afterEach(() => {
   jest.useRealTimers();
 });
 
-async function openThenExpire(): Promise<void> {
+async function openStream(): Promise<void> {
   render(<SSEProvider><div /></SSEProvider>);
   await advance(200);
   last().open();
+}
+
+/** The stream ends at token expiry and the server refuses the old token. */
+async function expire(): Promise<void> {
   await act(async () => { last().drop(); });
-  await advance(5_000);                          // first retry still has the old token
-  await act(async () => { last().reject(); });   // the server refuses it
+  await advance(5_000);
+  await act(async () => { last().reject(); });
   await advance(0);
 }
 
-it('an expired token is refreshed once and the stream reopens with the new one', async () => {
-  await openThenExpire();
-  await advance(60_000);
-  expect(refreshes()).toBe(1);
-  expect(tokenOf(last())).toBe('new');
+it('an idle tab whose token expired: no refresh call, one attempt with the old token, then silence', async () => {
+  await openStream();
+  await expire();
+  await advance(60 * 60 * 1000);
+  expect(calls).toEqual(['/api/v1/events']);      // only the one token-less probe
+  expect(tokens()).toEqual(['old', 'old']);       // the open stream and one attempt
+  expect(useAuthStore.getState().user).toEqual(ana);
+});
+
+it('reconnects once when an ordinary request has obtained a new token for the same user', async () => {
+  await openStream();
+  await expire();
+  await advance(60 * 60 * 1000);
+  await signIn(ana, 'new');
+  expect(tokens()).toEqual(['old', 'old', 'new']);
   last().open();
-  const opened = FakeEventSource.all.length;
-  await advance(600_000);
-  expect(FakeEventSource.all).toHaveLength(opened);
-  expect(onUnauthorized).not.toHaveBeenCalled();
+  await advance(60 * 60 * 1000);
+  expect(all()).toHaveLength(3);
 });
 
-it.each<[string, Reply]>([
-  ['429', { status: 429 }],
-  ['503', { status: 503 }],
-  ['a network error', 'network-error'],
-])('refresh answered with %s: no sign-out, and it recovers later', async (_name, reply) => {
-  refreshReply = reply;
-  await openThenExpire();
-  expect(refreshes()).toBe(1);
-  expect(onUnauthorized).not.toHaveBeenCalled();
-  expect(token).toBe('old');
-
-  refreshReply = { status: 200, body: { user: { id: 'u' }, accessToken: 'new' } };
+it('a new token arriving while the refused token is being checked is used', async () => {
+  await openStream();
+  await act(async () => { last().drop(); });
+  await advance(5_000);
+  await act(async () => { last().reject(); useAuthStore.getState().setAuth(ana, 'new'); });
   await advance(60_000);
-  if (tokenOf(last()) !== 'new') {
-    await act(async () => { last().reject(); });
-    await advance(60_000);
-  }
-  expect(tokenOf(last())).toBe('new');
-  expect(onUnauthorized).not.toHaveBeenCalled();
+  expect(tokens()).toEqual(['old', 'old', 'new']);
 });
 
-it('does not ask for a refresh when the server is limiting requests', async () => {
-  probeReply = { status: 429 };
-  await openThenExpire();
-  expect(refreshes()).toBe(0);
+it('a new token does not disturb an open stream', async () => {
+  await openStream();
+  await signIn(ana, 'new');
+  await advance(60_000);
+  expect(tokens()).toEqual(['old']);
+  expect(last().readyState).toBe(FakeEventSource.OPEN);
 });
 
-it('uses a token another call already refreshed instead of refreshing again', async () => {
+it('another user signing in closes the open stream for good', async () => {
+  await openStream();
+  await signIn(ben, 'ben-1');
+  expect(last().readyState).toBe(FakeEventSource.CLOSED);
+  await signIn(ben, 'ben-2');
+  await signIn(ana, 'ana-2');
+  await advance(60 * 60 * 1000);
+  expect(tokens()).toEqual(['old']);
+});
+
+it('another user signing in while disconnected opens nothing', async () => {
+  await openStream();
+  await expire();
+  await signIn(ben, 'ben-1');
+  await advance(60 * 60 * 1000);
+  expect(tokens()).toEqual(['old', 'old']);
+});
+
+it('another user signing in before the first connection opens nothing', async () => {
   render(<SSEProvider><div /></SSEProvider>);
-  await advance(200);
-  token = 'newer';
-  await act(async () => { last().reject(); });
+  await signIn(ben, 'ben-1');
   await advance(60_000);
-  expect(refreshes()).toBe(0);
-  expect(tokenOf(last())).toBe('newer');
+  expect(all()).toHaveLength(0);
 });
 
-it('a connection refused again after a refresh does not refresh repeatedly, and waits longer each time', async () => {
+it('signing out closes the stream', async () => {
+  await openStream();
+  await act(async () => { useAuthStore.getState().clearAuth(); });
+  await advance(60_000);
+  expect(last().readyState).toBe(FakeEventSource.CLOSED);
+  expect(all()).toHaveLength(1);
+});
+
+it.each([429, 503, 'network-error'] as const)('%s: waits longer each time, never refreshes, stops after 10 retries', async (answer) => {
+  probe = answer;
   render(<SSEProvider><div /></SSEProvider>);
   await advance(200);
   const gaps: number[] = [];
-  for (let i = 0; i < 4; i++) {
-    const before = FakeEventSource.all.length;
+  for (let i = 0; i < 10; i++) {
+    const before = all().length;
     const t0 = Date.now();
     await act(async () => { last().reject(); });
-    while (FakeEventSource.all.length === before) await advance(1_000);
-    gaps.push(Date.now() - t0);
+    while (all().length === before) await advance(5_000);
+    gaps.push(Math.round((Date.now() - t0) / 1000));
   }
-  expect(refreshes()).toBe(1);
-  expect(gaps[1]).toBeGreaterThan(gaps[0]);
-  expect(gaps[2]).toBeGreaterThan(gaps[1]);
-  expect(gaps[3]).toBeGreaterThan(gaps[2]);
+  expect(gaps).toEqual([5, 10, 20, 40, 60, 60, 60, 60, 60, 60]);
+  await act(async () => { last().reject(); });
+  await advance(60 * 60 * 1000);
+  expect(all()).toHaveLength(11);
+  expect(calls.filter((c) => c.includes('/auth/'))).toEqual([]);
 });
 
-it('stops for good when live updates are switched off', async () => {
-  probeReply = { status: 404 };
-  await openThenExpire();
-  const n = FakeEventSource.all.length;
-  await advance(600_000);
-  expect(refreshes()).toBe(0);
-  expect(FakeEventSource.all).toHaveLength(n);
+it('stays off when live updates are switched off, even after a new token', async () => {
+  probe = 404;
+  await openStream();
+  await expire();
+  await signIn(ana, 'new');
+  await advance(60 * 60 * 1000);
+  expect(tokens()).toEqual(['old', 'old']);
 });
