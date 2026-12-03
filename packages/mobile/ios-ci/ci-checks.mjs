@@ -18,6 +18,8 @@
 //   reuse-replay                                             rotated token presented again: every session ends
 //   reset-password                                           supervisor password reset (env NEW_PASSWORD)
 //   refreshed        --log FILE --since ISO [--refused yes]  401 then refresh 200 (or refresh refused)
+//   worker-add --first N --last N --trade T | worker-deactivate --first N
+//   worker-labour --first N --expect N [--hold S] [--by-supervisor yes] | dashboard-check
 //   inactive-worker-setup                                    an inactive worker on the site; bookings refused 422
 // Env: API_ORIGIN (default http://localhost:3001)
 import { readFileSync } from 'node:fs';
@@ -478,6 +480,71 @@ const commands = {
     }
     console.log('INACTIVE WORKER SETUP passed');
   },
+  // ── Offline entries of two users, rejected entries (flows 19, 20) ─────────
+  // --first N --last N --trade T: an active worker assigned to the site.
+  async 'worker-add'() {
+    const admin = await login(creds.SMOKE_EMAIL, 'admin');
+    const H = { 'Content-Type': 'application/json', Authorization: `Bearer ${admin}` };
+    const c = await fetch(`${API}/workers`, {
+      method: 'POST', headers: H,
+      body: JSON.stringify({ firstName: opt.first, lastName: opt.last, trade: opt.trade, dailyWage: 1000, currency: 'KES' }),
+    });
+    if (c.status !== 201) throw new Error(`create worker: HTTP ${c.status}`);
+    const { worker } = await c.json();
+    const a = await fetch(`${API}/projects/${fx.projectId}/sites/${fx.siteId}/workers`, {
+      method: 'POST', headers: H, body: JSON.stringify({ workerId: worker.id }),
+    });
+    if (a.status !== 201) throw new Error(`assign worker: HTTP ${a.status}`);
+    console.log(`WORKER ADDED: ${opt.first} ${opt.last}`);
+  },
+
+  // --first N: makes that worker inactive.
+  async 'worker-deactivate'() {
+    const admin = await login(creds.SMOKE_EMAIL, 'admin');
+    const { workers } = await get('/workers', admin, 'worker list');
+    const w = (workers ?? []).find((x) => x.firstName === opt.first);
+    if (!w) throw new Error(`no worker ${opt.first}`);
+    const u = await fetch(`${API}/workers/${w.id}`, {
+      method: 'PATCH', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${admin}` },
+      body: JSON.stringify({ employmentStatus: 'inactive' }),
+    });
+    if (u.status !== 200) throw new Error(`deactivate: HTTP ${u.status}`);
+    console.log(`WORKER DEACTIVATED: ${opt.first}`);
+  },
+
+  // --first N --expect N [--hold S] [--by-supervisor yes]
+  async 'worker-labour'() {
+    const admin = await login(creds.SMOKE_EMAIL, 'admin');
+    const q = `projectId=${fx.projectId}&siteId=${fx.siteId}&limit=100`;
+    const until = Date.now() + Number(opt.hold ?? 0) * 1000;
+    let mine;
+    do {
+      const { entries } = await get(`/labour?${q}`, admin, 'labour list');
+      mine = (entries ?? []).filter((e) => e.worker?.firstName === opt.first);
+      if (mine.length !== Number(opt.expect)) throw new Error(`${opt.first}: ${mine.length} labour entries, expected ${opt.expect}`);
+      if (Date.now() < until) await sleep(3000);
+    } while (Date.now() < until);
+    if (opt['by-supervisor'] === 'yes') {
+      const sup = await login(creds.SUP_EMAIL, 'supervisor');
+      const { user } = await get('/auth/me', sup, 'supervisor profile');
+      if (mine.some((e) => e.registeredById !== user.id)) throw new Error('the entry was not recorded by the supervisor who saved it');
+    }
+    console.log(`WORKER LABOUR passed: ${opt.first} has ${mine.length} entries${opt.hold ? ` for ${opt.hold} s` : ''}`);
+  },
+
+  // The dashboard answer the app and the web use (PR 98): no inflow or net
+  // position block; invoice money per currency, disputed money separate.
+  async 'dashboard-check'() {
+    const admin = await login(creds.SMOKE_EMAIL, 'admin');
+    const body = await get('/dashboard', admin, 'dashboard');
+    const text = JSON.stringify(body);
+    if (/netPosition|inflowsThisMonth/.test(text)) throw new Error('the dashboard still sends an inflow or net position figure');
+    for (const key of ['byCurrency', 'inDispute', 'outstanding']) {
+      if (!text.includes(`"${key}"`)) throw new Error(`the dashboard does not send ${key}`);
+    }
+    console.log('DASHBOARD CHECK passed');
+  },
+
 };
 
 if (!commands[command]) {

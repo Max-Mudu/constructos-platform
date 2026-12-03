@@ -1,0 +1,45 @@
+# Part 2 of 4, API stopped: the entry is saved offline, survives an app
+# restart that is still offline, and survives a log-out that keeps it.
+# The three-button dialog: "Log Out" is matched below the dialog text.
+appId: com.constructos.app
+---
+- assertVisible: "New Labour Entry"
+- tapOn: "Create Entry"
+- extendedWaitUntil:
+    visible: "Saved Offline"
+    timeout: 45000
+- tapOn: "OK"
+- extendedWaitUntil:
+    notVisible: "New Labour Entry"
+    timeout: 15000
+- extendedWaitUntil:
+    visible: "1 entry waiting to sync"
+    timeout: 15000
+- assertVisible: "Sync now"
+- launchApp
+- extendedWaitUntil:
+    visible: "(Home, tab.*|Welcome back)"
+    timeout: 90000
+- assertVisible: "Home, tab.*"
+- tapOn: "Labour, tab.*"
+- extendedWaitUntil:
+    visible: "1 entry waiting to sync"
+    timeout: 60000
+- takeScreenshot: users-02-waiting-after-offline-restart
+- tapOn: "Profile, tab.*"
+- scrollUntilVisible:
+    element:
+      text: "Log Out"
+    direction: DOWN
+- tapOn: "Log Out"
+- extendedWaitUntil:
+    visible: "You have 1 unsynced entry saved offline.*"
+    timeout: 15000
+- assertVisible: "Delete them"
+- takeScreenshot: users-03-logout-keeps
+- tapOn:
+    text: "Log Out"
+    below: "Delete them"
+- extendedWaitUntil:
+    visible: "Welcome back"
+    timeout: 60000

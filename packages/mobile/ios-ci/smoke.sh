@@ -578,6 +578,50 @@ business_flows() {
 
 KNOWN_NOTE_14b="on main before PF-28 the app's retry of an entry the server already saved is refused (500) and the entry stays queued until it is dropped after 5 tries; PF-28 (PR 99) marks it synced"
 
+# One outage: stops the API, runs a flow, starts the API again.
+outage_flow() {
+  local rc=0
+  api_stop
+  run_flow "$1" || rc=1
+  if ! api_start JWT_EXPIRES_IN=120s; then
+    echo "::error::The API did not come back after the outage"
+    failed="$failed api-restart-after-$1"
+    rc=1
+  fi
+  return "$rc"
+}
+
+# 19: an entry the server rejects stays visible as failed. 20: an offline
+# entry survives a restart and a log-out, is neither shown to nor sent by a
+# second user, and is sent once when its owner signs in again.
+offline_owner_flows() {
+  check dashboard-figures ci dashboard-check
+  if check rejected-worker ci worker-add --first Baraka --last Reject --trade Welder \
+     && run_flow 19a-rejected-prepare \
+     && check rejected-deactivate ci worker-deactivate --first Baraka; then
+    if outage_flow 19b-rejected-queue; then
+      run_flow 19c-rejected-failed
+      check rejected-nothing-saved ci worker-labour --first Baraka --expect 0
+    else
+      skip_flow 19c-rejected-failed "the entry was not queued"
+    fi
+  else
+    skip_flow 19c-rejected-failed "the rejected entry could not be prepared"
+  fi
+
+  if check queue-worker ci worker-add --first Zawadi --last Queue --trade Painter \
+     && run_flow 20a-two-users-prepare && outage_flow 20b-restart-logout-offline; then
+    run_flow 20c-second-user
+    # Longer than the app's 30 s automatic sync.
+    check second-user-sends-nothing ci worker-labour --first Zawadi --expect 0 --hold 45
+    run_flow 20d-owner-returns
+    check owner-entry-once ci worker-labour --first Zawadi --expect 1 --hold 45 --by-supervisor yes
+  else
+    skip_flow 20c-second-user "no offline entry was kept"
+    skip_flow 20d-owner-returns "no offline entry was kept"
+  fi
+}
+
 sessions_suite() {
   local since pid_before pid_after rest
   rest="13-background-resume 14a-weak-labour 14b-weak-queue-empty 15-ended-session-quiet 16-reuse-signed-out 17-reset-revoked"
@@ -626,11 +670,13 @@ sessions_suite() {
     background_and_foreground
     check weak-no-duplicate ci labour-count --expect 1 --hold 20
     ci served --log "$TIMING" --since "$since" --method POST --path '/labour$' --status any || true
-    run_flow 14b-weak-queue-empty known
+    run_flow 14b-weak-queue-empty
   else
     rm -f "$RUNNER_TEMP/weak-network.json"
     skip_flow 14b-weak-queue-empty "nothing was kept by the app"
   fi
+
+  offline_owner_flows
 
   # 15: a signed-out session's refresh token presented again.
   check ended-session-replay ci ended-session-replay

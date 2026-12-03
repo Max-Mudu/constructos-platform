@@ -1,0 +1,18 @@
+# Part 2 of 3: the API is stopped. The entry is saved offline and the Labour
+# screen shows it as waiting.
+appId: com.constructos.app
+---
+- assertVisible: "New Labour Entry"
+- tapOn: "Create Entry"
+- extendedWaitUntil:
+    visible: "Saved Offline"
+    timeout: 45000
+- tapOn: "OK"
+- extendedWaitUntil:
+    notVisible: "New Labour Entry"
+    timeout: 15000
+- extendedWaitUntil:
+    visible: "1 entry waiting to sync"
+    timeout: 15000
+- assertVisible: "Sync now"
+- takeScreenshot: rejected-02-waiting
