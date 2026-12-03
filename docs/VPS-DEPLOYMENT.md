@@ -13,14 +13,17 @@ Internet ── 80/443 ──> Caddy ──> web  (127.0.0.1:3000)
 
 | Address | Goes to |
 |---|---|
-| `https://<APP_DOMAIN>/api/v1/*` | the API directly (same origin as the web app, so the sign-in cookie works) |
-| `https://<APP_DOMAIN>/*` | the web app |
-| `https://<API_DOMAIN>/*` | the API: the Android app, uploaded files, `/health` |
+| `https://app.<domain>/api/v1/*`, `/uploads/*`, `/health` | the API directly: the web app uses the API on its own origin, so the sign-in cookie works and the browser makes no cross-origin request |
+| `https://app.<domain>/*` | the web app |
+| `https://api.<domain>/*` | the API, for the phone apps |
+
+`app.<domain>` and `api.<domain>` stand for the two host names the owner chooses (`APP_DOMAIN` and `API_DOMAIN` in `stack.env`).
 
 - **Caddy** rather than Nginx: it obtains and renews the certificates itself, so there is no separate certificate tool to maintain. Streamed responses are not buffered. Live updates (`SSE_ENABLED`) stay off for the pilot.
 - Images are **built on the server** from a commit of `main`. No image registry is needed, and the last three releases stay on the disk for rollback.
 - Containers run in UTC, with a read-only disk, without extra privileges, with memory limits (API 1.5 GB, web 768 MB, Caddy 256 MB) and rotated logs. The API and web processes are not root.
-- The API never applies migrations when it starts. They are a separate step with their own connection, `MIGRATION_DATABASE_URL`, which the API container does not receive.
+- The API never applies migrations when it starts (`npm start` is `node dist/server.js`). They are a separate step with their own connection, `MIGRATION_DATABASE_URL` (the owner role), which the API container does not receive. The API connects as the application role `cos_app`, which can read and write rows but not change the schema.
+- Both database connections verify the server's certificate (`sslaccept=strict` with the provider's CA file).
 
 ## What the owner does in person
 
@@ -29,7 +32,7 @@ Working time only; waiting for DNS or a provider's review comes on top. The time
 | # | Step | About |
 |---|---|---|
 | 1 | Order the server: Ubuntu 24.04 LTS, 4 vCPU / 8 GB, region near the database | 15 min |
-| 2 | Create the managed PostgreSQL database with backups on, and note two connection strings (runtime and migration) | 20 min |
+| 2 | Create the managed PostgreSQL database with backups and SSL enforcement on, download its CA certificate, restrict access to the server's address, and create the application role ([Database roles](#database-roles)) | 30 min |
 | 3 | Create the private bucket and a key limited to it ([STORAGE-R2.md](../packages/api/docs/STORAGE-R2.md) §8) | 20 min |
 | 4 | Create the SMTP account and verify the sending domain | 20 min, then up to a day for DNS |
 | 5 | Choose the two host names and create the DNS records ([Domain](#domain)) | 10 min, then up to an hour |
@@ -43,16 +46,16 @@ Steps 1 to 4 are independent. Step 4 takes the longest to become ready, so start
 
 ## Domain
 
-Create two names, for example one for the web app and one for the API, each with an `A` record to the server's IPv4 address. Add `AAAA` records only if the server has working IPv6. There must be no proxying CDN in front: the client addresses rely on Caddy being the only proxy.
+Create `app.<domain>` and `api.<domain>`, each with an `A` record to the server's IPv4 address. Add `AAAA` records only if the server has working IPv6. There must be no proxying CDN in front: the client addresses rely on Caddy being the only proxy.
 
 Then change exactly these lines in the repository. They still name an old host that no longer runs:
 
 | File | Line | New value |
 |---|---|---|
-| `packages/web/.env.production` | 1, `NEXT_PUBLIC_API_URL` | `https://<API_DOMAIN>` (no trailing slash, no `/api/v1`) |
-| `packages/mobile/eas.json` | 30, `build.production.env.EXPO_PUBLIC_API_URL` | `https://<API_DOMAIN>/api/v1` |
+| `packages/web/.env.production` | 1, `NEXT_PUBLIC_API_URL` | `https://app.<domain>` (no trailing slash, no `/api/v1`) |
+| `packages/mobile/eas.json` | 30, `build.production.env.EXPO_PUBLIC_API_URL` | `https://api.<domain>/api/v1` |
 
-The server does not depend on the first line: the web image is built with `https://<API_DOMAIN>` from `stack.env`, and `.env.production` is not copied into it. The Android app **does** depend on the second line (or on the `EXPO_PUBLIC_API_URL` of the EAS `preview` environment for a preview build): an app keeps the address it was built with.
+The server does not depend on the first line: the web image is built with `https://<APP_DOMAIN>` from `stack.env`, and `.env.production` is not copied into it. The Android app **does** depend on the second line (or on the `EXPO_PUBLIC_API_URL` of the EAS `preview` environment for a preview build): an app keeps the address it was built with.
 
 ## Server set-up (once)
 
@@ -81,6 +84,22 @@ Members of the `docker` group can become root on the server. Protect the deploy 
 
 If the provider has its own network firewall, allow TCP 22, 80 and 443 there too.
 
+## Database roles
+
+Two roles, on one database:
+
+| Role | Used by | May |
+|---|---|---|
+| the owner role (for example `postgres`) | `MIGRATION_DATABASE_URL`: migrations and the privileges step | change the schema |
+| `cos_app` | `DATABASE_URL`: the running API | read and write rows; read the migration history; add audit rows but never change or remove them |
+
+Once, as the owner role (for example in the provider's SQL editor), run [`deploy/db/create-app-role.sql`](../deploy/db/create-app-role.sql) with a password from the password manager in place of the placeholder. Every deploy then applies [`deploy/db/grants.sql`](../deploy/db/grants.sql) after the migrations. It also removes any access that the provider's own data-API roles have to the app's tables. The deploy stops if `DATABASE_URL` uses a role that can change the schema.
+
+- Turn the provider's data API off: the app does not use it. Do not enable row-level security on the app's tables: the API would then see no rows.
+- Both connections must verify the server certificate. Save the provider's CA certificate as `/etc/constructos/certs/db-ca.crt` (root:deploy, 0644, in a directory with mode 0755) and end both URLs with `?sslmode=require&sslaccept=strict&sslcert=/etc/constructos/certs/db-ca.crt`. Without `sslaccept=strict`, Prisma encrypts but does not check the certificate, so the deploy refuses such a URL.
+- Use direct (or session-mode) connections, not a transaction pooler. Add `&connection_limit=10` to `DATABASE_URL`.
+- A database restored from a provider backup may not keep `cos_app`'s password: set it again after a restore.
+
 ## Settings files (once)
 
 As root on the server:
@@ -95,8 +114,7 @@ nano /etc/constructos/api.env     # then migrate.env and stack.env
 
 - Generate each JWT secret with `openssl rand -hex 32` on the server and paste it straight into the file.
 - Values are literal: no quotes, nothing after the value. A password inside a URL must be percent-encoded.
-- `DATABASE_URL` is the runtime connection. With a transaction pooler in front of PostgreSQL, Prisma needs the pooler's documented parameters (usually `?pgbouncer=true`). `MIGRATION_DATABASE_URL` is a direct or session-mode connection to the **same** database. If the runtime role is not the owner of the tables, it needs `SELECT` on `_prisma_migrations`, because the deploy checks it.
-- Require TLS in both strings as the provider documents (`sslmode=require` at least).
+- `DATABASE_URL` uses `cos_app`; `MIGRATION_DATABASE_URL` uses the owner role, on the **same** database. Both carry the TLS parameters from [Database roles](#database-roles).
 - The files stay in `/etc/constructos` (root owns them, only `deploy` may read them). They are never committed, and `deploy.sh` refuses to run if other users can read them.
 - Keep a copy of the secrets in the owner's password manager.
 
@@ -123,9 +141,10 @@ In addition to the preflight steps, it:
 
 1. **Backup gate**, only when migrations are pending: runs `BACKUP_CHECK_COMMAND` from `stack.env` if it is set (a command that succeeds only when a recent backup exists) and asks where the backup is. The answer is written to `/opt/constructos/releases.log`. Leave credentials out of it. A first deploy to an empty database also asks; answer that the database is empty.
 2. **Migrations**: `prisma migrate deploy` with `MIGRATION_DATABASE_URL`. The old release is still serving requests, so every migration must work with it (add first, remove in a later release).
-3. **Schema check** with the API's own connection: stops if the API would use a database without these migrations.
-4. **Start**: the old API container is stopped before the new one starts, so there are never two. Expect a short interruption, and deploy outside working hours.
-5. **Health check** through the proxy: `/health`, `/login`, and one API container. If it fails, the previous release is started again.
+3. **Privileges**: `deploy/db/grants.sql`, on every deploy.
+4. **Schema check** with the API's own connection: stops if the API would use a database without these migrations, or a role that can change the schema.
+5. **Start**: the old API container is stopped before the new one starts, so there are never two. Expect a short interruption, and deploy outside working hours.
+6. **Health check** through the proxy: `/health`, `/login`, and one API container. If it fails, the previous release is started again.
 
 The first start also waits for the certificates. If that fails, check the DNS records and `docker logs constructos-caddy`. While experimenting, use the staging line in `stack.env.example`, because the certificate authority limits repeated attempts.
 
@@ -153,8 +172,8 @@ Verify on the server after the first deploy, and after any change to the proxy o
 2. From your computer, send a marked request to each origin, with a header the proxy must discard:
 
    ```sh
-   curl -s -H 'X-Forwarded-For: 203.0.113.9' https://<API_DOMAIN>/api/v1/address-check
-   curl -s -H 'X-Forwarded-For: 203.0.113.9' https://<APP_DOMAIN>/api/v1/address-check
+   curl -s -H 'X-Forwarded-For: 203.0.113.9' https://api.<domain>/api/v1/address-check
+   curl -s -H 'X-Forwarded-For: 203.0.113.9' https://app.<domain>/api/v1/address-check
    ```
 
    On the server, both lines must show your own public address as `remoteAddress`, and never `203.0.113.9`, `127.0.0.1` or a `172.` address:
@@ -201,7 +220,7 @@ The repository is public, so the run only shows whether it succeeded. The detail
 | Backups | database and bucket, as in [DEPLOYMENT.md](DEPLOYMENT.md#backups-and-restore); the server itself holds no business data |
 | Server lost | new server, same steps, same settings files from the password manager |
 
-Watch `https://<API_DOMAIN>/health` from an outside monitor: 200 means that the API and the database answer, 503 that the database does not.
+Watch `https://app.<domain>/health` from an outside monitor: 200 means that the API and the database answer, 503 that the database does not.
 
 ## How these files are tested
 

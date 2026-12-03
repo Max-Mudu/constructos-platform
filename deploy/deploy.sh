@@ -11,7 +11,7 @@
 # preflight  checks the commit and CI, builds the images and shows the state of
 #            the migrations. Nothing running changes.
 # deploy     preflight, then: backup gate and migrations (only when migrations
-#            are pending), schema check, start, health check. If the new release
+#            are pending), privileges of the API role, schema check, start, health check. If the new release
 #            is not healthy, the previous one is started again.
 # rollback   starts an earlier release that is still on the server. It never
 #            touches the database.
@@ -95,6 +95,18 @@ load_config() {
     fi
   done
   [ -z "$(read_setting "$CONFIG_DIR/api.env" MIGRATION_DATABASE_URL)" ] || die "MIGRATION_DATABASE_URL belongs in migrate.env, not in api.env"
+  # Prisma verifies the database certificate only with sslaccept=strict and a CA file.
+  local url
+  for file in api.env:DATABASE_URL migrate.env:MIGRATION_DATABASE_URL; do
+    url="$(read_setting "$CONFIG_DIR/${file%%:*}" "${file#*:}")"
+    [ -n "$url" ] || die "${file#*:} is empty in ${file%%:*}"
+    case "$url" in
+      *sslaccept=strict*sslcert=/etc/constructos/certs/*|*sslcert=/etc/constructos/certs/*sslaccept=strict*) ;;
+      *) die "${file#*:} in ${file%%:*} must verify the server certificate: add sslmode=require&sslaccept=strict&sslcert=/etc/constructos/certs/<CA file>" ;;
+    esac
+    [ -r "$CONFIG_DIR/certs/$(sed -E 's#.*sslcert=/etc/constructos/certs/([^&]*).*#\1#' <<<"$url")" ] \
+      || die "the CA file named by sslcert= in ${file%%:*} is not in $CONFIG_DIR/certs"
+  done
 }
 
 # compose <sha> <args...>: the stack exactly as that release defines it.
@@ -202,6 +214,12 @@ migrate() {
     || die "migrations are still pending or failed after the migration step"
 }
 
+grants() {
+  say "Privileges of the application role"
+  compose "$1" run --rm --no-deps -T migrate grants --confirm-database "$CONFIRM_DATABASE" </dev/null \
+    || die "deploy/db/grants.sql failed (above). The running release was not changed"
+}
+
 # A request that goes through the proxy on this server, with its certificate.
 probe() {
   local host="$1" path="$2"
@@ -265,6 +283,7 @@ cmd_deploy() {
     backup_gate
     migrate "$COMMIT"
   fi
+  grants "$COMMIT"
   say "Schema check with the API's own connection"
   compose "$COMMIT" run --rm --no-deps -T api node check-schema.js </dev/null \
     || die "the API's database does not match this release. The running release was not changed"

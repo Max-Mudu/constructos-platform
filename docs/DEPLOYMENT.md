@@ -77,11 +77,11 @@ Railway runs these from `packages/api/package.json`:
 # API build
 prisma generate && tsc
 
-# API start (runs migrations first)
-prisma migrate deploy && node dist/server.js
+# API start (never migrates)
+node dist/server.js
 ```
 
-`prisma migrate deploy` applies pending migrations before the server starts. If a migration fails, the process exits non-zero and Railway does not promote the deploy. Never run `prisma migrate dev`, `prisma migrate reset`, `prisma db push` or the demo seed against a hosted database.
+The server does not apply migrations when it starts. Apply them as a separate release step before the new code starts, with the migration connection: on Railway a pre-deploy command `npx prisma migrate deploy` (it stops the deploy if a migration fails); on a server of your own, `deploy/deploy.sh` ([VPS-DEPLOYMENT.md](VPS-DEPLOYMENT.md)). Never run `prisma migrate dev`, `prisma migrate reset`, `prisma db push` or the demo seed against a hosted database.
 
 Set the API health check path to `/health` (not under `/api/v1`). It answers 200 when the database is reachable and 503 when it is not.
 

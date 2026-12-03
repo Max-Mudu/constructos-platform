@@ -9,6 +9,7 @@
 !packages/web/package.json
 !packages/mobile/package.json
 !deploy/migrate.js
+!deploy/db
 !deploy/check-schema.js
 **/.env*
 **/node_modules

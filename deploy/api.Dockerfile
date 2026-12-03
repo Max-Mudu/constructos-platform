@@ -39,6 +39,7 @@ COPY packages/api/package.json packages/api/package.json
 COPY packages/api/prisma/schema.prisma packages/api/prisma/schema.prisma
 COPY packages/api/prisma/migrations packages/api/prisma/migrations
 COPY deploy/migrate.js deploy/migrate.js
+COPY deploy/db deploy/db
 USER node
 WORKDIR /app/packages/api
 ENTRYPOINT ["node", "/app/deploy/migrate.js"]

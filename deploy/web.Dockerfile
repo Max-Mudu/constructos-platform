@@ -1,6 +1,6 @@
 # Production image of the web app. Build from the repository root:
 #   docker build -f deploy/web.Dockerfile \
-#     --build-arg NEXT_PUBLIC_API_URL=https://<api host> \
+#     --build-arg NEXT_PUBLIC_API_URL=https://<web app host> \
 #     --build-arg API_INTERNAL_URL=http://api:3001 .
 # Both addresses are fixed when the image is built (Next.js inlines
 # NEXT_PUBLIC_* into the browser code and writes the /api/v1 rewrite target into
@@ -31,7 +31,7 @@ ARG API_INTERNAL_URL
 RUN case "$NEXT_PUBLIC_API_URL" in \
       https://*/|https://*/api/v1) echo "NEXT_PUBLIC_API_URL: no trailing slash and no /api/v1" >&2; exit 1 ;; \
       https://?*) ;; \
-      *) echo "NEXT_PUBLIC_API_URL must be the https address of the API" >&2; exit 1 ;; \
+      *) echo "NEXT_PUBLIC_API_URL must be an https address" >&2; exit 1 ;; \
     esac
 COPY packages/web packages/web
 RUN NODE_ENV=production \

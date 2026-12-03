@@ -3,6 +3,7 @@
 //   migrate.js target                               print host:port/name
 //   migrate.js status --confirm-database <target>   exit 0 up to date, 10 pending, 1 problem
 //   migrate.js deploy --confirm-database <target>   apply pending migrations
+//   migrate.js grants --confirm-database <target>   apply deploy/db/grants.sql
 //
 // Uses MIGRATION_DATABASE_URL only: a connection that may change the schema and
 // is not a transaction pooler. The API container never receives it. The user,
@@ -35,12 +36,15 @@ if (command === 'target') {
   console.log(target);
   process.exit(0);
 }
-if (command !== 'status' && command !== 'deploy') fail('usage: target | status | deploy');
+if (!['status', 'deploy', 'grants'].includes(command)) fail('usage: target | status | deploy | grants');
 if (flag !== '--confirm-database' || confirmed !== target) {
   fail(`the target database is not confirmed. If this is the right database: --confirm-database "${target}"`);
 }
 
-const result = spawnSync('/app/node_modules/.bin/prisma', ['migrate', command], {
+const args = command === 'grants'
+  ? ['db', 'execute', '--schema', 'prisma/schema.prisma', '--file', '/app/deploy/db/grants.sql']
+  : ['migrate', command];
+const result = spawnSync('/app/node_modules/.bin/prisma', args, {
   env: { ...process.env, DATABASE_URL: url },
   encoding: 'utf8',
   maxBuffer: 64 * 1024 * 1024,

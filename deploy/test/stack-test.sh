@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # End-to-end test of deploy.sh, compose.yml, the images and the Caddyfile.
 # Runs on a throwaway machine only (the "Deploy check" workflow): it needs ports
-# 80 and 443, Docker, and a PostgreSQL server with two empty databases.
+# 80, 443 and 5432, and Docker. It starts its own PostgreSQL with TLS.
 #
-# Environment: PG_HOST (address the containers use), PG_PASSWORD (throwaway).
+# Environment: PG_HOST (this machine's address as the containers see it).
 set -euo pipefail
 
 [ "${CI:-}" = true ] || { echo "stack-test.sh only runs on a CI machine" >&2; exit 1; }
@@ -62,7 +62,7 @@ cd "$APP_DIR/repo"
 DEPLOY="$APP_DIR/repo/deploy/deploy.sh"
 
 node "$HERE/fake-github.js" "$WORK/checks" & FAKE=$!
-trap 'kill $FAKE 2>/dev/null || true' EXIT
+trap 'kill $FAKE 2>/dev/null || true; docker rm -f test-pg >/dev/null 2>&1 || true' EXIT
 curl -s --retry 20 --retry-delay 1 --retry-connrefused -o /dev/null http://127.0.0.1:9100/
 checks() { # <sha> <conclusion of the web build>
   jq -n --arg web "$2" '{check_runs: ([
@@ -71,11 +71,34 @@ checks() { # <sha> <conclusion of the web build>
     + [{name: "Web (next build)", status: "completed", conclusion: $web, app: {slug: "github-actions"}}]}' > "$WORK/checks/$1.json"
 }
 
+# ── PostgreSQL with TLS, a CA of its own, and the application role ───────────
+PG_PASSWORD="$(openssl rand -hex 16)"; APP_PASSWORD="$(openssl rand -hex 16)"
+mkdir -p "$WORK/pgtls" "$CONFIG_DIR/certs"
+cd "$WORK/pgtls"
+openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj /CN=test-db-ca -keyout ca.key -out ca.crt 2>/dev/null
+openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj /CN=other-ca -keyout other.key -out other.crt 2>/dev/null
+openssl req -newkey rsa:2048 -nodes -subj /CN=db -keyout server.key -out server.csr 2>/dev/null
+printf 'subjectAltName=IP:%s\n' "$PG_HOST" > san.ext
+openssl x509 -req -in server.csr -CA ca.crt -CAkey ca.key -CAcreateserial -days 2 -extfile san.ext -out server.crt 2>/dev/null
+cp ca.crt "$CONFIG_DIR/certs/db-ca.crt"; cp other.crt "$CONFIG_DIR/certs/other-ca.crt"
+chmod 0644 server.crt server.key
+docker run -d --name test-pg -p 5432:5432 -e POSTGRES_PASSWORD="$PG_PASSWORD" -e POSTGRES_DB=deploy_main \
+  -v "$WORK/pgtls:/tls:ro" --entrypoint sh postgres:17-alpine -c \
+  'install -o postgres -m 600 /tls/server.key /tmp/k && install -o postgres -m 644 /tls/server.crt /tmp/c &&
+   exec docker-entrypoint.sh postgres -c ssl=on -c ssl_cert_file=/tmp/c -c ssl_key_file=/tmp/k' >/dev/null
+for _ in $(seq 60); do docker exec test-pg pg_isready -q -U postgres -d deploy_main && break; sleep 1; done
+sleep 2
+psql_() { docker exec -i test-pg psql -v ON_ERROR_STOP=1 -q -U postgres "$@"; }
+psql_ -c 'CREATE DATABASE deploy_other'
+sed "s|<password from the password manager>|$APP_PASSWORD|" "$SOURCE/deploy/db/create-app-role.sql" | psql_ -d deploy_main
+cd "$APP_DIR/repo"
+
 # ── Settings with generated throwaway values ─────────────────────────────────
-url() { echo "postgresql://postgres:$PG_PASSWORD@$PG_HOST:5432/$1?schema=public"; }
-set_api_env() { # <database>
+TLS="sslmode=require&sslaccept=strict&sslcert=/etc/constructos/certs/db-ca.crt"
+url() { echo "postgresql://${2:-postgres:$PG_PASSWORD}@$PG_HOST:5432/$1?schema=public&${3:-$TLS}"; }
+set_api_env() { # <database> [user:password] [TLS parameters]
   (umask 027; sed -E \
-    -e "s|^DATABASE_URL=.*|DATABASE_URL=$(url "$1")|" \
+    -e "s|^DATABASE_URL=.*|DATABASE_URL=$(url "$1" "${2:-cos_app:$APP_PASSWORD}" "${3:-$TLS}")|" \
     -e "s|^JWT_SECRET=.*|JWT_SECRET=$(openssl rand -hex 32)|" \
     -e "s|^JWT_REFRESH_SECRET=.*|JWT_REFRESH_SECRET=$(openssl rand -hex 32)|" \
     -e "s|^(APP_URL\|CORS_ORIGIN)=.*|\1=https://$APP|" \
@@ -83,7 +106,10 @@ set_api_env() { # <database>
     "$SOURCE/deploy/.env.production.example" > "$CONFIG_DIR/api.env")
 }
 set_api_env deploy_main
-(umask 027; sed "s|^MIGRATION_DATABASE_URL=.*|MIGRATION_DATABASE_URL=$(url deploy_main)|" "$SOURCE/deploy/migrate.env.example" > "$CONFIG_DIR/migrate.env")
+set_migrate_env() { # [TLS parameters]
+  (umask 027; sed "s|^MIGRATION_DATABASE_URL=.*|MIGRATION_DATABASE_URL=$(url deploy_main "" "${1:-$TLS}")|" "$SOURCE/deploy/migrate.env.example" > "$CONFIG_DIR/migrate.env")
+}
+set_migrate_env
 set_stack_env() { # <backup check command>
   sed -e "s|^APP_DOMAIN=.*|APP_DOMAIN=$APP|" -e "s|^API_DOMAIN=.*|API_DOMAIN=$API|" \
     -e "s|^ACME_EMAIL=.*|ACME_EMAIL=ops@example.invalid|" -e "s|^CADDY_GLOBAL_OPTIONS=.*|CADDY_GLOBAL_OPTIONS=local_certs|" \
@@ -101,6 +127,14 @@ checks "$A" success
 chmod o+r "$CONFIG_DIR/api.env"
 expect_stop "a world-readable settings file is refused" "can be read by other users" "$DEPLOY" deploy --commit "$A"
 chmod o-r "$CONFIG_DIR/api.env"
+set_api_env deploy_main "" "sslmode=require"
+expect_stop "a database connection without certificate verification is refused" "must verify the server certificate" "$DEPLOY" deploy --commit "$A"
+set_api_env deploy_main
+set_migrate_env "sslmode=require&sslaccept=strict&sslcert=/etc/constructos/certs/missing.crt"
+expect_stop "a missing CA file is refused" "is not in" "$DEPLOY" deploy --commit "$A"
+set_migrate_env "sslmode=require&sslaccept=strict&sslcert=/etc/constructos/certs/other-ca.crt"
+expect_stop "a database certificate from another CA is refused" "reports a problem" "$DEPLOY" preflight --commit "$A" --confirm-database "$DB"
+set_migrate_env
 
 # ── Preflight and the migration gates ────────────────────────────────────────
 expect_stop "an unconfirmed database is refused" "--confirm-database \"$DB\"" "$DEPLOY" preflight --commit "$A"
@@ -113,12 +147,18 @@ set_stack_env /bin/true
 expect_stop "pending migrations without a backup reference are refused" "--backup-ref" "$DEPLOY" deploy --commit "$A" --confirm-database "$DB"
 set_api_env deploy_other
 expect_stop "an API database without the migrations is refused" "does not match this release" "$DEPLOY" deploy --commit "$A" --confirm-database "$DB" --backup-ref "test backup"
+set_api_env deploy_main "postgres:$PG_PASSWORD"
+expect_stop "an API connection with the owner role is refused" "can change the schema" "$DEPLOY" deploy --commit "$A" --confirm-database "$DB" --backup-ref "test backup"
 set_api_env deploy_main
 
 # ── First deploy ─────────────────────────────────────────────────────────────
 expect_ok "the first release is deployed" "$DEPLOY" deploy --commit "$A" --confirm-database "$DB"
 equals "API /health" "$(code "$API" /health)" 200
 equals "API through the web origin" "$(code "$APP" /api/v1/auth/me)" 401
+equals "uploaded files through the web origin" "$(code "$APP" /uploads/photos/x.jpg)" 401
+equals "health check through the web origin" "$(code "$APP" /health)" 200
+equals "the API's connections use TLS" "$(psql_ -d deploy_main -tAc "SELECT bool_and(s.ssl) AND count(*) > 0 FROM pg_stat_activity a JOIN pg_stat_ssl s USING (pid) WHERE a.usename = 'cos_app'")" t
+equals "the application role cannot change audit history" "$(psql_ -d deploy_main -tAc "SELECT has_table_privilege('cos_app', 'audit_logs', 'UPDATE') OR has_table_privilege('cos_app', 'audit_logs', 'DELETE')")" f
 equals "public registration is off" "$(code "$APP" /api/v1/auth/register -X POST -H 'content-type: application/json' -d '{}')" 403
 equals "live updates are off" "$(code "$API" /api/v1/events)" 404
 equals "http is redirected to https" "$(curl -s -o /dev/null -w '%{http_code} %{redirect_url}' --resolve "$APP:80:$HOST_IP" "http://$APP/login")" "308 https://$APP/login"
@@ -132,9 +172,9 @@ req "$APP" /api/v1/auth/me -D "$WORK/headers" -o /dev/null
 equals "API headers are not doubled by the proxy" "$(grep -ci '^strict-transport-security:' "$WORK/headers")" 1
 
 # The API's address is baked into the browser code; the old host is not.
-docker exec constructos-web grep -rqF "https://$API" .next/static || bad "the API address is not in the web build"
+docker exec constructos-web grep -rqF "https://$APP" .next/static || bad "the web origin is not in the web build"
 if docker exec constructos-web grep -rqF railway.app .next; then bad "the web build mentions railway.app"; fi
-pass "the web build uses the configured API address"
+pass "the web build uses its own origin for the API"
 
 # ── Client addresses ─────────────────────────────────────────────────────────
 address_of() { docker logs constructos-api 2>&1 | grep -F "/api/v1/$1" | jq -r 'select(.req) | .req.remoteAddress' | tail -n 1; }

@@ -2,7 +2,9 @@
 // step and before the new release takes traffic. Fails when the database the
 // API will use is missing a migration of this release, which is what happens
 // when DATABASE_URL and MIGRATION_DATABASE_URL point at different databases.
-// Read-only. Prints migration names, never connection details.
+// Also fails when that connection may change the schema: the API must use the
+// least-privileged role (deploy/db/grants.sql). Read-only. Prints migration
+// names, never connection details.
 'use strict';
 const fs = require('fs');
 const path = require('path');
@@ -21,7 +23,19 @@ prisma.$queryRawUnsafe('SELECT migration_name FROM "_prisma_migrations" WHERE fi
       return 1;
     }
     console.log(`check-schema: all ${expected.length} migrations are present in the API's database`);
-    return 0;
+    return prisma.$queryRawUnsafe(
+      `SELECT has_schema_privilege('public', 'CREATE') AS can_create,
+              EXISTS (SELECT 1 FROM pg_tables WHERE schemaname = 'public' AND tableowner = current_user) AS owns_tables,
+              (SELECT rolsuper OR rolcreaterole OR rolbypassrls FROM pg_roles WHERE rolname = current_user) AS powerful`,
+    ).then(([r]) => {
+      if (r.can_create || r.owns_tables || r.powerful) {
+        console.error("check-schema: the API's DATABASE_URL uses a role that can change the schema. " +
+          'Use the application role (docs/VPS-DEPLOYMENT.md, "Database roles").');
+        return 1;
+      }
+      console.log("check-schema: the API's role cannot change the schema");
+      return 0;
+    });
   })
   .catch((err) => {
     // The message can contain the host name; the code is enough to act on.

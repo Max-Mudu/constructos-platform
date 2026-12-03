@@ -50,31 +50,16 @@ jobs:
     name: Deploy, roll back and proxy (end to end)
     runs-on: ubuntu-latest
     timeout-minutes: 45
-    services:
-      postgres:
-        image: postgres:17-alpine
-        env:
-          POSTGRES_PASSWORD: throwaway
-          POSTGRES_DB: deploy_main
-        ports:
-          - 5432:5432
-        options: >-
-          --health-cmd "pg_isready -U postgres"
-          --health-interval 5s
-          --health-timeout 5s
-          --health-retries 10
     steps:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
           persist-credentials: false
-      - name: Second, empty database
-        run: PGPASSWORD=throwaway psql -h 127.0.0.1 -U postgres -c 'CREATE DATABASE deploy_other'
       - name: End-to-end test
         env:
-          # Throwaway CI database on this runner. Not a real secret.
+          # Address of this runner as the containers see it. The test starts a
+          # throwaway PostgreSQL with TLS and generates its passwords itself.
           PG_HOST: 172.17.0.1
-          PG_PASSWORD: throwaway
         run: deploy/test/stack-test.sh
 
   bootstrap:
