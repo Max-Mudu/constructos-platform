@@ -30,6 +30,7 @@ jest.mock('@/lib/api', () => {
     siteApi: { list: (...a: unknown[]) => mockSites(...a) },
     // The Settings page also shows the pay-period panel to a company admin.
     payPeriodLockApi: { get: () => new Promise(() => {}) },
+    companyApi: { get: () => new Promise(() => {}) },
   };
 });
 

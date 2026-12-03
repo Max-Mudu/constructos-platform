@@ -24,6 +24,7 @@ jest.mock('@/lib/api', () => {
       close:  (...a: unknown[]) => api.close(...a),
       reopen: (...a: unknown[]) => api.reopen(...a),
     },
+    companyApi: { get: () => Promise.resolve({ company: { timezone: 'Africa/Nairobi' } }) },
     projectApi: { list: () => Promise.resolve({ projects: [] }) },
     siteApi:    { list: () => Promise.resolve({ sites: [] }) },
     authApi:    { updateDefaults: jest.fn() },
@@ -37,7 +38,7 @@ import { useAuthStore } from '@/store/auth.store';
 import { PayPeriodLockPanel } from '@/components/settings/PayPeriodLockPanel';
 import SettingsPage from '@/app/(app)/settings/page';
 
-const yesterday = latestClosableDate();
+const yesterday = latestClosableDate('Africa/Nairobi');
 const closed    = addDays(yesterday, -10);
 const OPEN: PayPeriodLock = { lockedThrough: null, history: [] };
 const CLOSED: PayPeriodLock = {
@@ -55,6 +56,18 @@ beforeEach(() => {
 
 const type = (label: string, value: string) => fireEvent.change(screen.getByLabelText(label), { target: { value } });
 const button = (name: string) => screen.getByRole('button', { name }) as HTMLButtonElement;
+
+describe('latestClosableDate', () => {
+  it.each([
+    ['2026-11-25T20:59:00.000Z', '2026-11-24', '2026-11-24'],
+    ['2026-11-25T21:00:00.000Z', '2026-11-25', '2026-11-24'], // 00:00 EAT
+    ['2026-11-25T23:59:00.000Z', '2026-11-25', '2026-11-24'], // 02:59 EAT
+    ['2026-11-26T00:00:00.000Z', '2026-11-25', '2026-11-25'],
+  ])('at %s it is %s for a Nairobi company and %s for a UTC one', (now, nairobi, utc) => {
+    expect(latestClosableDate('Africa/Nairobi', new Date(now))).toBe(nairobi);
+    expect(latestClosableDate('UTC', new Date(now))).toBe(utc);
+  });
+});
 
 describe('PayPeriodLockPanel', () => {
   it('shows the closed date and the history with reasons', async () => {
@@ -106,7 +119,10 @@ describe('PayPeriodLockPanel', () => {
     fireEvent.click(button('Close period'));
 
     // Asked first: the date, and who can undo it. Cancel and a new date ask again.
-    expect(screen.getByText(/Only a company admin can undo this/)).toHaveTextContent(formatLockDate(yesterday));
+    expect(screen.getByText(/^Close labour and attendance up to and including/)).toHaveTextContent(formatLockDate(yesterday));
+    expect(screen.getByText(/can no longer be added, edited or deleted\s+by anyone, company admins included/)).toBeInTheDocument();
+    expect(screen.getByText(/still waiting on a phone will be refused/)).toBeInTheDocument();
+    expect(screen.getByText(/Only a company admin can undo this, with a reason/)).toBeInTheDocument();
     fireEvent.click(button('Cancel'));
     expect(screen.queryByText(/can undo this/)).not.toBeInTheDocument();
     fireEvent.click(button('Close period'));

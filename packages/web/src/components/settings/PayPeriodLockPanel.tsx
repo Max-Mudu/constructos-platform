@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useState } from 'react';
 import { AlertCircle, CheckCircle2, Lock, LockOpen } from 'lucide-react';
-import { payPeriodLockApi, ApiError } from '@/lib/api';
+import { companyApi, payPeriodLockApi, ApiError } from '@/lib/api';
 import { teamApi, TEAM_LIST_MAX_LIMIT } from '@/lib/team-api';
 import { canManageTeam } from '@/lib/team-roles';
 import type { UserRole } from '@/lib/types';
@@ -28,6 +28,7 @@ export function PayPeriodLockPanel({ role, userId }: { role: UserRole; userId: s
   const canReopen = canReopenPayPeriod(role);
 
   const [lock,      setLock]      = useState<PayPeriodLock | null>(null);
+  const [timeZone,  setTimeZone]  = useState('');
   const [loadError, setLoadError] = useState('');
   const [error,     setError]     = useState('');
   const [done,      setDone]      = useState('');
@@ -44,8 +45,9 @@ export function PayPeriodLockPanel({ role, userId }: { role: UserRole; userId: s
 
   const load = useCallback(() => {
     setLoadError('');
-    payPeriodLockApi.get()
-      .then((r) => setLock(r.lock))
+    // The company's time zone decides which day is "yesterday".
+    Promise.all([payPeriodLockApi.get(), companyApi.get()])
+      .then(([r, c]) => { setTimeZone(c.company.timezone); setLock(r.lock); })
       .catch((e) => setLoadError(loadErrorMessage(e, 'the pay period')));
   }, []);
 
@@ -63,7 +65,7 @@ export function PayPeriodLockPanel({ role, userId }: { role: UserRole; userId: s
   if (!lock) return <Skeleton className="h-40 w-full rounded-xl" />;
 
   const current   = lock.lockedThrough;
-  const latest    = latestClosableDate();
+  const latest    = latestClosableDate(timeZone);
   const earliest  = current ? addDays(current, 1) : undefined;
   const upToDate  = !!earliest && earliest > latest;
   const closeOk   = !!closeDate && closeDate <= latest && (!earliest || closeDate >= earliest);
@@ -159,10 +161,15 @@ export function PayPeriodLockPanel({ role, userId }: { role: UserRole; userId: s
               <Alert variant="warning">
                 <AlertCircle className="h-4 w-4" />
                 <AlertDescription className="space-y-3">
-                  <p>
-                    Close labour and attendance up to and including {formatLockDate(closeDate)}? Nobody will be able to
-                    add, edit or delete entries up to that date. Only a company admin can undo this.
-                  </p>
+                  <p>Close labour and attendance up to and including {formatLockDate(closeDate)}?</p>
+                  <ul className="list-disc space-y-1 pl-4">
+                    <li>
+                      Hours, rates, notes and attendance dated up to that day can no longer be added, edited or deleted
+                      by anyone, company admins included.
+                    </li>
+                    <li>Entries with those dates that are still waiting on a phone will be refused.</li>
+                    <li>Only a company admin can undo this, with a reason. Closing and reopening are recorded.</li>
+                  </ul>
                   <div className="flex gap-3">
                     <Button type="submit" disabled={busy !== null} loading={busy === 'close'}>Yes, close period</Button>
                     <Button type="button" variant="outline" disabled={busy !== null} onClick={() => setConfirming(false)}>Cancel</Button>

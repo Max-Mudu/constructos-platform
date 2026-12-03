@@ -1,4 +1,5 @@
 import type { UserRole } from '@/lib/types';
+import { todayInTimeZone } from '@/lib/workflows-dates';
 
 /**
  * Pay-period lock (API: /pay-period-lock, packages/api/src/services/pay-period-lock.service.ts).
@@ -32,16 +33,16 @@ export interface PayPeriodLock {
   history:       PayPeriodLockEvent[];
 }
 
-/** "YYYY-MM-DD" shifted by `days` (calendar arithmetic in UTC, as the API compares dates). */
+/** "YYYY-MM-DD" shifted by `days` (calendar arithmetic, independent of any time zone). */
 export function addDays(ymd: string, days: number): string {
   const d = new Date(`${ymd}T00:00:00.000Z`);
   d.setUTCDate(d.getUTCDate() + days);
   return d.toISOString().slice(0, 10);
 }
 
-/** The latest date a close may cover: yesterday (the API's rule). */
-export function latestClosableDate(now: Date = new Date()): string {
-  return addDays(now.toISOString().slice(0, 10), -1);
+/** The latest date a close may cover: yesterday in the company's time zone (the API's rule). */
+export function latestClosableDate(timeZone: string, now: Date = new Date()): string {
+  return addDays(todayInTimeZone(timeZone, now), -1);
 }
 
 /** "25 Nov 2026" for a "YYYY-MM-DD" date, without shifting it by the viewer's time zone. */
