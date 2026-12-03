@@ -3,8 +3,7 @@
  *
  * 1. The overdue sweep (run when invoices are listed) marks only invoices that
  *    were approved, or partially paid, as overdue. A draft or submitted invoice
- *    past its due date keeps its status, so it does not become payable without
- *    an approval. An invoice already marked overdue is left as it is.
+ *    past its due date keeps its status.
  * 2. Removing a payment from a cancelled invoice corrects the paid amount and
  *    the invoice stays cancelled. Other invoices behave as before.
  * Roles are unchanged: approving, recording and removing payments stay with
@@ -124,7 +123,7 @@ describe('overdue sweep', () => {
     expect(await statusOf(id)).toBe('overdue');
   });
 
-  it('an invoice already marked overdue without an approval is left as it is', async () => {
+  it('the sweep leaves overdue invoices unchanged', async () => {
     const id = await invoice('overdue', PAST);
     await sweep();
     const row = await prisma.invoice.findUniqueOrThrow({ where: { id } });

@@ -211,8 +211,7 @@ function computeStatusFromPayments(
   if (paid > 0 && paid < total) {
     return { status: 'partially_paid', paidAt: null };
   }
-  // No payments — past due and approved (or partially paid before): overdue.
-  // An invoice that was never approved never becomes overdue (payable).
+  // No payments: an approved or partially paid invoice past its due date is overdue
   if (paid === 0 && dueDate < now &&
       (currentStatus === 'approved' || currentStatus === 'partially_paid')) {
     return { status: 'overdue', paidAt: null };
@@ -236,9 +235,8 @@ export async function listInvoices(actor: RequestUser, filter: ListInvoicesFilte
   // Authorise before any side effect. Throws 403 for roles without financial reads.
   const scope = await requireFinanceReadScope(actor);
 
-  // First, mark overdue invoices (company-wide maintenance). Only an approved
-  // or partially paid invoice can become overdue: 'overdue' accepts payments,
-  // so a draft or submitted invoice (not yet approved) is never swept.
+  // First, mark approved and partially paid invoices past their due date as
+  // overdue (company-wide maintenance)
   const today = new Date();
   today.setHours(0, 0, 0, 0);
   await prisma.invoice.updateMany({
