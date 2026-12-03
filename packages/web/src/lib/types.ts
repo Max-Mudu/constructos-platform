@@ -596,6 +596,8 @@ export interface BudgetListItem {
     budgetedAmount:  string;
     committedAmount: string;
     actualSpend:     string;
+    /** The line item's own currency (may differ from the budget's). */
+    currency?:       string;
   }>;
 }
 
@@ -609,6 +611,8 @@ export interface BudgetSummary {
   variationImpact: number;
   adjustedBudget:  number;
   categories: Record<string, { budgeted: number; committed: number; spent: number }>;
+  /** One entry per line-item currency, budget currency first. The figures above are the budget currency's only. */
+  byCurrency?: Array<{ currency: string; totalBudgeted: number; totalCommitted: number; totalSpent: number; totalRemaining: number }>;
 }
 
 // ─── Invoicing & Payments ──────────────────────────────────────────────────────
@@ -826,6 +830,8 @@ export interface DashboardStats {
     totalRemaining: number | null;
     budgetsCount:   number | null;
     overspendCount: number | null;
+    /** One entry per line-item currency, company currency first; the totals above are the company currency's only. */
+    byCurrency?: Array<{ currency: string; totalBudgeted: number; totalSpent: number; totalRemaining: number }> | null;
   };
   deliveries: {
     thisMonthCount:         number;
