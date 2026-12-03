@@ -28,6 +28,8 @@ jest.mock('@/lib/api', () => {
     authApi: { me: jest.fn(), updateDefaults: jest.fn() },
     projectApi: { list: (...a: unknown[]) => mockProjects(...a) },
     siteApi: { list: (...a: unknown[]) => mockSites(...a) },
+    // The Settings page also shows the pay-period panel to a company admin.
+    payPeriodLockApi: { get: () => new Promise(() => {}) },
   };
 });
 
