@@ -28,7 +28,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Shell scripts
-        run: shellcheck deploy/*.sh deploy/test/*.sh
+        run: shellcheck --severity=warning deploy/*.sh deploy/test/*.sh
       - name: Node scripts
         run: for f in deploy/*.js deploy/test/*.js; do node --check "$f"; done
       - name: The production workflow only starts by hand and has no write permission

@@ -63,6 +63,7 @@ DEPLOY="$APP_DIR/repo/deploy/deploy.sh"
 
 node "$HERE/fake-github.js" "$WORK/checks" & FAKE=$!
 trap 'kill $FAKE 2>/dev/null || true' EXIT
+curl -s --retry 20 --retry-delay 1 --retry-connrefused -o /dev/null http://127.0.0.1:9100/
 checks() { # <sha> <conclusion of the web build>
   jq -n --arg web "$2" '{check_runs: ([
     "API (tsc + jest)", "API migrations match schema.prisma", "Web (tsc + jest)", "Mobile (tsc)"

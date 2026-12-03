@@ -28,13 +28,13 @@ grep -q 'No change was needed' second
 echo "PASS the second run changes nothing"
 
 # The result, read from the system and not from the script's output.
-sudo sshd -T > sshd
+sudo sshd -T | tee sshd >/dev/null
 grep -qx 'passwordauthentication no' sshd
 grep -qx 'kbdinteractiveauthentication no' sshd
 grep -qxE 'permitrootlogin (prohibit-password|without-password)' sshd
 sudo ufw status verbose | tee ufw
 grep -q 'deny (incoming)' ufw
-[ "$(sudo ufw status | grep -E 'ALLOW' | grep -vE '^(22|80|443)/tcp' | wc -l)" = 0 ]
+[ "$(sudo ufw status | grep -E 'ALLOW' | grep -cvE "^(22|80|443)/tcp")" = 0 ]
 [ "$(timedatectl show -p Timezone --value)" = Etc/UTC ]
 sudo fail2ban-client status sshd
 [ "$(sudo passwd --status deploy | cut -d' ' -f2)" = L ]
