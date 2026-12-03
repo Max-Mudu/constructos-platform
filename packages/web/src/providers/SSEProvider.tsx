@@ -10,6 +10,7 @@ import {
   ReactNode,
 } from 'react';
 import { getAccessToken } from '@/store/auth.store';
+import { refreshAccessToken } from '@/lib/api';
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 
@@ -28,8 +29,15 @@ const SSEContext = createContext<SSEContextValue | null>(null);
 
 // ─── Provider ─────────────────────────────────────────────────────────────────
 
-const RECONNECT_DELAY_MS     = 5_000;
+const RECONNECT_DELAY_MS     = 5_000;  // first retry; doubles after each failure
+const RECONNECT_DELAY_MAX_MS = 60_000;
 const MAX_RECONNECT_ATTEMPTS = 10; // stop retrying after this many failures
+
+/** Delay before retry number `attempt` (1-based), plus up to half again so tabs spread out. */
+function reconnectDelay(attempt: number): number {
+  const base = Math.min(RECONNECT_DELAY_MS * 2 ** (attempt - 1), RECONNECT_DELAY_MAX_MS);
+  return base + Math.random() * base * 0.5;
+}
 
 export function SSEProvider({ children }: { children: ReactNode }) {
   const [status, setStatus] = useState<SSEStatus>('connecting');
@@ -40,6 +48,7 @@ export function SSEProvider({ children }: { children: ReactNode }) {
   const timerRef          = useRef<ReturnType<typeof setTimeout> | null>(null);
   const activeRef         = useRef(true); // false when component unmounts
   const reconnectCountRef = useRef(0);    // resets to 0 on successful connection
+  const refreshedRef      = useRef(false); // a refresh succeeded since the last connection
 
   const connect = useCallback(() => {
     const token = getAccessToken();
@@ -53,6 +62,7 @@ export function SSEProvider({ children }: { children: ReactNode }) {
 
     es.addEventListener('connected', () => {
       reconnectCountRef.current = 0; // reset retry counter on successful connection
+      refreshedRef.current = false;
       setStatus('connected');
     });
 
@@ -100,7 +110,7 @@ export function SSEProvider({ children }: { children: ReactNode }) {
       const scheduleRetry = () => {
         timerRef.current = setTimeout(() => {
           if (activeRef.current) connect();
-        }, RECONNECT_DELAY_MS);
+        }, reconnectDelay(reconnectCountRef.current));
       };
       if (!rejectedByServer) {
         scheduleRetry();
@@ -108,14 +118,23 @@ export function SSEProvider({ children }: { children: ReactNode }) {
       }
       // EventSource hides the status code. The server checks SSE_ENABLED
       // before reading the token, so a token-less probe answers 404 when live
-      // updates are switched off (stop for good) and 401 otherwise (e.g. an
-      // expired token — retry with a fresh one).
-      void fetch('/api/v1/events', { headers: { Accept: 'application/json' } })
-        .then((res) => res.status === 404)
-        .catch(() => false)
-        .then((disabled) => {
-          if (!disabled && activeRef.current) scheduleRetry();
-        });
+      // updates are switched off (stop for good) and 401 otherwise. On 401 the
+      // likely cause is an expired access token, so get a fresh one through the
+      // shared refresh, unless another call already did or a refresh since the
+      // last connection did not help. Any other answer (429, 5xx, no network)
+      // is temporary: just wait. A refresh that fails is also only waited out;
+      // this provider never signs the user out.
+      void (async () => {
+        let probeStatus = 0;
+        try {
+          probeStatus = (await fetch('/api/v1/events', { headers: { Accept: 'application/json' } })).status;
+        } catch { /* no network: retry later */ }
+        if (probeStatus === 404 || !activeRef.current) return;
+        if (probeStatus === 401 && getAccessToken() === token && !refreshedRef.current) {
+          if (await refreshAccessToken()) refreshedRef.current = true;
+        }
+        if (activeRef.current) scheduleRetry();
+      })();
     };
   }, []);
 

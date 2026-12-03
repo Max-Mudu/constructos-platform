@@ -396,6 +396,28 @@ describe('recipient checks per event', () => {
     expect(got).not.toContain('ended');
   });
 
+  it('with one check at a time, a timed-out and a throwing check do not stop the ones behind them', async () => {
+    liveUpdateLimits.timeoutMs = 100;
+    liveUpdateLimits.concurrency = 1;
+    const warn = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const asked: string[] = [];
+    try {
+      emitToReaders(world.companyId, { type: 'probe', payload: {} }, async (reader) => {
+        asked.push(reader.id);
+        if (reader.id === world.users.pm1.id) await new Promise(() => undefined); // never settles
+        if (reader.id === world.users.pmFin.id) throw new Error('simulated');
+        return true;
+      });
+      const got = await receiversOf('probe');
+      expect(asked.indexOf(world.users.worker1.id)).toBeGreaterThan(asked.indexOf(world.users.pmFin.id));
+      expect(got).not.toContain('pm1');
+      expect(got).not.toContain('pmFin');
+      expect(got).toContain('worker1');
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
   it('a check that takes too long is logged and that connection is skipped; the others still receive', async () => {
     liveUpdateLimits.timeoutMs = 100;
     const warn = jest.spyOn(console, 'warn').mockImplementation(() => undefined);

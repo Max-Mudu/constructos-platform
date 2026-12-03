@@ -202,6 +202,15 @@ async function tryRefresh(): Promise<boolean> {
   return _refreshPromise;
 }
 
+/**
+ * Joins (or starts) the same shared refresh a 401 uses, for a caller that has
+ * no request to retry (the live-updates stream). Resolves false when no new
+ * token was obtained, for whatever reason; it never signs the user out.
+ */
+export function refreshAccessToken(): Promise<boolean> {
+  return tryRefresh();
+}
+
 // ─── Auth ────────────────────────────────────────────────────────────────────
 
 export const authApi = {
