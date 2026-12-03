@@ -4,6 +4,7 @@ import { useEffect, useState, useMemo } from 'react';
 import Link from 'next/link';
 import { invoiceApi, ApiError } from '@/lib/api';
 import { InvoiceListItem, InvoiceVendorType, InvoiceStatus } from '@/lib/types';
+import { isOverdue, pastDueHint } from '@/lib/invoice-due';
 import { useAuthStore } from '@/store/auth.store';
 import { PageHeader } from '@/components/ui/PageHeader';
 import { Badge } from '@/components/ui/Badge';
@@ -56,11 +57,6 @@ function fmt(val: string | number, currency = 'USD') {
   return Number(val).toLocaleString('en-US', { style: 'currency', currency, maximumFractionDigits: 0 });
 }
 
-function isOverdue(inv: InvoiceListItem): boolean {
-  return inv.status === 'overdue' ||
-    (['approved', 'submitted', 'partially_paid'].includes(inv.status) && new Date(inv.dueDate) < new Date());
-}
-
 // ─── Invoice card ──────────────────────────────────────────────────────────────
 
 function InvoiceCard({ invoice }: { invoice: InvoiceListItem }) {
@@ -69,6 +65,7 @@ function InvoiceCard({ invoice }: { invoice: InvoiceListItem }) {
   const outstanding = total - paid;
   const pct         = total > 0 ? Math.min((paid / total) * 100, 100) : 0;
   const overdue     = isOverdue(invoice);
+  const pastDue     = pastDueHint(invoice);
 
   return (
     <Link
@@ -137,6 +134,8 @@ function InvoiceCard({ invoice }: { invoice: InvoiceListItem }) {
           Overdue — due {new Date(invoice.dueDate).toLocaleDateString()}
         </div>
       )}
+
+      {pastDue && <p className="mt-3 text-xs text-amber-600">{pastDue}</p>}
 
       <p className="mt-3 text-xs text-muted-foreground">
         {invoice._count.lineItems} line item{invoice._count.lineItems !== 1 ? 's' : ''} · {invoice.currency}
