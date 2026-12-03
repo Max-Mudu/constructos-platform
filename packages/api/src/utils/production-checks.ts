@@ -65,8 +65,8 @@ export function productionStartupWarnings(input: StartupWarningsInput): string[]
   }
   if (input.publicRegistration) {
     warnings.push(
-      'ALLOW_PUBLIC_REGISTRATION is on in production: anyone can create a company. Unset it; companies ' +
-      'are created by an operator with the create-first-company command.',
+      'ALLOW_PUBLIC_REGISTRATION is on in production; confirm that this is intended for this deployment. ' +
+      'Companies are normally created by an operator (docs/DEPLOYMENT.md).',
     );
   }
   const cors = input.corsOrigin.trim();
