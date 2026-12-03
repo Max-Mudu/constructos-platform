@@ -176,9 +176,32 @@ describe('development mode with CI set: no credential in any output', () => {
     expect(logs).toContain('[redacted]');
   });
 
-  it('local development (CI unset) still prints the link for the developer', async () => {
-    const { output } = await withEnv({ isProduction: false, isCI: false, SMTP_HOST: '' }, () =>
-      captureOutput(async () => {
+  it('local development (CI unset) does not print the link by default; the API response still has it', async () => {
+    const { result, output } = await withEnv(
+      { isProduction: false, isCI: false, SMTP_HOST: '', DEV_PRINT_ACCOUNT_LINKS: false },
+      () => captureOutput(async () => {
+        const { admin } = await createTestCompany(app, 'loghyg-default');
+        return app.inject({
+          method: 'POST',
+          url: '/api/v1/companies/me/users',
+          headers: { authorization: `Bearer ${admin.accessToken}` },
+          payload: { email: 'loghyg.default@test.com', firstName: 'Log', lastName: 'Default', role: 'finance_officer' },
+        });
+      }),
+    );
+    expect(result.statusCode).toBe(201);
+    const token = tokenOf(result.json().setupLink as string);
+    expect(token).toMatch(/^[A-Za-z0-9]{16,}$/);
+    expect(output).toContain('link not printed');
+    expect(output).not.toContain(token);
+    expect(output).not.toMatch(/token=/);
+    expect(output).not.toContain('loghyg.default@test.com');
+  });
+
+  it('local development prints the link only when DEV_PRINT_ACCOUNT_LINKS is on', async () => {
+    const { output } = await withEnv(
+      { isProduction: false, isCI: false, SMTP_HOST: '', DEV_PRINT_ACCOUNT_LINKS: true },
+      () => captureOutput(async () => {
         const { admin } = await createTestCompany(app, 'loghyg-dev');
         await app.inject({
           method: 'POST',
@@ -189,6 +212,23 @@ describe('development mode with CI set: no credential in any output', () => {
       }),
     );
     expect(output).toMatch(/\[email-dev\] account setup for loghyg\.dev@test\.com → \S+token=/);
+  });
+
+  it('CI wins over DEV_PRINT_ACCOUNT_LINKS', async () => {
+    const { output } = await withEnv(
+      { isProduction: false, isCI: true, SMTP_HOST: '', DEV_PRINT_ACCOUNT_LINKS: true },
+      () => captureOutput(async () => {
+        const { admin } = await createTestCompany(app, 'loghyg-ci-flag');
+        await app.inject({
+          method: 'POST',
+          url: '/api/v1/companies/me/users',
+          headers: { authorization: `Bearer ${admin.accessToken}` },
+          payload: { email: 'loghyg.ciflag@test.com', firstName: 'Log', lastName: 'Flag', role: 'finance_officer' },
+        });
+      }),
+    );
+    expect(output).toContain('link not printed in CI');
+    expect(output).not.toMatch(/token=/);
   });
 
   it('production with CI set: unchanged, nothing about the link is printed and no link is returned', async () => {
