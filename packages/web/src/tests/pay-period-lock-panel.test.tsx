@@ -6,6 +6,12 @@
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 
 const api = { get: jest.fn(), close: jest.fn(), reopen: jest.fn() };
+const mockTeamList = jest.fn();
+
+jest.mock('@/lib/team-api', () => ({
+  ...jest.requireActual('@/lib/team-api'),
+  teamApi: { list: (...a: unknown[]) => mockTeamList(...a) },
+}));
 
 jest.mock('@/lib/api', () => {
   class ApiError extends Error {
@@ -42,7 +48,10 @@ const CLOSED: PayPeriodLock = {
   ],
 };
 
-beforeEach(() => { Object.values(api).forEach((m) => m.mockReset()); });
+beforeEach(() => {
+  Object.values(api).forEach((m) => m.mockReset());
+  mockTeamList.mockReset().mockResolvedValue({ users: [] });
+});
 
 const type = (label: string, value: string) => fireEvent.change(screen.getByLabelText(label), { target: { value } });
 const button = (name: string) => screen.getByRole('button', { name }) as HTMLButtonElement;
@@ -50,7 +59,7 @@ const button = (name: string) => screen.getByRole('button', { name }) as HTMLBut
 describe('PayPeriodLockPanel', () => {
   it('shows the closed date and the history with reasons', async () => {
     api.get.mockResolvedValue({ lock: CLOSED });
-    render(<PayPeriodLockPanel role="finance_officer" />);
+    render(<PayPeriodLockPanel role="finance_officer" userId="u2" />);
     expect(await screen.findByTestId('pay-period-current')).toHaveTextContent(`Closed up to ${formatLockDate(closed)}`);
     const items = within(screen.getByRole('list', { name: 'Pay period history' })).getAllByRole('listitem');
     expect(items).toHaveLength(2);
@@ -59,9 +68,24 @@ describe('PayPeriodLockPanel', () => {
     expect(items[1]).toHaveTextContent('Nothing closed →');
   });
 
+  it('history names who acted for a company admin; a finance officer sees only their own', async () => {
+    api.get.mockResolvedValue({ lock: CLOSED });
+    mockTeamList.mockResolvedValue({ users: [{ id: 'u1', firstName: 'Amina', lastName: 'Otieno' }] });
+    const admin = render(<PayPeriodLockPanel role="company_admin" userId="u2" />);
+    expect(await screen.findByText(/Amina Otieno/)).toHaveTextContent('Reopened');
+    expect(screen.getAllByRole('listitem')[1]).toHaveTextContent('· you');
+    admin.unmount();
+
+    mockTeamList.mockClear();
+    render(<PayPeriodLockPanel role="finance_officer" userId="u2" />);
+    expect((await screen.findAllByRole('listitem'))[1]).toHaveTextContent('· you');
+    expect(screen.queryByText(/Amina Otieno/)).not.toBeInTheDocument();
+    expect(mockTeamList).not.toHaveBeenCalled();
+  });
+
   it('a finance officer can close but is not offered reopen', async () => {
     api.get.mockResolvedValue({ lock: CLOSED });
-    render(<PayPeriodLockPanel role="finance_officer" />);
+    render(<PayPeriodLockPanel role="finance_officer" userId="u2" />);
     await screen.findByRole('button', { name: 'Close period' });
     expect(screen.queryByRole('button', { name: 'Reopen period' })).not.toBeInTheDocument();
   });
@@ -69,7 +93,7 @@ describe('PayPeriodLockPanel', () => {
   it('closes forward only, up to yesterday, and shows the new date', async () => {
     api.get.mockResolvedValue({ lock: CLOSED });
     api.close.mockResolvedValue({ lock: { ...CLOSED, lockedThrough: yesterday } });
-    render(<PayPeriodLockPanel role="finance_officer" />);
+    render(<PayPeriodLockPanel role="finance_officer" userId="u2" />);
     await screen.findByRole('button', { name: 'Close period' });
 
     expect(button('Close period')).toBeDisabled();
@@ -81,6 +105,18 @@ describe('PayPeriodLockPanel', () => {
     type('Note (optional)', '  Pay day ');
     fireEvent.click(button('Close period'));
 
+    // Asked first: the date, and who can undo it. Cancel and a new date ask again.
+    expect(screen.getByText(/Only a company admin can undo this/)).toHaveTextContent(formatLockDate(yesterday));
+    fireEvent.click(button('Cancel'));
+    expect(screen.queryByText(/can undo this/)).not.toBeInTheDocument();
+    fireEvent.click(button('Close period'));
+    type('Close up to', addDays(yesterday, -1));
+    expect(screen.queryByText(/can undo this/)).not.toBeInTheDocument();
+    type('Close up to', yesterday);
+    fireEvent.click(button('Close period'));
+    expect(api.close).not.toHaveBeenCalled();
+    fireEvent.click(button('Yes, close period'));
+
     await waitFor(() => expect(api.close).toHaveBeenCalledWith({ lockedThrough: yesterday, reason: 'Pay day' }));
     expect(await screen.findByText('Pay period closed.')).toBeInTheDocument();
     expect(screen.getByTestId('pay-period-current')).toHaveTextContent(formatLockDate(yesterday));
@@ -90,7 +126,7 @@ describe('PayPeriodLockPanel', () => {
   it('a company admin reopens backward only and must give a reason', async () => {
     api.get.mockResolvedValue({ lock: CLOSED });
     api.reopen.mockResolvedValue({ lock: { ...CLOSED, lockedThrough: addDays(closed, -5) } });
-    render(<PayPeriodLockPanel role="company_admin" />);
+    render(<PayPeriodLockPanel role="company_admin" userId="u2" />);
     await screen.findByRole('button', { name: 'Reopen period' });
 
     type('Keep closed up to', addDays(closed, -5));
@@ -109,7 +145,7 @@ describe('PayPeriodLockPanel', () => {
   it('reopening everything sends null and still needs a reason', async () => {
     api.get.mockResolvedValue({ lock: CLOSED });
     api.reopen.mockResolvedValue({ lock: OPEN });
-    render(<PayPeriodLockPanel role="company_admin" />);
+    render(<PayPeriodLockPanel role="company_admin" userId="u2" />);
     fireEvent.click(await screen.findByRole('checkbox'));
     expect(button('Reopen period')).toBeDisabled();
     type('Reason (required)', 'Closed by mistake');
@@ -119,21 +155,23 @@ describe('PayPeriodLockPanel', () => {
     expect(screen.queryByRole('button', { name: 'Reopen period' })).not.toBeInTheDocument();
   });
 
-  it('shows the API message when a close is refused and keeps what was typed', async () => {
-    api.get.mockResolvedValue({ lock: OPEN });
+  it('shows the API message when a close is refused, keeps what was typed and refreshes the state', async () => {
+    api.get.mockResolvedValueOnce({ lock: OPEN }).mockResolvedValue({ lock: CLOSED });
     api.close.mockRejectedValue(new (ApiError as unknown as new (s: number, c: string, m: string) => Error)(422, 'VALIDATION_ERROR', 'Labour is already closed'));
-    render(<PayPeriodLockPanel role="company_admin" />);
+    render(<PayPeriodLockPanel role="company_admin" userId="u2" />);
     await screen.findByRole('button', { name: 'Close period' });
     type('Close up to', yesterday);
     fireEvent.click(button('Close period'));
+    fireEvent.click(button('Yes, close period'));
     expect(await screen.findByText('Labour is already closed')).toBeInTheDocument();
     expect(screen.getByLabelText('Close up to')).toHaveValue(yesterday);
-    expect(screen.getByTestId('pay-period-current')).toHaveTextContent('Nothing closed');
+    await waitFor(() => expect(screen.getByTestId('pay-period-current')).toHaveTextContent(formatLockDate(closed)));
+    expect(screen.getByText('Labour is already closed')).toBeInTheDocument();
   });
 
   it('a failed load shows an error with Retry, never "Nothing closed"', async () => {
     api.get.mockRejectedValueOnce(new Error('network')).mockResolvedValueOnce({ lock: CLOSED });
-    render(<PayPeriodLockPanel role="company_admin" />);
+    render(<PayPeriodLockPanel role="company_admin" userId="u2" />);
     fireEvent.click(await screen.findByRole('button', { name: 'Retry' }));
     expect(await screen.findByTestId('pay-period-current')).toHaveTextContent('Closed up to');
   });

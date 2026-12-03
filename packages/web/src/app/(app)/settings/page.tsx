@@ -232,7 +232,7 @@ export default function SettingsPage() {
               Close labour and attendance once they have been paid.
             </p>
           </div>
-          <PayPeriodLockPanel role={user.role} />
+          <PayPeriodLockPanel role={user.role} userId={user.id} />
         </section>
       )}
 

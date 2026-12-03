@@ -99,6 +99,8 @@ describe('admin-only gating', () => {
   }
 
   it('shows the Team card on /settings only to company_admin', async () => {
+    // The pay-period panel reads the team list for the names in its history.
+    mockList.mockResolvedValue({ users: [] });
     setUser('company_admin');
     const { unmount } = render(<SettingsPage />);
     expect(await screen.findByRole('link', { name: /team members/i })).toHaveAttribute('href', '/settings/team');

@@ -3,6 +3,8 @@
 import { useCallback, useEffect, useState } from 'react';
 import { AlertCircle, CheckCircle2, Lock, LockOpen } from 'lucide-react';
 import { payPeriodLockApi, ApiError } from '@/lib/api';
+import { teamApi, TEAM_LIST_MAX_LIMIT } from '@/lib/team-api';
+import { canManageTeam } from '@/lib/team-roles';
 import type { UserRole } from '@/lib/types';
 import {
   PayPeriodLock, addDays, canClosePayPeriod, canReopenPayPeriod, formatLockDate, latestClosableDate,
@@ -22,7 +24,7 @@ const closedText = (d: string | null) => (d ? `Closed up to ${formatLockDate(d)}
  * finance officer), reopening backward with a reason (company admin) and the
  * history of both. Hiding a control is UX only; the API enforces the roles.
  */
-export function PayPeriodLockPanel({ role }: { role: UserRole }) {
+export function PayPeriodLockPanel({ role, userId }: { role: UserRole; userId: string }) {
   const canReopen = canReopenPayPeriod(role);
 
   const [lock,      setLock]      = useState<PayPeriodLock | null>(null);
@@ -31,6 +33,9 @@ export function PayPeriodLockPanel({ role }: { role: UserRole }) {
   const [done,      setDone]      = useState('');
   const [busy,      setBusy]      = useState<Busy>(null);
 
+  // Names for the history: the team list, which only a company admin may read.
+  const [names, setNames] = useState<Record<string, string>>({});
+  const [confirming,   setConfirming]   = useState(false);
   const [closeDate,    setCloseDate]    = useState('');
   const [closeNote,    setCloseNote]    = useState('');
   const [reopenDate,   setReopenDate]   = useState('');
@@ -45,6 +50,13 @@ export function PayPeriodLockPanel({ role }: { role: UserRole }) {
   }, []);
 
   useEffect(() => { load(); }, [load]);
+
+  useEffect(() => {
+    if (!canManageTeam(role)) return;
+    teamApi.list({ limit: TEAM_LIST_MAX_LIMIT })
+      .then((r) => setNames(Object.fromEntries(r.users.map((u) => [u.id, `${u.firstName} ${u.lastName}`]))))
+      .catch(() => { /* the history is complete without names */ });
+  }, [role]);
 
   if (!canClosePayPeriod(role)) return null;
   if (loadError) return <LoadErrorAlert message={loadError} onRetry={load} />;
@@ -67,9 +79,14 @@ export function PayPeriodLockPanel({ role }: { role: UserRole }) {
       setLock(next);
       setCloseDate(''); setCloseNote('');
       setReopenDate(''); setReopenAll(false); setReopenReason('');
+      setConfirming(false);
       setDone(kind === 'close' ? 'Pay period closed.' : 'Pay period reopened.');
     } catch (e) {
       setError(e instanceof ApiError && e.message ? e.message : 'The change could not be saved. Check your connection and try again.');
+      setConfirming(false);
+      // Someone else may have closed or reopened meanwhile, or the answer may
+      // have been lost after the change was saved: show the current state.
+      await payPeriodLockApi.get().then((r) => setLock(r.lock)).catch(() => {});
     } finally {
       setBusy(null);
     }
@@ -78,6 +95,7 @@ export function PayPeriodLockPanel({ role }: { role: UserRole }) {
   function handleClose(e: React.FormEvent) {
     e.preventDefault();
     if (!closeOk || busy) return;
+    if (!confirming) { setConfirming(true); return; }
     const reason = closeNote.trim();
     void run('close', () => payPeriodLockApi.close({ lockedThrough: closeDate, ...(reason && { reason }) }));
   }
@@ -130,14 +148,30 @@ export function PayPeriodLockPanel({ role }: { role: UserRole }) {
             <div className="grid gap-4 sm:grid-cols-2">
               <Input
                 type="date" label="Close up to" min={earliest} max={latest}
-                value={closeDate} onChange={(e) => setCloseDate(e.target.value)}
+                value={closeDate} onChange={(e) => { setCloseDate(e.target.value); setConfirming(false); }}
               />
               <Input
                 label="Note (optional)" id="close-note" maxLength={500}
                 value={closeNote} onChange={(e) => setCloseNote(e.target.value)}
               />
             </div>
-            <Button type="submit" disabled={!closeOk || busy !== null} loading={busy === 'close'}>Close period</Button>
+            {confirming && closeOk ? (
+              <Alert variant="warning">
+                <AlertCircle className="h-4 w-4" />
+                <AlertDescription className="space-y-3">
+                  <p>
+                    Close labour and attendance up to and including {formatLockDate(closeDate)}? Nobody will be able to
+                    add, edit or delete entries up to that date. Only a company admin can undo this.
+                  </p>
+                  <div className="flex gap-3">
+                    <Button type="submit" disabled={busy !== null} loading={busy === 'close'}>Yes, close period</Button>
+                    <Button type="button" variant="outline" disabled={busy !== null} onClick={() => setConfirming(false)}>Cancel</Button>
+                  </div>
+                </AlertDescription>
+              </Alert>
+            ) : (
+              <Button type="submit" disabled={!closeOk || busy !== null}>Close period</Button>
+            )}
           </>
         )}
       </form>
@@ -179,6 +213,7 @@ export function PayPeriodLockPanel({ role }: { role: UserRole }) {
                 <span className="font-medium text-foreground">{h.action === 'close' ? 'Closed' : 'Reopened'}</span>
                 {': '}{closedText(h.previousLockedThrough)} → {closedText(h.lockedThrough)}
                 {' · '}{new Date(h.createdAt).toLocaleString('en-GB')}
+                {h.createdById === userId ? ' · you' : names[h.createdById] ? ` · ${names[h.createdById]}` : ''}
                 {h.reason && <p className="mt-1 break-words">{h.reason}</p>}
               </li>
             ))}
