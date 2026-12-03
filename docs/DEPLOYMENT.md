@@ -2,6 +2,8 @@
 
 This guide covers a hosted deployment on Railway: one company, one project and one site, used from the web app and the Android app. Every API variable and its production rule is in [`packages/api/docs/PRODUCTION-CONFIG.md`](../packages/api/docs/PRODUCTION-CONFIG.md); private file storage is in [`packages/api/docs/STORAGE-R2.md`](../packages/api/docs/STORAGE-R2.md).
 
+To run it on one server of your own instead of Railway, follow [VPS-DEPLOYMENT.md](VPS-DEPLOYMENT.md). It replaces the Railway steps on this page; the first company, smoke tests, file storage and backup sections apply to both.
+
 ## Architecture
 
 | Layer    | Stack                | Platform                             |
