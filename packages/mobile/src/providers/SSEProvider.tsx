@@ -8,6 +8,10 @@
  *
  * The stream only runs while a user is signed in, and restarts when the
  * signed-in user changes (login / logout / session expiry).
+ *
+ * The provider never refreshes the session. When the server refuses its access
+ * token it stays disconnected, without sending that token again, until an
+ * ordinary request of the app has obtained a new token for the same user.
  */
 import React, {
   createContext,
@@ -40,6 +44,18 @@ const KNOWN_EVENT_TYPES = [
   'dashboard',
 ] as const;
 
+/** The user id in an access token, or null when it cannot be read. */
+function tokenUserId(token: string): string | null {
+  try {
+    const part = token.split('.')[1].replace(/-/g, '+').replace(/_/g, '/');
+    const padded = part.padEnd(Math.ceil(part.length / 4) * 4, '=');
+    const sub = (JSON.parse(atob(padded)) as { sub?: unknown }).sub;
+    return typeof sub === 'string' ? sub : null;
+  } catch {
+    return null;
+  }
+}
+
 type SSEStatus = 'connecting' | 'connected' | 'disconnected';
 type Handler = (payload: Record<string, unknown>) => void;
 
@@ -61,11 +77,14 @@ export function SSEProvider({ children }: { children: React.ReactNode }) {
   const listenersRef = useRef<Map<string, Set<Handler>>>(new Map());
   const reconnectRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const failuresRef  = useRef(0);
+  const refusedTokenRef = useRef<string | null>(null); // never sent again
+  const waitingRef      = useRef(false); // for an ordinary request to bring a new token
   // Bumped on every teardown so callbacks from a stale connection are ignored.
   const generationRef = useRef(0);
 
   const teardown = useCallback(() => {
     generationRef.current += 1;
+    waitingRef.current = false;
     if (reconnectRef.current) {
       clearTimeout(reconnectRef.current);
       reconnectRef.current = null;
@@ -83,6 +102,11 @@ export function SSEProvider({ children }: { children: React.ReactNode }) {
     const token = await getAccessToken();
     if (generation !== generationRef.current) return; // superseded meanwhile
     if (!token) {
+      setStatus('disconnected');
+      return;
+    }
+    if (token === refusedTokenRef.current || tokenUserId(token) !== useAuthStore.getState().user?.id) {
+      waitingRef.current = true;
       setStatus('disconnected');
       return;
     }
@@ -126,6 +150,9 @@ export function SSEProvider({ children }: { children: React.ReactNode }) {
       setStatus('disconnected');
       es.removeAllEventListeners();
       es.close();
+      // After this handler the library may still arm its own retry, which would
+      // send the same token again. Closing once more clears it.
+      setTimeout(() => es.close(), 0);
       esRef.current = null;
 
       const httpStatus = 'xhrStatus' in event ? event.xhrStatus : 0;
@@ -135,14 +162,9 @@ export function SSEProvider({ children }: { children: React.ReactNode }) {
       if (httpStatus === 404) return;
 
       if (httpStatus === 401) {
-        // Access token expired. One authenticated axios call lets the refresh
-        // interceptor rotate it (or end the session, which tears this down
-        // via the userId effect). Then reconnect with the new token.
-        apiClient.get('/auth/me')
-          .catch(() => { /* network / session end handled elsewhere */ })
-          .finally(() => {
-            if (generation === generationRef.current) scheduleReconnect();
-          });
+        // Do not refresh from here: wait for an ordinary request to do it.
+        refusedTokenRef.current = token;
+        void connect(); // only waits, unless a new token is already stored
         return;
       }
 
@@ -160,6 +182,25 @@ export function SSEProvider({ children }: { children: React.ReactNode }) {
     }
     return teardown;
   }, [userId, connect, teardown]);
+
+  // Ordinary requests refresh an expired session in api/client.ts. After each
+  // one, while waiting, see whether a new token is stored. This only looks: the
+  // response or error is passed on unchanged and without delay.
+  useEffect(() => {
+    const look = async () => {
+      if (!waitingRef.current) return;
+      const token = await getAccessToken();
+      if (!waitingRef.current || !token || token === refusedTokenRef.current) return;
+      if (tokenUserId(token) !== useAuthStore.getState().user?.id) return;
+      failuresRef.current = 0;
+      void connect();
+    };
+    const id = apiClient.interceptors.response.use(
+      (response) => { look().catch(() => {}); return response; },
+      (error: unknown) => { look().catch(() => {}); return Promise.reject(error); },
+    );
+    return () => apiClient.interceptors.response.eject(id);
+  }, [connect]);
 
   const subscribe = useCallback((eventType: string, handler: Handler) => {
     if (!listenersRef.current.has(eventType)) {
