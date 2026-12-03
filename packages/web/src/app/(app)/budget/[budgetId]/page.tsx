@@ -6,7 +6,7 @@ import Link from 'next/link';
 import { budgetApi, ApiError } from '@/lib/api';
 import { Budget, BudgetSummary, BudgetLineItem, BudgetCategory, VariationOrder } from '@/lib/types';
 import { useAuthStore } from '@/store/auth.store';
-import { otherCurrenciesNote } from '@/lib/budget-figures';
+import { otherCurrenciesNote, overspentIn } from '@/lib/budget-figures';
 import { PageHeader } from '@/components/ui/PageHeader';
 import { Badge } from '@/components/ui/Badge';
 import { Button } from '@/components/ui/Button';
@@ -90,9 +90,11 @@ function CategoryRow({
               {otherCurrencyCount} line item{otherCurrencyCount !== 1 ? 's' : ''} in another currency, not included in these figures
             </p>
           )}
-          <div className="mt-1 h-1.5 rounded-full bg-muted overflow-hidden">
-            <div className={`h-full rounded-full ${color}`} style={{ width: `${pct}%` }} />
-          </div>
+          {budgeted > 0 && (
+            <div className="mt-1 h-1.5 rounded-full bg-muted overflow-hidden" data-testid="category-utilisation">
+              <div className={`h-full rounded-full ${color}`} style={{ width: `${pct}%` }} />
+            </div>
+          )}
         </div>
         <div className="grid grid-cols-4 gap-6 text-right hidden sm:grid">
           <div>
@@ -304,7 +306,10 @@ export default function BudgetDetailPage() {
     return acc;
   }, {});
 
+  // Same rule as the budget list: overspent in any currency. The figures below
+  // are the budget currency's, so only that one colours them.
   const overspend = summary.overspend;
+  const overspent = overspentIn(summary.byCurrency ?? [{ ...summary, currency: budget.currency }]);
 
   return (
     <div className="px-6 py-8 space-y-6 animate-fade-in">
@@ -364,11 +369,14 @@ export default function BudgetDetailPage() {
       </div>
 
       {/* Overspend alert */}
-      {overspend && (
+      {overspent.length > 0 && (
         <Alert variant="destructive">
           <AlertTriangle className="h-4 w-4" />
           <AlertDescription>
-            <strong>Overspend detected.</strong> Actual spend ({budget.currency} {summary.totalSpent.toLocaleString()}) exceeds budget ({budget.currency} {summary.totalBudgeted.toLocaleString()}) by {budget.currency} {Math.abs(summary.variance).toLocaleString()}.
+            <strong>Overspend detected.</strong>{' '}
+            {overspent.map((t) =>
+              `Actual spend (${t.currency} ${t.totalSpent.toLocaleString()}) exceeds budget (${t.currency} ${t.totalBudgeted.toLocaleString()}) by ${t.currency} ${Math.abs(t.totalRemaining).toLocaleString()}.`,
+            ).join(' ')}
           </AlertDescription>
         </Alert>
       )}

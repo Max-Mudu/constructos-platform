@@ -52,6 +52,11 @@ export function utilisation(t: BudgetCurrencyTotal): number | null {
   return t.totalBudgeted > 0 ? Math.round((t.totalSpent / t.totalBudgeted) * 100) : null;
 }
 
+/** Currencies in which more was spent than budgeted (the one overspend rule of every budget screen). */
+export function overspentIn(totals: BudgetCurrencyTotal[]): BudgetCurrencyTotal[] {
+  return totals.filter((t) => t.totalSpent > t.totalBudgeted);
+}
+
 /** "KES 50,000 budgeted · KES 60,000 spent (120% used)" for each currency other than `main`, joined with "; ". */
 export function otherCurrenciesNote(
   totals: BudgetCurrencyTotal[],

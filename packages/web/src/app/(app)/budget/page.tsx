@@ -5,7 +5,7 @@ import Link from 'next/link';
 import { budgetApi, ApiError } from '@/lib/api';
 import { BudgetListItem, BudgetCategory } from '@/lib/types';
 import { useAuthStore } from '@/store/auth.store';
-import { budgetTotalsByCurrency, totalsFor, otherCurrenciesNote, joinByCurrency } from '@/lib/budget-figures';
+import { budgetTotalsByCurrency, totalsFor, overspentIn, utilisation, otherCurrenciesNote, joinByCurrency } from '@/lib/budget-figures';
 import { PageHeader } from '@/components/ui/PageHeader';
 import { Badge } from '@/components/ui/Badge';
 import { Button } from '@/components/ui/Button';
@@ -61,7 +61,7 @@ function BudgetCard({ budget }: { budget: BudgetListItem }) {
   const totalSpent    = main.totalSpent;
   const remaining     = main.totalRemaining;
   const overspend     = totalSpent > totalBudgeted;
-  const anyOverspend  = byCurrency.some((t) => t.totalSpent > t.totalBudgeted);
+  const anyOverspend  = overspentIn(byCurrency).length > 0;
   const pct           = totalBudgeted > 0 ? Math.min((totalSpent / totalBudgeted) * 100, 100) : 0;
 
   return (
@@ -81,8 +81,8 @@ function BudgetCard({ budget }: { budget: BudgetListItem }) {
         </Badge>
       </div>
 
-      {/* Progress bar */}
-      <div className="mb-3">
+      {/* Progress bar: only where something is budgeted in this currency */}
+      {utilisation(main) !== null && <div className="mb-3">
         <div className="flex justify-between text-xs text-muted-foreground mb-1">
           <span>Spend</span>
           <span>{pct.toFixed(1)}%</span>
@@ -93,7 +93,7 @@ function BudgetCard({ budget }: { budget: BudgetListItem }) {
             style={{ width: `${pct}%` }}
           />
         </div>
-      </div>
+      </div>}
 
       {/* KPIs */}
       <div className="grid grid-cols-3 gap-2 text-center">
@@ -167,7 +167,7 @@ export default function BudgetPage() {
   const anyOverspent   = allTotals.some((t) => t.totalSpent > t.totalBudgeted);
   const anyNegative    = allTotals.some((t) => t.totalRemaining < 0);
   const overspendCount = budgets.filter((b) =>
-    budgetTotalsByCurrency(b.lineItems, b.currency).some((t) => t.totalSpent > t.totalBudgeted)).length;
+    overspentIn(budgetTotalsByCurrency(b.lineItems, b.currency)).length > 0).length;
   const COMPACT: Intl.NumberFormatOptions = { notation: 'compact', maximumFractionDigits: 1 };
 
   if (loading) {

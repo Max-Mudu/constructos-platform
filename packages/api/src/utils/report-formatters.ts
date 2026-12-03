@@ -145,6 +145,25 @@ export async function toExcel(data: ReportData): Promise<Buffer> {
 }
 
 // ─── PDF ──────────────────────────────────────────────────────────────────────
+//
+// Every box, header and row is as tall as its wrapped text (a single line keeps
+// the standard height), so no text is covered by what is drawn after it. A row
+// that does not fit on the page moves to the next one whole. Only a row taller
+// than a whole page is continued on the next page, with nothing left out.
+
+/** The longest start of `text` (cut at a space if possible) that fits, and the rest. */
+function splitToFit(text: string, fits: (part: string) => boolean): [string, string] {
+  if (fits(text)) return [text, ''];
+  let lo = 1;
+  let hi = text.length;
+  while (lo < hi) {
+    const mid = Math.ceil((lo + hi) / 2);
+    if (fits(text.slice(0, mid))) lo = mid; else hi = mid - 1;
+  }
+  const space = text.slice(0, lo + 1).search(/\s\S*$/);
+  const cut   = space > 0 ? space : lo;
+  return [text.slice(0, cut), text.slice(cut).trimStart()];
+}
 
 export function toPDF(data: ReportData): Promise<Buffer> {
   return new Promise((resolve, reject) => {
@@ -175,7 +194,15 @@ export function toPDF(data: ReportData): Promise<Buffer> {
          MARGIN, 66,
        );
 
+    const BOTTOM = doc.page.height - MARGIN;
     let y = 84;
+
+    /** Starts a new page (same size and margins) when `height` does not fit. */
+    const ensureRoom = (height: number) => {
+      if (y + height <= BOTTOM) return;
+      doc.addPage();
+      y = MARGIN;
+    };
 
     // ── Filters ───────────────────────────────────────────────────────────
     const filterEntries = Object.entries(data.filters);
@@ -184,9 +211,11 @@ export function toPDF(data: ReportData): Promise<Buffer> {
          .text('Filters:', MARGIN, y);
       y += 14;
       for (const [k, v] of filterEntries) {
-        doc.font('Helvetica').fontSize(8)
-           .text(`  ${k}: ${v}`, MARGIN, y);
-        y += 12;
+        const line = `  ${k}: ${v}`;
+        doc.font('Helvetica').fontSize(8);
+        const h = Math.max(12, doc.heightOfString(line, { width: CONTENT_W }));
+        doc.text(line, MARGIN, y, { width: CONTENT_W });
+        y += h;
       }
       y += 6;
     }
@@ -194,17 +223,25 @@ export function toPDF(data: ReportData): Promise<Buffer> {
     // ── Summary boxes ─────────────────────────────────────────────────────
     if (data.summary.length > 0) {
       const boxW = Math.min(120, CONTENT_W / data.summary.length);
+      const textW = boxW - 12;
       let boxX   = MARGIN;
 
+      // All boxes share one height; values start below the tallest label.
+      doc.font('Helvetica').fontSize(7);
+      const valueTop = Math.max(16, ...data.summary.map((b) => 4 + doc.heightOfString(b.label, { width: textW }) + 2));
+      doc.font('Helvetica-Bold').fontSize(11);
+      const boxH = Math.max(36, ...data.summary.map((b) => valueTop + doc.heightOfString(b.value, { width: textW }) + 4));
+      ensureRoom(boxH);
+
       for (const s of data.summary) {
-        doc.rect(boxX, y, boxW - 4, 36).fill('#f0f4f8').stroke('#c0d0e0');
+        doc.rect(boxX, y, boxW - 4, boxH).fill('#f0f4f8').stroke('#c0d0e0');
         doc.fillColor('#555555').fontSize(7).font('Helvetica')
-           .text(s.label, boxX + 4, y + 4, { width: boxW - 12 });
+           .text(s.label, boxX + 4, y + 4, { width: textW });
         doc.fillColor('#000000').fontSize(11).font('Helvetica-Bold')
-           .text(s.value, boxX + 4, y + 16, { width: boxW - 12 });
+           .text(s.value, boxX + 4, y + valueTop, { width: textW });
         boxX += boxW;
       }
-      y += 46;
+      y += boxH + 10;
     }
 
     // ── Table ─────────────────────────────────────────────────────────────
@@ -212,35 +249,53 @@ export function toPDF(data: ReportData): Promise<Buffer> {
       const colCount = data.columns.length;
       const colW     = Math.floor(CONTENT_W / colCount);
 
+      const cellW    = colW - 4;
+
+      const tallest = (cells: string[]) =>
+        Math.max(0, ...cells.map((c) => doc.heightOfString(c, { width: cellW })));
+
       // Header row
-      doc.rect(MARGIN, y, CONTENT_W, 18).fill('#2d6a9f');
-      doc.fillColor('#ffffff').fontSize(7).font('Helvetica-Bold');
+      doc.fontSize(7).font('Helvetica-Bold');
+      const headerH = Math.max(18, tallest(data.columns) + 8);
+      ensureRoom(headerH);
+      doc.rect(MARGIN, y, CONTENT_W, headerH).fill('#2d6a9f');
+      doc.fillColor('#ffffff');
       data.columns.forEach((col, i) => {
-        doc.text(col, MARGIN + i * colW + 2, y + 4, { width: colW - 4, ellipsis: true });
+        doc.text(col, MARGIN + i * colW + 2, y + 4, { width: cellW });
       });
-      y += 18;
+      y += headerH;
 
       // Data rows
       doc.font('Helvetica').fontSize(7).fillColor('#222222');
       let rowNum = 0;
+      const PAD      = 5; // 3 above the text, 2 below
+      const maxTextH = BOTTOM - MARGIN - PAD;
+
       for (const row of data.rows) {
-        // New page check
-        if (y > doc.page.height - MARGIN - 20) {
-          doc.addPage({ layout: 'landscape' });
-          y = MARGIN;
-        }
-
         const fillColor = rowNum % 2 === 0 ? '#ffffff' : '#f7f9fb';
-        doc.rect(MARGIN, y, CONTENT_W, 14).fill(fillColor);
-        doc.fillColor('#222222');
-        row.forEach((cell, i) => {
-          doc.text(String(cell), MARGIN + i * colW + 2, y + 3, {
-            width: colW - 4,
-            ellipsis: true,
-          });
-        });
+        let cells = row.map(String);
 
-        y += 14;
+        while (true) {
+          let rest: string[] = [];
+          if (tallest(cells) > maxTextH) {
+            const parts = cells.map((c) =>
+              splitToFit(c, (part) => doc.heightOfString(part, { width: cellW }) <= maxTextH));
+            cells = parts.map(([head]) => head);
+            rest  = parts.map(([, tail]) => tail);
+          }
+
+          const rowH = Math.max(14, tallest(cells) + PAD);
+          ensureRoom(rowH);
+          doc.rect(MARGIN, y, CONTENT_W, rowH).fill(fillColor);
+          doc.fillColor('#222222');
+          cells.forEach((cell, i) => {
+            doc.text(cell, MARGIN + i * colW + 2, y + 3, { width: cellW });
+          });
+          y += rowH;
+
+          if (!rest.some((r) => r !== '')) break;
+          cells = rest;
+        }
         rowNum++;
       }
     }

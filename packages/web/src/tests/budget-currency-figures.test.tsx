@@ -7,6 +7,7 @@ import { act, render, screen } from '@testing-library/react';
 
 const mockList = jest.fn();
 const mockStats = jest.fn();
+const mockGet = jest.fn();
 
 jest.mock('@/lib/api', () => {
   class ApiError extends Error {
@@ -16,17 +17,22 @@ jest.mock('@/lib/api', () => {
   }
   return {
     ApiError,
-    budgetApi: { list: (...a: unknown[]) => mockList(...a) },
+    budgetApi: { list: (...a: unknown[]) => mockList(...a), get: (...a: unknown[]) => mockGet(...a) },
     dashboardApi: { get: (...a: unknown[]) => mockStats(...a) },
     activityApi: { list: () => new Promise(() => {}) },
   };
 });
+jest.mock('next/navigation', () => ({
+  ...jest.requireActual('@/__mocks__/next/navigation'),
+  useParams: jest.fn(() => ({ budgetId: 'b1' })),
+}));
 jest.mock('@/hooks/useSSEEvent', () => ({ useSSEEvent: jest.fn() }));
 
-import type { AuthUser, BudgetListItem } from '@/lib/types';
+import type { AuthUser, Budget, BudgetListItem, BudgetSummary } from '@/lib/types';
 import { useAuthStore } from '@/store/auth.store';
 import { budgetTotalsByCurrency, joinByCurrency, otherCurrenciesNote } from '@/lib/budget-figures';
 import BudgetPage from '@/app/(app)/budget/page';
+import BudgetDetailPage from '@/app/(app)/budget/[budgetId]/page';
 import DashboardPage from '@/app/(app)/dashboard/page';
 
 const line = (id: string, budgetedAmount: string, actualSpend: string, currency?: string) =>
@@ -143,5 +149,60 @@ describe('dashboard budget widget', () => {
   it('stays hidden for a caller without finance access', async () => {
     const text = await widget(null, null);
     expect(text).not.toMatch(/Budget utilisation|Other currencies/);
+  });
+});
+
+describe('nothing budgeted in the budget currency', () => {
+  it('the card shows no utilisation figure', async () => {
+    mockList.mockResolvedValue({ budgets: [budget('k', 'Other lines', 'KES', [line('1', '0', '500', 'KES'), line('2', '300', '30', 'USD')])] });
+    await act(async () => { render(<BudgetPage />); });
+    const card = screen.getByText('Other lines').closest('a')!;
+    expect(card.textContent).not.toMatch(/0\.0%/);
+    expect(card.textContent).not.toMatch(/Spend\d/);
+    expect(card.textContent).toMatch(/Overspend detected/);
+    expect(card.textContent).toMatch(/\(10% used\)/);
+  });
+});
+
+describe('budget detail page', () => {
+  const KES = { currency: 'KES', totalBudgeted: 1000, totalCommitted: 0, totalSpent: 400, totalRemaining: 600 };
+
+  async function detail(usdBudgeted: number, usdSpent: number, kes = KES) {
+    const item = (id: string, currency: string, category: string, budgeted: number, spent: number) => ({
+      ...line(id, String(budgeted), String(spent), currency), category, description: `Line ${id}`, quantity: null, unit: null,
+      unitRate: null, notes: null, consultantCostEntry: null, marketingBudgetEntry: null,
+    });
+    const b = {
+      ...budget('b1', 'Detail', 'KES', []), notes: null, variationOrders: [],
+      lineItems: [item('k', 'KES', 'labour', kes.totalBudgeted, kes.totalSpent), item('u', 'USD', 'materials', usdBudgeted, usdSpent)],
+    } as unknown as Budget;
+    const summary: BudgetSummary = {
+      ...kes, variance: kes.totalRemaining, overspend: kes.totalSpent > kes.totalBudgeted, variationImpact: 0,
+      adjustedBudget: kes.totalBudgeted, categories: {},
+      byCurrency: [kes, { currency: 'USD', totalBudgeted: usdBudgeted, totalCommitted: 0, totalSpent: usdSpent, totalRemaining: usdBudgeted - usdSpent }],
+    };
+    mockGet.mockResolvedValue({ budget: b, summary });
+    await act(async () => { render(<BudgetDetailPage />); });
+    return document.body.textContent ?? '';
+  }
+
+  it('keeps currencies apart and hides the bar of a category with nothing in the budget currency', async () => {
+    const text = await detail(300, 30);
+    expect(text).toMatch(/The figures above are in KES\. Line items in other currencies: \$300\.00 budgeted · \$30\.00 spent \(10% used\)/);
+    expect(text).toMatch(/1 line item in another currency, not included in these figures/);
+    expect(text).not.toMatch(/1,300|430/);
+    expect(text).not.toMatch(/Overspend detected/);
+    expect(screen.getAllByTestId('category-utilisation')).toHaveLength(1);
+  });
+
+  it('alerts on overspend in another currency, as the budget card does', async () => {
+    const text = await detail(300, 450);
+    expect(text).toMatch(/Overspend detected\. Actual spend \(USD 450\) exceeds budget \(USD 300\) by USD 150\./);
+    expect(text).not.toMatch(/Actual spend \(KES/);
+  });
+
+  it('alerts on overspend in the budget currency', async () => {
+    const text = await detail(300, 30, { ...KES, totalSpent: 1200, totalRemaining: -200 });
+    expect(text).toMatch(/Actual spend \(KES 1,200\) exceeds budget \(KES 1,000\) by KES 200\./);
   });
 });
