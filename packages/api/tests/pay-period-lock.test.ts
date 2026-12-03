@@ -221,7 +221,7 @@ describe('attendance in a closed period', () => {
 });
 
 describe('worker self check-in', () => {
-  it('is stored under the UTC date, and is refused when that day is closed', async () => {
+  it('is stored under the company date, and is refused when that day is closed', async () => {
     const w = await world('ppl-self');
     const user = await createTestUser(app, w.company.id, 'worker', 'ppl-self-worker');
     await prisma.worker.update({ where: { id: w.worker.id }, data: { userId: user.id } });
