@@ -1,8 +1,7 @@
 /**
  * A labour entry that an invoice references cannot be deleted (owner rule,
- * 25 Nov 2026). Deleting it used to succeed and silently clear the
- * invoice's link (invoices.labourEntryId is ON DELETE SET NULL), so the
- * invoice lost what it was for.
+ * 25 Nov 2026), so an invoice keeps the record of what it was for
+ * (invoices.labourEntryId is ON DELETE SET NULL).
  *
  * The refusal applies whatever the invoice's status; nothing else about
  * labour changes (entries can still be corrected with an edit, which is
@@ -69,7 +68,7 @@ describe('DELETE labour entry referenced by an invoice', () => {
       const res = await del(w.url, w.admin);
       expect(res.statusCode).toBe(409);
       expect(res.json().code).toBe('LABOUR_ENTRY_INVOICED');
-      expect(res.json().error).toMatch(/invoice/i);
+      expect(res.json().error).toMatch(/Correct the entry instead\. Only while the invoice is a draft or submitted/);
 
       expect(await prisma.labourEntry.findUnique({ where: { id: w.entry.id } })).not.toBeNull();
       const after = await prisma.invoice.findUnique({ where: { id: invoice.id } });
@@ -114,6 +113,34 @@ describe('DELETE labour entry referenced by an invoice', () => {
     });
     expect(unlink.statusCode).toBe(200);
     expect((await del(w.url, w.admin)).statusCode).toBe(204);
+  });
+
+  it('a delete waits for an invoice being linked at the same moment, then is refused', async () => {
+    const w = await world('inv-lab-race');
+    const invoice = await createTestInvoice(w.company.id, w.project.id, { status: 'draft' });
+
+    let release!: () => void;
+    const gate = new Promise<void>((r) => { release = r; });
+    let linked!: () => void;
+    const started = new Promise<void>((r) => { linked = r; });
+    const linking = prisma.$transaction(async (tx) => {
+      await tx.invoice.update({ where: { id: invoice.id }, data: { labourEntryId: w.entry.id } });
+      linked();
+      await gate;
+    }, { timeout: 20_000 });
+    await Promise.race([started, linking]);
+
+    const deleting = del(w.url, w.admin);
+    const state = await Promise.race([
+      deleting.then(() => 'answered'),
+      new Promise<string>((r) => { setTimeout(() => r('waiting'), 700); }),
+    ]);
+    release();
+    await linking;
+
+    expect(state).toBe('waiting');
+    expect((await deleting).statusCode).toBe(409);
+    expect((await prisma.invoice.findUnique({ where: { id: invoice.id } }))?.labourEntryId).toBe(w.entry.id);
   });
 
   it('editing an invoiced entry is unchanged (still allowed and audited)', async () => {

@@ -120,8 +120,8 @@ export class LabourEntryInvoicedError extends AppError {
   constructor() {
     super(
       409,
-      'This labour entry is referenced by an invoice and cannot be deleted. Correct the entry instead, ' +
-      'or ask a finance user to remove it from the invoice first.',
+      'This labour entry is referenced by an invoice and cannot be deleted. Correct the entry instead. ' +
+      'Only while the invoice is a draft or submitted can a finance user remove the entry from it.',
       'LABOUR_ENTRY_INVOICED',
     );
   }
