@@ -7,6 +7,7 @@ import { workerReadScopeWhere } from './worker.service';
 import { env } from '../utils/env';
 import { labourCostByCurrency, toCents } from '../utils/labour-cost';
 import { invoiceTotalsByCurrency, totalsForCurrency } from '../utils/invoice-balance';
+import { budgetTotalsByCurrency, budgetTotalsFor } from '../utils/budget-totals';
 
 // ─── Return type ──────────────────────────────────────────────────────────────
 
@@ -63,12 +64,17 @@ export interface DashboardStats {
     pendingApproval: number | null;
     byCurrency: Array<{ currency: string; totalValue: number; totalPaid: number; outstanding: number; inDispute: number }> | null;
   };
+  // Budget figures (utils/budget-totals). Money is never summed across
+  // currencies: byCurrency holds one entry per line-item currency (company
+  // currency first); totalBudgeted / totalSpent / totalRemaining are the
+  // company currency's entry only.
   budget: {
     totalBudgeted:  number | null;
     totalSpent:     number | null;
     totalRemaining: number | null;
     budgetsCount:   number | null;
     overspendCount: number | null;
+    byCurrency: Array<{ currency: string; totalBudgeted: number; totalSpent: number; totalRemaining: number }> | null;
   };
   deliveries: {
     thisMonthCount:         number;
@@ -364,7 +370,10 @@ export async function getDashboardStats(actor: RequestUser): Promise<DashboardSt
         _sum:   { totalAmount: true, paidAmount: true },
         _count: { _all: true },
       }),
-      prisma.budgetLineItem.aggregate({
+      // One row per line-item currency: budget amounts are never added
+      // across currencies.
+      prisma.budgetLineItem.groupBy({
+        by:    ['currency'],
         where: { budget: scoped },
         _sum:  { budgetedAmount: true, actualSpend: true },
       }),
@@ -385,8 +394,15 @@ export async function getDashboardStats(actor: RequestUser): Promise<DashboardSt
     const countWhere = (status?: string) => invByCurrencyStatus
       .filter((r) => status === undefined || r.status === status)
       .reduce((n, r) => n + r._count._all, 0);
-    const budgetTotal    = Number(budgetLineAgg._sum.budgetedAmount ?? 0);
-    const budgetSpent    = Number(budgetLineAgg._sum.actualSpend    ?? 0);
+    const budgetByCurrency = budgetTotalsByCurrency(
+      budgetLineAgg.map((r) => ({
+        currency:       r.currency,
+        budgetedAmount: r._sum.budgetedAmount,
+        actualSpend:    r._sum.actualSpend,
+      })),
+      company?.currency,
+    );
+    const budgetCompany = budgetTotalsFor(budgetByCurrency, company?.currency ?? '');
 
     const labourByCurrency = labourCostByCurrency(monthLabour)
       .map(({ currency, total }) => ({ currency, total: toCents(total) }));
@@ -413,13 +429,15 @@ export async function getDashboardStats(actor: RequestUser): Promise<DashboardSt
         })),
       },
       budget: {
-        totalBudgeted:  budgetTotal,
-        totalSpent:     budgetSpent,
-        totalRemaining: budgetTotal - budgetSpent,
+        totalBudgeted:  budgetCompany.totalBudgeted,
+        totalSpent:     budgetCompany.totalSpent,
+        totalRemaining: budgetCompany.totalRemaining,
         budgetsCount,
         overspendCount: overspendBudgetData.filter((b) =>
           b.lineItems.some((li) => Number(li.actualSpend) > Number(li.budgetedAmount)),
         ).length,
+        byCurrency: budgetByCurrency.map(({ currency, totalBudgeted, totalSpent, totalRemaining }) =>
+          ({ currency, totalBudgeted, totalSpent, totalRemaining })),
       },
     };
   }
@@ -600,6 +618,7 @@ export async function getDashboardStats(actor: RequestUser): Promise<DashboardSt
       totalRemaining: null,
       budgetsCount:   null,
       overspendCount: null,
+      byCurrency:     null,
     },
     deliveries: {
       thisMonthCount:         monthDeliveries,

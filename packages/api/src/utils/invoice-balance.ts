@@ -12,9 +12,9 @@ import { InvoiceStatus, Prisma } from '@prisma/client';
  *   - draft:      not yet submitted; can still be edited or deleted. Not owed.
  *   - cancelled:  withdrawn; no payment can be recorded. Not owed.
  *   - paid:       settled; its balance is zero.
- *   - submitted:  received and awaiting approval; the overdue sweep moves it
- *                 to overdue after its due date, so it is a claim with a due
- *                 date. Owed.
+ *   - submitted:  received and awaiting approval; a claim against the company
+ *                 with its own due date (it stays submitted past that date
+ *                 until it is approved). Owed.
  *   - approved, partially_paid, overdue: the states a payment can be recorded
  *                 against. Owed.
  *   - disputed:   not in Outstanding; its balance is reported separately as

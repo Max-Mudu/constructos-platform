@@ -213,9 +213,9 @@ function computeStatusFromPayments(
   if (paid > 0 && paid < total) {
     return { status: 'partially_paid', paidAt: null };
   }
-  // No payments — if overdue and currently approved/submitted, mark overdue
+  // No payments: an approved or partially paid invoice past its due date is overdue
   if (paid === 0 && dueDate < now &&
-      (currentStatus === 'approved' || currentStatus === 'submitted' || currentStatus === 'partially_paid')) {
+      (currentStatus === 'approved' || currentStatus === 'partially_paid')) {
     return { status: 'overdue', paidAt: null };
   }
   return { status: currentStatus, paidAt: null };
@@ -237,13 +237,14 @@ export async function listInvoices(actor: RequestUser, filter: ListInvoicesFilte
   // Authorise before any side effect. Throws 403 for roles without financial reads.
   const scope = await requireFinanceReadScope(actor);
 
-  // First, mark overdue invoices (company-wide maintenance, unchanged)
+  // First, mark approved and partially paid invoices past their due date as
+  // overdue (company-wide maintenance)
   const today = new Date();
   today.setHours(0, 0, 0, 0);
   await prisma.invoice.updateMany({
     where: {
       companyId: actor.companyId,
-      status:    { in: ['approved', 'submitted', 'partially_paid'] },
+      status:    { in: ['approved', 'partially_paid'] },
       dueDate:   { lt: today },
     },
     data: { status: 'overdue' },
@@ -696,8 +697,12 @@ export async function deletePayment(invoiceId: string, paymentId: string, actor:
     const newPaid = Number(remaining._sum.amount ?? 0);
     const total   = Number(invoice.totalAmount);
 
+    // A cancelled invoice stays cancelled: removing a payment corrects the
+    // paid amount, it does not reopen the invoice.
     let newStatus: InvoiceStatus;
-    if (newPaid >= total && total > 0) {
+    if (invoice.status === 'cancelled') {
+      newStatus = 'cancelled';
+    } else if (newPaid >= total && total > 0) {
       newStatus = 'paid';
     } else if (newPaid > 0) {
       newStatus = 'partially_paid';

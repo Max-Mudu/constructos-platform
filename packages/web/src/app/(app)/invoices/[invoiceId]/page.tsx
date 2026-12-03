@@ -5,6 +5,7 @@ import { useParams, useRouter } from 'next/navigation';
 import Link from 'next/link';
 import { invoiceApi, ApiError } from '@/lib/api';
 import { Invoice } from '@/lib/types';
+import { isOverdue, pastDueHint } from '@/lib/invoice-due';
 import { useAuthStore } from '@/store/auth.store';
 import { invoiceBalance } from '@/lib/invoice-figures';
 import { PageHeader } from '@/components/ui/PageHeader';
@@ -49,11 +50,6 @@ const STATUS_VARIANT: Record<string, 'pending' | 'active' | 'inactive' | 'warnin
 
 function fmt(val: string | number, currency = 'USD') {
   return Number(val).toLocaleString('en-US', { style: 'currency', currency, maximumFractionDigits: 2 });
-}
-
-function isOverdue(invoice: Invoice): boolean {
-  return invoice.status === 'overdue' ||
-    (['approved', 'submitted', 'partially_paid'].includes(invoice.status) && new Date(invoice.dueDate) < new Date());
 }
 
 // ─── Record payment form ──────────────────────────────────────────────────────
@@ -278,6 +274,7 @@ export default function InvoiceDetailPage() {
   const { label: balanceLabel, amount: balance } = invoiceBalance(invoice);
   const pct         = total > 0 ? Math.min((paid / total) * 100, 100) : 0;
   const overdue     = isOverdue(invoice);
+  const pastDue     = pastDueHint(invoice);
 
   const canSubmit   = canManage && invoice.status === 'draft';
   const canApprove  = canFinanceApprove && ['submitted', 'draft'].includes(invoice.status);
@@ -372,6 +369,8 @@ export default function InvoiceDetailPage() {
           </span>
         )}
       </div>
+
+      {pastDue && <p className="text-sm text-amber-600">{pastDue}</p>}
 
       {/* Overdue alert */}
       {overdue && invoice.status !== 'paid' && (

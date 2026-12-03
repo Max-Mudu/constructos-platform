@@ -5,6 +5,7 @@ import { getAccessibleProjectIds, getAccessibleSiteIds } from '../middleware/req
 import { RequestUser } from '../types';
 import { labourCostByCurrency } from '../utils/labour-cost';
 import { invoiceBalance, invoiceTotalsByCurrency, InvoiceCurrencyTotals } from '../utils/invoice-balance';
+import { budgetTotalsByCurrency, formatBudgetTotals } from '../utils/budget-totals';
 
 // ─── Types ─────────────────────────────────────────────────────────────────────
 
@@ -392,16 +393,14 @@ export async function budgetReport(
     orderBy: { createdAt: 'desc' },
   });
 
-  let totalBudgeted = 0;
-  let totalSpent    = 0;
+  // One total per currency, never a sum across currencies.
+  const totals = budgetTotalsByCurrency(budgets.flatMap((b) => b.lineItems));
   const rows: string[][] = [];
 
   for (const budget of budgets) {
     for (const li of budget.lineItems) {
       const budgeted = Number(li.budgetedAmount);
       const spent    = Number(li.actualSpend);
-      totalBudgeted += budgeted;
-      totalSpent    += spent;
       rows.push([
         budget.project.name,
         budget.name,
@@ -423,9 +422,9 @@ export async function budgetReport(
     filters:     buildActiveFilters(filters),
     summary: [
       { label: 'Budgets',         value: String(budgets.length) },
-      { label: 'Total Budgeted',  value: fmt(totalBudgeted) },
-      { label: 'Total Spent',     value: fmt(totalSpent) },
-      { label: 'Total Remaining', value: fmt(totalBudgeted - totalSpent) },
+      { label: 'Total Budgeted',  value: formatBudgetTotals(totals, 'totalBudgeted') },
+      { label: 'Total Spent',     value: formatBudgetTotals(totals, 'totalSpent') },
+      { label: 'Total Remaining', value: formatBudgetTotals(totals, 'totalRemaining') },
     ],
     columns: [
       'Project', 'Budget', 'Category', 'Description',
@@ -710,7 +709,7 @@ export async function projectHealthReport(
     }),
     prisma.budget.findMany({
       where: { companyId, projectId: { in: projectIds } },
-      include: { lineItems: { select: { budgetedAmount: true, actualSpend: true } } },
+      include: { lineItems: { select: { budgetedAmount: true, actualSpend: true, currency: true } } },
     }),
     prisma.deliveryRecord.groupBy({
       by: ['projectId'],
@@ -740,14 +739,8 @@ export async function projectHealthReport(
     };
   }
 
-  const budgetByProject: Record<string, { budgeted: number; spent: number }> = {};
-  for (const b of budgetRows) {
-    if (!budgetByProject[b.projectId]) budgetByProject[b.projectId] = { budgeted: 0, spent: 0 };
-    for (const li of b.lineItems) {
-      budgetByProject[b.projectId].budgeted += Number(li.budgetedAmount);
-      budgetByProject[b.projectId].spent    += Number(li.actualSpend);
-    }
-  }
+  const budgetLinesOf = (projectId: string) =>
+    budgetRows.filter((b) => b.projectId === projectId).flatMap((b) => b.lineItems);
 
   const deliveryByProject: Record<string, number> = {};
   for (const r of deliveryRows) {
@@ -762,7 +755,7 @@ export async function projectHealthReport(
 
   const rows = projects.map((p) => {
     const inv  = invoiceByProject[p.id]  ?? { count: 0, value: fmt(0) };
-    const bud  = budgetByProject[p.id]   ?? { budgeted: 0, spent: 0 };
+    const bud  = budgetTotalsByCurrency(budgetLinesOf(p.id));
     const del  = deliveryByProject[p.id] ?? 0;
     const inst = openInstructionsByProject[p.id] ?? 0;
     return [
@@ -774,8 +767,8 @@ export async function projectHealthReport(
       fmtDate(p.endDate),
       String(inv.count),
       inv.value,
-      fmt(bud.budgeted),
-      fmt(bud.spent),
+      formatBudgetTotals(bud, 'totalBudgeted'),
+      formatBudgetTotals(bud, 'totalSpent'),
       String(del),
       String(inst),
     ];
