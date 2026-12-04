@@ -67,6 +67,8 @@ export interface EntryFailure {
   kind:    FailureKind;
   message: string;
   status?: number;
+  /** The server's error code, when it sent one. */
+  code?:   string;
   at:      string;
 }
 
@@ -150,6 +152,8 @@ export interface QueueDeps {
   newId?:        () => string;
   /** Id format check; the default is the API's (a UUID). Only tests replace it. */
   isValidId?:    (id: unknown) => boolean;
+  /** Told about every entry that becomes failed (the app forgets workers the server refused). */
+  onFailed?:     (entry: QueueEntry) => void;
   /** Device log for failures and deliberate removals (no payload contents). */
   warn?:         (message: string) => void;
 }
@@ -1071,7 +1075,7 @@ export class OfflineQueue {
           if (check.kind === 'unknown') return this.checkFailed(check.err);
           if (check.kind === 'other' && onlyRateHidden(entry, check.record)) return this.conflictFailure(entry, check.record, c.message);
         }
-        return { kind: 'failed', failure: { kind: 'rejected', status: c.status, message: c.message } };
+        return { kind: 'failed', failure: { kind: 'rejected', status: c.status, message: c.message, code: c.code } };
       }
       case 'conflict': {
         if (c.code !== undefined && !DUPLICATE_CODES.has(c.code)) {
@@ -1176,6 +1180,7 @@ export class OfflineQueue {
     e.nextAttemptAt = undefined;
     this.record(file, 'failed', e, failure.kind);
     this.warn(`entry ${e.id} (${e.type}) needs attention: ${failure.kind}`);
+    try { this.deps.onFailed?.(e); } catch { /* informational */ }
   }
 
   /** Synced entries are counted for a day, without their contents, then removed. */

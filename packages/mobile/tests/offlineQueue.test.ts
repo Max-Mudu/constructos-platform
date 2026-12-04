@@ -1257,3 +1257,18 @@ describe('log-out steps', () => {
     assert.equal(onDisk(h).entries.length, 1);
   });
 });
+
+test('[form-cache] an entry refused because the worker is inactive is reported with the server\'s code, so the worker is no longer offered', async () => {
+  const h = new Harness();
+  const failed: Array<string | undefined> = [];
+  const q = new OfflineQueue({
+    storage: createFileStorage(h.fs, QUEUE_PATH, h.clock.now), transport: transportFor(h), now: h.clock.now,
+    currentUserId: () => h.userId, isValidId: () => true,
+    onFailed: (e: QueueEntry) => { failed.push(e.failure?.code); },
+  } as ConstructorParameters<typeof OfflineQueue>[0]);
+  await q.enqueue('labour_create', labourPayload());
+  h.server.failNextWrites(422, 1, 'This worker is inactive', 'WORKER_INACTIVE');
+  await q.flush();
+  assert.equal(only(h).state, 'failed');
+  assert.deepEqual(failed, ['WORKER_INACTIVE']);
+});

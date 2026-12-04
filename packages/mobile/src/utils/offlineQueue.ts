@@ -14,6 +14,7 @@ import { useAuthStore } from '../store/auth.store';
 import { apiClient, QueuedRequestConfig } from '../api/client';
 import { API_ORIGIN } from '../constants/api';
 import { AttendanceRecord, LabourEntry } from '../types';
+import { formCache } from './formCache';
 import {
   OfflineQueue, QueueEntry, QueueTransport, ServerRecord, createFileStorage,
 } from './offlineQueueCore';
@@ -113,5 +114,11 @@ export const offlineQueue = new OfflineQueue({
   transport,
   now: Date.now,
   currentUserId: () => useAuthStore.getState().user?.id ?? null,
+  onFailed: (entry) => {
+    const workerId = ((entry.payload['data'] ?? {}) as Record<string, unknown>)['workerId'];
+    if (entry.failure?.code === 'WORKER_INACTIVE' && typeof workerId === 'string') {
+      void formCache.forgetWorker(workerId).catch(() => undefined);
+    }
+  },
   warn: (message) => console.warn(message),
 });
