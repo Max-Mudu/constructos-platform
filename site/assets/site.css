@@ -126,7 +126,7 @@ li { margin-bottom: .35em; }
 main section { padding: 3rem 0; }
 main section + section { border-top: 1px solid var(--border); }
 .section-intro { color: var(--text-2); max-width: 46rem; }
-.grid { display: grid; gap: 1rem; grid-template-columns: repeat(auto-fit, minmax(16rem, 1fr)); margin-top: 1.5rem; }
+.grid { display: grid; gap: 1rem; grid-template-columns: repeat(auto-fit, minmax(min(16rem, 100%), 1fr)); margin-top: 1.5rem; }
 .card {
   background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius);
   padding: 1.25rem 1.25rem 1rem;
@@ -139,7 +139,7 @@ main section + section { border-top: 1px solid var(--border); }
   background: var(--accent-subtle); color: var(--accent); border: 1px solid var(--note-border);
   white-space: nowrap;
 }
-.prose { max-width: 46rem; }
+.prose > * { max-width: 46rem; }
 .prose h2 { margin-top: 2rem; }
 .prose h2:first-child { margin-top: 0; }
 
