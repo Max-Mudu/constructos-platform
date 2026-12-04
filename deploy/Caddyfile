@@ -1,0 +1,133 @@
+# Reverse proxy for the ConstructOS server. Caddy rather than Nginx: it obtains
+# and renews certificates itself, so there is no certbot timer or reload hook to
+# maintain, and its default proxy behaviour does not buffer streamed responses.
+#
+# Values come from stack.env through compose.yml. Check a change with:
+#   docker compose ... run --rm caddy caddy validate --config /etc/caddy/Caddyfile
+{
+	email {$ACME_EMAIL}
+	# No runtime admin API: configuration changes are deploys.
+	admin off
+	# Optional extra global option, for example the Let's Encrypt staging
+	# directory while testing (stack.env). Empty in normal use.
+	{$CADDY_GLOBAL_OPTIONS}
+	servers {
+		# HTTP/3 needs UDP 443, which the firewall keeps closed.
+		protocols h1 h2
+		timeouts {
+			read_header 10s
+			# A 25 MiB upload at about 45 kB/s. An HTTP/1.1 live-update stream (off
+			# in production) would be reconnected when this runs out.
+			read_body 10m
+			idle 2m
+		}
+	}
+	# Links can carry one-time tokens in the query string and requests carry
+	# credentials in headers: neither may reach a log. This is the log of proxy
+	# errors; access logs have the same filter below. (Global options cannot
+	# import a snippet, so it is written twice.)
+	log {
+		format filter {
+			wrap json
+			fields {
+				request>uri regexp [?].* ?-
+				request>headers delete
+				resp_headers delete
+			}
+		}
+	}
+}
+
+(access_log) {
+	log {
+		output stdout
+		format filter {
+			wrap json
+			fields {
+				request>uri regexp [?].* ?-
+				request>headers delete
+				resp_headers delete
+			}
+		}
+	}
+}
+
+# The API (Fastify). Every request reaches it through exactly one proxy, this
+# one, so TRUST_PROXY=1 is the right setting for all clients.
+(api) {
+	# API limit: 25 MiB per file (packages/api/src/server.ts) plus the multipart
+	# envelope.
+	request_body {
+		max_size 27MiB
+	}
+	# JSON only: never uploads, PDFs or text/event-stream.
+	encode {
+		gzip
+		match {
+			header Content-Type application/json*
+		}
+	}
+	reverse_proxy 127.0.0.1:3001 {
+		# Replaces whatever the client sent with the address of the connection.
+		# There is no CDN in front of this server; adding one needs a new design
+		# for this line and for TRUST_PROXY.
+		header_up X-Forwarded-For {remote_host}
+		header_up -Forwarded
+		header_up -X-Real-IP
+		transport http {
+			# Shorter than the server's own keep-alive (72 s), so a request is
+			# never sent on a connection the server is closing.
+			keepalive 60s
+		}
+	}
+}
+
+# For the phone apps, which are built with https://<API_DOMAIN>/api/v1.
+{$API_DOMAIN} {
+	import access_log
+	import api
+}
+
+{$APP_DOMAIN} {
+	import access_log
+
+	# The web app uses the API on its own origin: API calls (the refresh cookie
+	# belongs to this host), uploaded files and the health check go straight to
+	# the API, so the browser makes no cross-origin request. One hop less than
+	# the web server's /api/v1 rewrite, which stays in the build
+	# (API_INTERNAL_URL) and forwards X-Forwarded-For unchanged: both ways give
+	# the API the same client address.
+	@api path /api/v1 /api/v1/* /uploads/* /health
+	handle @api {
+		import api
+	}
+
+	handle {
+		# ">" sets the header on the final response, replacing any other value.
+		# CSP: Next.js 14 writes inline scripts into every page, so scripts are
+		# limited to this origin plus inline ones (no eval, no other host).
+		# Images may come from https: because Daily Report photos are short-lived
+		# links to the private bucket.
+		header {
+			>Strict-Transport-Security "max-age=31536000"
+			>X-Content-Type-Options nosniff
+			>X-Frame-Options DENY
+			>Referrer-Policy same-origin
+			>Permissions-Policy "camera=(self), geolocation=(self), microphone=(), payment=(), usb=()"
+			>Content-Security-Policy "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; font-src 'self' data:; connect-src 'self'; media-src 'self' blob:; worker-src 'self' blob:; frame-src 'self' blob:; object-src 'none'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'"
+			-X-Powered-By
+		}
+		request_body {
+			max_size 1MiB
+		}
+		reverse_proxy 127.0.0.1:3000 {
+			header_up X-Forwarded-For {remote_host}
+			header_up -Forwarded
+			header_up -X-Real-IP
+			transport http {
+				# Below Node's 5 s keep-alive of `next start`.
+				keepalive 4s
+			}
+		}
+	}
+}

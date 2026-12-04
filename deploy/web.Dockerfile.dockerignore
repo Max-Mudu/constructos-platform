@@ -1,0 +1,12 @@
+# Only what the web image needs. Environment files never enter the build.
+*
+!package.json
+!package-lock.json
+!packages/api/package.json
+!packages/mobile/package.json
+!packages/web
+packages/web/.next
+packages/web/src/tests
+**/.env*
+**/node_modules
+**/*.tsbuildinfo
