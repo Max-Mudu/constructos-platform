@@ -66,6 +66,46 @@ check_private() {
   esac
 }
 
+# db_target <url>: host:port/name of a PostgreSQL URL (no user, no password).
+db_target() {
+  local rest="${1#*://}" hostport
+  rest="${rest%%[?]*}"
+  rest="${rest##*@}"
+  hostport="${rest%%/*}"
+  [[ "$hostport" == *:* ]] || hostport="$hostport:5432"
+  printf '%s/%s' "$hostport" "${rest#*/}"
+}
+
+# check_db_url <file> <key>: the URL must make Prisma verify the server's
+# certificate: exactly one sslmode=require, one sslaccept=strict and one sslcert
+# naming a CA file in the certs folder. Values are never printed.
+check_db_url() {
+  local file="$1" key="$2" url query p mode=0 accept=0 cert=0 certfile=""
+  local -a params=()
+  url="$(read_setting "$CONFIG_DIR/$file" "$key")"
+  [ -n "$url" ] || die "$key is empty in $file"
+  case "$url" in postgres://*|postgresql://*) ;; *) die "$key in $file is not a PostgreSQL URL" ;; esac
+  query=""
+  if [[ "$url" == *[?]* ]]; then query="${url#*[?]}"; fi
+  IFS='&' read -r -a params <<<"$query"
+  for p in "${params[@]}"; do
+    case "$p" in
+      sslmode=require)  mode=$((mode + 1)) ;;
+      sslmode=*)        die "$key in $file: sslmode must be require" ;;
+      sslaccept=strict) accept=$((accept + 1)) ;;
+      sslaccept=*)      die "$key in $file: sslaccept must be strict" ;;
+      sslcert=/etc/constructos/certs/*) cert=$((cert + 1)); certfile="${p#sslcert=/etc/constructos/certs/}" ;;
+      sslcert=*)        die "$key in $file: sslcert must name a file in /etc/constructos/certs" ;;
+    esac
+  done
+  if [ "$mode" != 1 ] || [ "$accept" != 1 ] || [ "$cert" != 1 ]; then
+    die "$key in $file must verify the server certificate: exactly one each of sslmode=require, sslaccept=strict and sslcert=/etc/constructos/certs/<CA file>"
+  fi
+  if ! [[ "$certfile" =~ ^[A-Za-z0-9._-]+$ ]] || [ ! -r "$CONFIG_DIR/certs/$certfile" ]; then
+    die "the CA file named by sslcert= in $file is not in $CONFIG_DIR/certs"
+  fi
+}
+
 load_config() {
   local file key value
   check_private "$CONFIG_DIR/api.env"
@@ -95,18 +135,11 @@ load_config() {
     fi
   done
   [ -z "$(read_setting "$CONFIG_DIR/api.env" MIGRATION_DATABASE_URL)" ] || die "MIGRATION_DATABASE_URL belongs in migrate.env, not in api.env"
-  # Prisma verifies the database certificate only with sslaccept=strict and a CA file.
-  local url
-  for file in api.env:DATABASE_URL migrate.env:MIGRATION_DATABASE_URL; do
-    url="$(read_setting "$CONFIG_DIR/${file%%:*}" "${file#*:}")"
-    [ -n "$url" ] || die "${file#*:} is empty in ${file%%:*}"
-    case "$url" in
-      *sslaccept=strict*sslcert=/etc/constructos/certs/*|*sslcert=/etc/constructos/certs/*sslaccept=strict*) ;;
-      *) die "${file#*:} in ${file%%:*} must verify the server certificate: add sslmode=require&sslaccept=strict&sslcert=/etc/constructos/certs/<CA file>" ;;
-    esac
-    [ -r "$CONFIG_DIR/certs/$(sed -E 's#.*sslcert=/etc/constructos/certs/([^&]*).*#\1#' <<<"$url")" ] \
-      || die "the CA file named by sslcert= in ${file%%:*} is not in $CONFIG_DIR/certs"
-  done
+  check_db_url api.env DATABASE_URL
+  check_db_url migrate.env MIGRATION_DATABASE_URL
+  # Migrations must change the database the API uses. Compared before anything runs.
+  [ "$(db_target "$(read_setting "$CONFIG_DIR/api.env" DATABASE_URL)")" = "$(db_target "$(read_setting "$CONFIG_DIR/migrate.env" MIGRATION_DATABASE_URL)")" ] \
+    || die "DATABASE_URL and MIGRATION_DATABASE_URL point at different databases (host, port or name)"
 }
 
 # compose <sha> <args...>: the stack exactly as that release defines it.

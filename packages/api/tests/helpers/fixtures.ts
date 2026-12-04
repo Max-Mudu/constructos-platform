@@ -584,7 +584,10 @@ function auditCleanup(): PrismaClient {
 
 export async function clearDatabase(): Promise<void> {
   // Leaf-level dependents first
-  await auditCleanup().auditLog.deleteMany();
+  const auditDb = auditCleanup();
+  await auditDb.auditLog.deleteMany();
+  // A separate client per test file would otherwise keep its connections open.
+  if (auditDb !== prisma) await auditDb.$disconnect();
   await prisma.notificationPreference.deleteMany();
   await prisma.notification.deleteMany();
   // Daily reports reference company, project, job site and users (RESTRICT);

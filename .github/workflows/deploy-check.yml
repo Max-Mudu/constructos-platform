@@ -116,7 +116,7 @@ jobs:
           TEST_DATABASE_URL: postgresql://cos_app:app-role-ci-only@localhost:5432/construction_platform_test?schema=public
           # Owner connection, used only to remove audit rows between tests
           # (tests/helpers/fixtures.ts). Everything else runs as cos_app.
-          TEST_CLEANUP_DATABASE_URL: postgresql://postgres:postgres@localhost:5432/construction_platform_test?schema=public
+          TEST_CLEANUP_DATABASE_URL: postgresql://postgres:postgres@localhost:5432/construction_platform_test?schema=public&connection_limit=1
         run: npx jest --ci --runInBand --forceExit
 
   bootstrap:

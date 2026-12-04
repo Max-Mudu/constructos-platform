@@ -16,9 +16,9 @@
 		protocols h1 h2
 		timeouts {
 			read_header 10s
-			# Generous: slow mobile uploads, and an HTTP/1.1 live-update stream (if
-			# ever enabled) is cut and reconnected when this runs out.
-			read_body 1h
+			# A 25 MiB upload at about 45 kB/s. An HTTP/1.1 live-update stream (off
+			# in production) would be reconnected when this runs out.
+			read_body 10m
 			idle 2m
 		}
 	}
@@ -104,13 +104,17 @@
 
 	handle {
 		# ">" sets the header on the final response, replacing any other value.
+		# CSP: Next.js 14 writes inline scripts into every page, so scripts are
+		# limited to this origin plus inline ones (no eval, no other host).
+		# Images may come from https: because Daily Report photos are short-lived
+		# links to the private bucket.
 		header {
 			>Strict-Transport-Security "max-age=31536000"
 			>X-Content-Type-Options nosniff
 			>X-Frame-Options DENY
 			>Referrer-Policy same-origin
 			>Permissions-Policy "camera=(self), geolocation=(self), microphone=(), payment=(), usb=()"
-			>Content-Security-Policy "frame-ancestors 'none'; base-uri 'self'; form-action 'self'"
+			>Content-Security-Policy "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; font-src 'self' data:; connect-src 'self'; media-src 'self' blob:; worker-src 'self' blob:; frame-src 'self' blob:; object-src 'none'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'"
 			-X-Powered-By
 		}
 		request_body {

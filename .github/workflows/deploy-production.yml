@@ -26,7 +26,7 @@ on:
         type: string
         required: false
       backup_ref:
-        description: "Backup label and time, needed when migrations are pending (this text is public: no addresses)"
+        description: "Backup label and time, needed when migrations are pending: letters, digits, . _ : , + - (public text, no addresses)"
         type: string
         required: false
 
@@ -79,14 +79,15 @@ jobs:
             preflight|deploy)
               # DEPLOY_DATABASE is the confirmed migration target (host:port/name).
               args+=(--commit "$COMMIT" --confirm-database "$DEPLOY_DATABASE")
-              if [ "$ACTION" = deploy ] && [ -n "$BACKUP_REF" ]; then args+=(--backup-ref "$BACKUP_REF"); fi
+              if [ "$ACTION" = deploy ] && [ -n "$BACKUP_REF" ]; then args+=(--backup-ref "${BACKUP_REF// /_}"); fi
               ;;
             rollback)
               [ -z "$COMMIT" ] || args+=(--to "$COMMIT")
               ;;
           esac
-          # %q quotes every input for the remote shell.
-          remote="cd /opt/constructos/repo && { git pull --quiet --ff-only && ./deploy/deploy.sh $(printf '%q ' "${args[@]}"); } > /opt/constructos/github-deploy.log 2>&1 < /dev/null"
+          # The key is limited on the server to deploy/remote.sh, which checks
+          # every word of this line and keeps the output on the server.
+          remote="${args[*]}"
           if ssh -i ~/.ssh/deploy_key -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o BatchMode=yes \
               -o ServerAliveInterval=30 "deploy@$DEPLOY_HOST" "$remote"; then
             echo "$ACTION finished."

@@ -131,6 +131,16 @@ expect_stop "a world-readable settings file is refused" "can be read by other us
 chmod o-r "$CONFIG_DIR/api.env"
 set_api_env deploy_main "" "sslmode=require"
 expect_stop "a database connection without certificate verification is refused" "must verify the server certificate" "$DEPLOY" deploy --commit "$A"
+set_api_env deploy_main "" "sslaccept=strict&sslcert=/etc/constructos/certs/db-ca.crt"
+expect_stop "a database URL without sslmode is refused" "must verify the server certificate" "$DEPLOY" deploy --commit "$A"
+set_api_env deploy_main "" "sslmode=prefer&sslaccept=strict&sslcert=/etc/constructos/certs/db-ca.crt"
+expect_stop "sslmode=prefer is refused" "sslmode must be require" "$DEPLOY" deploy --commit "$A"
+set_api_env deploy_main "" "$TLS&sslmode=disable"
+expect_stop "a second, weaker sslmode is refused" "sslmode must be require" "$DEPLOY" deploy --commit "$A"
+set_api_env deploy_main "" "$TLS&sslaccept=strict"
+expect_stop "a repeated parameter is refused" "exactly one each" "$DEPLOY" deploy --commit "$A"
+set_api_env deploy_other
+expect_stop "an API database other than the migration database is refused" "different databases" "$DEPLOY" deploy --commit "$A"
 set_api_env deploy_main
 set_migrate_env "sslmode=require&sslaccept=strict&sslcert=/etc/constructos/certs/missing.crt"
 expect_stop "a missing CA file is refused" "is not in" "$DEPLOY" deploy --commit "$A"
@@ -147,8 +157,6 @@ equals "preflight started no container" "$(docker ps -q --filter label=com.docke
 expect_stop "a failing backup check stops the deploy" "backup check failed" "$DEPLOY" deploy --commit "$A" --confirm-database "$DB" --backup-ref "test backup"
 set_stack_env /bin/true
 expect_stop "pending migrations without a backup reference are refused" "--backup-ref" "$DEPLOY" deploy --commit "$A" --confirm-database "$DB"
-set_api_env deploy_other
-expect_stop "an API database without the migrations is refused" "does not match this release" "$DEPLOY" deploy --commit "$A" --confirm-database "$DB" --backup-ref "test backup"
 set_api_env deploy_main "postgres:$PG_PASSWORD"
 expect_stop "an API connection with the owner role is refused" "can change the schema" "$DEPLOY" deploy --commit "$A" --confirm-database "$DB" --backup-ref "test backup"
 set_api_env deploy_main
@@ -177,6 +185,17 @@ equals "API headers are not doubled by the proxy" "$(grep -ci '^strict-transport
 docker exec constructos-web grep -rqF "https://$APP" .next/static || bad "the web origin is not in the web build"
 if docker exec constructos-web grep -rqF railway.app .next; then bad "the web build mentions railway.app"; fi
 pass "the web build uses its own origin for the API"
+
+# ── The web app runs under its Content-Security-Policy in a real browser ─────
+chrome() { timeout 90 google-chrome --headless=new --no-sandbox --disable-gpu --ignore-certificate-errors \
+  --host-resolver-rules="MAP $APP $HOST_IP" --enable-logging=stderr --v=0 --virtual-time-budget=10000 --dump-dom "$1"; }
+# Control: a policy violation is visible in this log.
+chrome "data:text/html,<meta http-equiv=Content-Security-Policy content=\"script-src 'none'\"><script>1</script>" > /dev/null 2> "$WORK/chrome-control.log" || true
+grep -qi 'content security policy' "$WORK/chrome-control.log" || bad "the browser log does not show a policy violation (control)"
+chrome "https://$APP/login" > "$WORK/login.html" 2> "$WORK/chrome.log" || true
+grep -qi '<input' "$WORK/login.html" || bad "the sign-in page did not render in the browser"
+if grep -i 'content security policy' "$WORK/chrome.log"; then bad "the web app breaks its Content-Security-Policy"; fi
+pass "the sign-in page loads in a browser without a policy violation"
 
 # ── Client addresses ─────────────────────────────────────────────────────────
 address_of() { docker logs constructos-api 2>&1 | grep -F "/api/v1/$1" | jq -r 'select(.req) | .req.remoteAddress' | tail -n 1; }
@@ -216,6 +235,16 @@ echo "INFO memory:"; docker stats --no-stream --format '{{.Name}} {{.MemUsage}}'
 
 # ── Second release, rollback, a release that cannot start ────────────────────
 checks "$B" success; checks "$BROKEN" success
+# ── The forced command of the GitHub deploy key ──────────────────────────────
+REMOTE="$APP_DIR/repo/deploy/remote.sh"
+expect_stop "remote: an unknown action is refused" "unknown action" env SSH_ORIGINAL_COMMAND="status" "$REMOTE"
+expect_stop "remote: a shell command after the arguments is refused" "full commit id" env SSH_ORIGINAL_COMMAND="preflight --commit $A;touch $WORK/pwned --confirm-database $DB" "$REMOTE"
+expect_stop "remote: an unknown option is refused" "unknown option" env SSH_ORIGINAL_COMMAND="preflight --commit $A --exec sh" "$REMOTE"
+[ ! -e "$WORK/pwned" ] || bad "remote: a command was executed"
+expect_ok "remote: a preflight runs deploy.sh" env SSH_ORIGINAL_COMMAND="preflight --commit $A --confirm-database $DB" "$REMOTE"
+grep -q 'Preflight passed' "$APP_DIR/github-deploy.log" || bad "remote: the output is not in github-deploy.log"
+pass "remote: the output stays on the server"
+
 expect_ok "a second release needs no backup when nothing is pending" "$DEPLOY" deploy --commit "$B" --confirm-database "$DB"
 equals "current release" "$(basename "$(readlink "$APP_DIR/current")")" "$B"
 expect_stop "a release that cannot start is replaced by the previous one" "returned to the previous release $B" "$DEPLOY" deploy --commit "$BROKEN" --confirm-database "$DB"

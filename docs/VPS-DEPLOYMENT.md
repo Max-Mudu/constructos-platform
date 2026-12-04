@@ -48,7 +48,7 @@ Steps 1 to 4 are independent. Step 4 takes the longest to become ready, so start
 
 Create `app.<domain>` and `api.<domain>`, each with an `A` record to the server's IPv4 address. Add `AAAA` records only if the server has working IPv6. There must be no proxying CDN in front: the client addresses rely on Caddy being the only proxy.
 
-Then change exactly these lines in the repository. They still name an old host that no longer runs:
+Then change exactly these lines in the repository. The address they hold now must not be used:
 
 | File | Line | New value |
 |---|---|---|
@@ -72,6 +72,8 @@ The server does not depend on the first line: the web image is built with `https
    apt-get update && apt-get install -y git
    git clone https://github.com/Max-Mudu/constructos-platform.git /root/constructos-setup
    cd /root/constructos-setup
+   git checkout --detach <reviewed commit>    # the commit of main you have reviewed, not whatever main is now
+   less deploy/bootstrap-vps.sh               # read what it will run
    ./deploy/bootstrap-vps.sh --ssh-key-file /root/deploy.pub            # shows what it would do
    ./deploy/bootstrap-vps.sh --ssh-key-file /root/deploy.pub --apply
    ```
@@ -96,7 +98,8 @@ Two roles, on one database:
 Once, as the owner role (for example in the provider's SQL editor), run [`deploy/db/create-app-role.sql`](../deploy/db/create-app-role.sql) with a password from the password manager in place of the placeholder. Every deploy then applies [`deploy/db/grants.sql`](../deploy/db/grants.sql) after the migrations. It also removes any access that the provider's own data-API roles have to the app's tables. The deploy stops if `DATABASE_URL` uses a role that can change the schema.
 
 - Turn the provider's data API off: the app does not use it. Do not enable row-level security on the app's tables: the API would then see no rows.
-- Both connections must verify the server certificate. Save the provider's CA certificate as `/etc/constructos/certs/db-ca.crt` (root:deploy, 0644, in a directory with mode 0755) and end both URLs with `?sslmode=require&sslaccept=strict&sslcert=/etc/constructos/certs/db-ca.crt`. Without `sslaccept=strict`, Prisma encrypts but does not check the certificate, so the deploy refuses such a URL.
+- `DATABASE_URL` and `MIGRATION_DATABASE_URL` must name the same host, port and database; the deploy compares them before migrating.
+- Both connections must verify the server certificate. Save the provider's CA certificate as `/etc/constructos/certs/db-ca.crt` (root:deploy, 0644, in a directory with mode 0755) and end both URLs with `?sslmode=require&sslaccept=strict&sslcert=/etc/constructos/certs/db-ca.crt`. Without `sslaccept=strict`, Prisma encrypts but does not check the certificate. The deploy refuses a URL unless it has exactly one each of `sslmode=require`, `sslaccept=strict` and `sslcert` naming a file in `/etc/constructos/certs`.
 - Use direct (or session-mode) connections, not a transaction pooler. Add `&connection_limit=10` to `DATABASE_URL`.
 - A database restored from a provider backup may not keep `cos_app`'s password: set it again after a restore.
 
@@ -199,10 +202,16 @@ The previous release keeps running. Do not edit the database by hand and do not 
 
 ## Deploying from GitHub (optional, later)
 
-`.github/workflows/deploy-production.yml` runs the same script over SSH. It starts by hand only and stops at once while its secrets are missing. The server procedure above does not need it. To use it, the owner:
+`.github/workflows/deploy-production.yml` runs the same script over SSH. It starts by hand only and stops at once while its secrets are missing. The server procedure above does not need it. To use it, the owner, in this order:
 
-1. Creates the environment `production` (Settings → Environments) with a **required reviewer** and deployment branches limited to `main`.
-2. Creates a separate SSH key pair for it and adds the public key to `/home/deploy/.ssh/authorized_keys`.
+1. Creates the environment `production` (Settings → Environments) and sets its protection rules **before adding any secret**: a **required reviewer**, and deployment branches limited to `main`.
+2. Creates a separate SSH key pair for it, without a passphrase, used for nothing else. On the server, adds the public key to `/home/deploy/.ssh/authorized_keys` as one line that limits it to the deploy wrapper:
+
+   ```text
+   restrict,command="/opt/constructos/repo/deploy/remote.sh" ssh-ed25519 AAAA... github-deploy
+   ```
+
+   With `restrict` and a forced command, the key opens no shell, no terminal and no forwarding; `deploy/remote.sh` accepts only `preflight`, `deploy` or `rollback` with checked arguments.
 3. Adds these environment secrets: `DEPLOY_HOST`, `DEPLOY_SSH_KEY` (the private key), `DEPLOY_KNOWN_HOSTS` (the output of `ssh-keyscan <server>`, compared with the fingerprint in the provider's console) and `DEPLOY_DATABASE` (the migration target, `host:port/name`).
 
 The repository is public, so the run only shows whether it succeeded. The details are in `/opt/constructos/github-deploy.log` on the server.

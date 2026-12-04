@@ -15,6 +15,8 @@ BEGIN
   END IF;
 END $$;
 
+-- Nobody but the owner creates objects in the schema.
+REVOKE CREATE ON SCHEMA public FROM PUBLIC;
 GRANT USAGE ON SCHEMA public TO cos_app;
 REVOKE CREATE ON SCHEMA public FROM cos_app;
 GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO cos_app;
