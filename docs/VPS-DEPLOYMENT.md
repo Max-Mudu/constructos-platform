@@ -194,7 +194,7 @@ Verify on the server after the first deploy, and after any change to the proxy o
 ./deploy/deploy.sh rollback --to <commit id> # to another one listed by `status`
 ```
 
-This starts the earlier images and never touches the database. The earlier release runs against the newer schema, which works as long as migrations only add. Rolling back takes about as long as a restart, because nothing is built.
+This starts the earlier images and never touches the database. **A rollback does not undo a database migration:** any migration the newer release applied stays applied. Undoing one needs a corrective migration or a restore from the backup taken before the deploy, and that is the owner's decision. The earlier release runs against the newer schema, which works as long as migrations only add. Rolling back takes about as long as a restart, because nothing is built.
 
 ### When a migration fails
 
