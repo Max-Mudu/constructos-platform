@@ -33,6 +33,7 @@ import { enqueueOutcome, offlineQueue, shouldQueueAfterError } from '../../src/u
 import { OfflineSyncPanel } from '../../src/components/OfflineSyncPanel';
 import { formatLabourCost, labourCostTotals } from '../../src/utils/labourCost';
 import { bookableWorkers } from '../../src/utils/workers';
+import { formCache, offlineListNote } from '../../src/utils/formCache';
 import { useOfflineQueue } from '../../src/hooks/useOfflineQueue';
 import {
   LabourEntry,
@@ -138,19 +139,21 @@ function CreateLabourModal({
   const [rate, setRate] = useState('');
   const [notes, setNotes] = useState('');
   const [saving, setSaving] = useState(false);
+  // Set when the lists come from this phone (no connection): how old they are.
+  const [listNote, setListNote] = useState<string | null>(null);
 
   useEffect(() => {
     if (!visible) return;
     setDate(new Date().toISOString().split('T')[0] ?? '');
-    // Labour cannot be recorded for an inactive worker, so only active ones are offered.
-    if (hasDefaultContext) {
-      workersApi.list().then((w) => setWorkers(bookableWorkers(w))).catch(() => {});
-    } else {
-      Promise.all([projectsApi.list(), workersApi.list()])
-        .then(([p, w]) => {
-          setProjects(p);
-          setWorkers(bookableWorkers(w));
-        })
+    setListNote(null);
+    // Labour cannot be recorded for an inactive worker, so only active ones are
+    // offered (and only those are kept for offline use).
+    formCache.load('workers', async () => bookableWorkers(await workersApi.list()))
+      .then((r) => { setWorkers(r.value); if (r.fromCache) setListNote(offlineListNote(r.savedAt)); })
+      .catch(() => {});
+    if (!hasDefaultContext) {
+      formCache.load('projects', () => projectsApi.list())
+        .then((r) => { setProjects(r.value); if (r.fromCache) setListNote(offlineListNote(r.savedAt)); })
         .catch(() => {});
     }
   }, [visible]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -160,7 +163,7 @@ function CreateLabourModal({
     setSiteId('');
 
     try {
-      setSites(await projectsApi.listSites(pid));
+      setSites((await formCache.load(`sites:${pid}`, () => projectsApi.listSites(pid))).value);
     } catch {
       setSites([]);
     }
@@ -269,6 +272,7 @@ function CreateLabourModal({
             </>
           )}
 
+          {listNote && <Text style={styles.emptyText}>{listNote}</Text>}
           <Text style={[styles.fieldLabel, { marginTop: hasDefaultContext ? 0 : 12 }]}>Worker *</Text>
           {workers.length === 0 ? (
             <Text style={styles.emptyText}>No workers found</Text>
