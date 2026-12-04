@@ -81,7 +81,9 @@ runs:
         echo "Node $(node --version)"
         echo "ANDROID_HOME=$ANDROID_HOME"
         ls "$ANDROID_HOME/build-tools" "$ANDROID_HOME/platforms" "$ANDROID_HOME/ndk" 2>/dev/null || true
-        sed -n '/^\[versions\]/,/^# Dependencies/p' node_modules/react-native/gradle/libs.versions.toml
+        rn="$(cd packages/mobile && node -p "require('path').dirname(require.resolve('react-native/package.json'))")"
+        echo "react-native at $rn"
+        sed -n '/^\[versions\]/,/^# Dependencies/p' "$rn/gradle/libs.versions.toml"
 
     - name: Generate the native Android project (expo prebuild)
       shell: bash
