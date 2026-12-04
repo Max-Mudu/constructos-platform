@@ -163,7 +163,9 @@ describe('start-up', () => {
 
   it('changes nothing outside production', () => {
     for (const NODE_ENV of ['development', 'test']) {
-      const r = boot({ NODE_ENV, JWT_SECRET: EXAMPLE_ACCESS, JWT_REFRESH_SECRET: EXAMPLE_ACCESS, SSE_ENABLED: 'true' });
+      // Test mode has its own rule that e-mail stays on this machine (test-environment-isolation.test.ts).
+      const smtp = NODE_ENV === 'test' ? { SMTP_HOST: '' } : {};
+      const r = boot({ NODE_ENV, JWT_SECRET: EXAMPLE_ACCESS, JWT_REFRESH_SECRET: EXAMPLE_ACCESS, SSE_ENABLED: 'true', ...smtp });
       expect(r.error).toBeNull();
       expect(r.warnings).toEqual([]);
     }
