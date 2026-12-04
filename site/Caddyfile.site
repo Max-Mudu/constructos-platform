@@ -1,0 +1,64 @@
+# Public website at the apex domain, with www redirected to it.
+#
+# To use: add this file's contents to deploy/Caddyfile (branch feat/deploy-vps,
+# which defines the access_log snippet imported below), set SITE_DOMAIN in
+# stack.env (the bare domain, without "www."), copy site/ to /srv/site on the
+# server and mount it read-only into the Caddy container at /srv/site
+# (compose.yml). Check with `caddy validate` as described in deploy/Caddyfile.
+#
+# Headers: the same set as the web app block in deploy/Caddyfile, with a
+# stricter policy because this site has no scripts, forms, frames or outside
+# resources and needs no camera or location.
+
+(site_headers) {
+	header {
+		>Strict-Transport-Security "max-age=31536000"
+		>X-Content-Type-Options nosniff
+		>X-Frame-Options DENY
+		>Referrer-Policy same-origin
+		>Permissions-Policy "camera=(), geolocation=(), microphone=(), payment=(), usb=()"
+		>Content-Security-Policy "default-src 'none'; style-src 'self'; img-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+	}
+}
+
+www.{$SITE_DOMAIN} {
+	import access_log
+	redir https://{$SITE_DOMAIN}{uri} permanent
+}
+
+{$SITE_DOMAIN} {
+	import access_log
+	import site_headers
+	root * /srv/site
+	encode gzip
+
+	# Pages: short cache so text changes show quickly. Styles and icon: a day.
+	@assets path /assets/* /favicon.svg
+	@pages not path /assets/* /favicon.svg
+	header @assets Cache-Control "public, max-age=86400"
+	header @pages Cache-Control "public, max-age=300"
+
+	# The site has no forms or uploads.
+	request_body {
+		max_size 1KiB
+	}
+	@notRead not method GET HEAD
+	respond @notRead 405
+
+	# /features serves features.html as well as /features.html.
+	try_files {path} {path}.html
+	file_server
+
+	handle_errors {
+		@notFound expression {err.status_code} == 404
+		handle @notFound {
+			import site_headers
+			rewrite * /404.html
+			file_server
+		}
+		handle {
+			import site_headers
+			respond "{err.status_code} {err.status_text}"
+		}
+	}
+}
