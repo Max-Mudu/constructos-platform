@@ -1,0 +1,21 @@
+[Unit]
+Description=ConstructOS file backup
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=constructos-backup
+Group=constructos-backup
+ExecStart=/usr/bin/env bash /opt/constructos/ops/backup/backup-files.sh
+TimeoutStartSec=6h
+Nice=10
+StateDirectory=constructos-backup
+StateDirectoryMode=0700
+UMask=0077
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+NoNewPrivileges=true
+CapabilityBoundingSet=
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
