@@ -1341,8 +1341,9 @@ export const invoiceApi = {
   submit: (invoiceId: string) =>
     request<{ invoice: import('./types').Invoice }>(`/invoices/${invoiceId}/submit`, { method: 'POST' }),
 
-  approve: (invoiceId: string) =>
-    request<{ invoice: import('./types').Invoice }>(`/invoices/${invoiceId}/approve`, { method: 'POST' }),
+  /** version: the invoice's updatedAt as shown to the approver. */
+  approve: (invoiceId: string, version: string) =>
+    request<{ invoice: import('./types').Invoice }>(`/invoices/${invoiceId}/approve`, { method: 'POST', body: JSON.stringify({ version }) }),
 
   dispute: (invoiceId: string, notes?: string) =>
     request<{ invoice: import('./types').Invoice }>(`/invoices/${invoiceId}/dispute`, {

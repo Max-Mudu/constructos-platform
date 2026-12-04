@@ -1,5 +1,5 @@
 import { prisma } from '../utils/prisma';
-import { NotFoundError, ForbiddenError, ConflictError, ValidationError } from '../utils/errors';
+import { AppError, NotFoundError, ForbiddenError, ConflictError, ValidationError } from '../utils/errors';
 import { RequestUser } from '../types';
 import { InvoiceStatus, InvoiceVendorType, Prisma } from '@prisma/client';
 import { createNotification } from './notification.service';
@@ -166,9 +166,9 @@ async function lockInvoiceStatus(
   invoiceId: string,
   companyId: string,
   allowed: readonly InvoiceStatus[],
-): Promise<void> {
-  const rows = await tx.$queryRaw<Array<{ status: InvoiceStatus }>>`
-    SELECT "status" FROM "invoices"
+): Promise<{ status: InvoiceStatus; updatedAt: Date }> {
+  const rows = await tx.$queryRaw<Array<{ status: InvoiceStatus; updatedAt: Date }>>`
+    SELECT "status", "updatedAt" FROM "invoices"
     WHERE "id" = ${invoiceId} AND "companyId" = ${companyId}
     FOR UPDATE`;
   if (rows.length === 0) throw new NotFoundError('Invoice not found');
@@ -178,6 +178,24 @@ async function lockInvoiceStatus(
       `This invoice was changed by someone else at the same time and is now ${status.replace('_', ' ')}. Reload it and try again.`,
     );
   }
+  return rows[0]!;
+}
+
+// ─── Approval of the version the approver saw ────────────────────────────────
+//
+// An approval names the invoice version the approver reviewed: its updatedAt as
+// returned by GET /invoices/:id. Every change to the invoice row moves it (edit
+// of amount, currency, vendor, dates, links or notes; a status change), and
+// adding or removing a line item moves it too. If the invoice changed after the
+// approver opened it, or no version is sent (an older app), the approval is
+// refused with 409 and nothing is written.
+
+const VERSION_REQUIRED = 'This screen is out of date. Reload the invoice, review it and approve again.';
+const VERSION_CHANGED  = 'This invoice changed since you opened it. Review the updated invoice before approving.';
+
+/** Moves the invoice version when its line items change. */
+async function touchInvoice(tx: Prisma.TransactionClient, invoiceId: string): Promise<void> {
+  await tx.invoice.update({ where: { id: invoiceId }, data: { updatedAt: new Date() } });
 }
 
 // ─── Link-ID validation (never trust a supplied ID) ──────────────────────────
@@ -499,13 +517,17 @@ export async function submitInvoice(invoiceId: string, actor: RequestUser) {
   return updated;
 }
 
-export async function approveInvoice(invoiceId: string, actor: RequestUser) {
+export async function approveInvoice(invoiceId: string, actor: RequestUser, seenVersion?: string) {
   if (!canFinanceApprove(actor)) throw new ForbiddenError('Only finance staff can approve invoices');
   const invoice = await getInvoiceOrThrow(invoiceId, actor);
   if (!['submitted', 'draft'].includes(invoice.status)) throw new ValidationError('Invoice must be in draft or submitted state to approve');
+  if (!seenVersion) throw new AppError(409, VERSION_REQUIRED, 'INVOICE_VERSION_REQUIRED');
 
   const updated = await prisma.$transaction(async (tx) => {
-    await lockInvoiceStatus(tx, invoiceId, actor.companyId, ['submitted', 'draft']);
+    const current = await lockInvoiceStatus(tx, invoiceId, actor.companyId, ['submitted', 'draft']);
+    if (new Date(seenVersion).getTime() !== current.updatedAt.getTime()) {
+      throw new AppError(409, VERSION_CHANGED, 'INVOICE_CHANGED');
+    }
     return tx.invoice.update({
       where: { id: invoiceId },
       data:  { status: 'approved', approvedById: actor.id, approvedAt: new Date() },
@@ -617,6 +639,7 @@ export async function addLineItem(invoiceId: string, input: CreateLineItemInput,
         notes:       input.notes ?? null,
       },
     });
+    await touchInvoice(tx, invoiceId);
   });
 
   await audit(actor, 'update', 'Invoice', invoiceId);
@@ -638,6 +661,7 @@ export async function deleteLineItem(invoiceId: string, lineItemId: string, acto
   await prisma.$transaction(async (tx) => {
     await lockInvoiceStatus(tx, invoiceId, actor.companyId, ['draft', 'submitted']);
     await tx.invoiceLineItem.delete({ where: { id: lineItemId } });
+    await touchInvoice(tx, invoiceId);
   });
   await audit(actor, 'update', 'Invoice', invoiceId);
 }

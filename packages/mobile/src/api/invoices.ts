@@ -12,8 +12,9 @@ export const invoicesApi = {
     return res.data.invoice;
   },
 
-  approve: async (invoiceId: string): Promise<Invoice> => {
-    const res = await apiClient.post<{ invoice: Invoice }>(`/invoices/${invoiceId}/approve`);
+  /** version: the invoice's updatedAt as shown to the approver. */
+  approve: async (invoiceId: string, version: string): Promise<Invoice> => {
+    const res = await apiClient.post<{ invoice: Invoice }>(`/invoices/${invoiceId}/approve`, { version });
     return res.data.invoice;
   },
 
