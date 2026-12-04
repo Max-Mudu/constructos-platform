@@ -108,7 +108,7 @@ async function main(work) {
   for (const o of Object.values(index)) lines.push(`${o.object}\t${o.encryptedSize}\t${o.encryptedSha256}`);
   const listFile = path.join(work, 'objects.txt');
   fs.writeFileSync(listFile, `${lines.join('\n')}\n`);
-  await backup.put(`${base}.objects.txt`, listFile);
+  const listPut = await backup.put(`${base}.objects.txt`, listFile);
 
   writeAtomic(indexFile, JSON.stringify({ scope, objects: index }));
   writeAtomic(path.join(stateDir, 'last-good-files.json'), `${JSON.stringify({
@@ -117,7 +117,7 @@ async function main(work) {
 
   for (const k of missing) console.log(`MISSING in storage: ${k} (${keys.get(k).references.join(', ')})`);
   for (const k of wrongSize) console.log(`SIZE differs from the database: ${k}`);
-  const summary = `file backup ${stamp}: ${lines.length - 1} objects (${uploaded} new, ${uploadedBytes} bytes; ${vanished} deleted meanwhile), ${keys.size} database keys, ${missing.length} missing, ${wrongSize.length} with another size, ${Math.round((Date.now() - started) / 1000)} s`;
+  const summary = `file backup ${stamp}: object list sha256 ${listPut.sha256}, ${lines.length - 1} objects (${uploaded} new, ${uploadedBytes} bytes; ${vanished} deleted meanwhile), ${keys.size} database keys, ${missing.length} missing, ${wrongSize.length} with another size, ${Math.round((Date.now() - started) / 1000)} s`;
   console.log(summary);
   return missing.length + wrongSize.length > 0 ? 4 : 0;
 }

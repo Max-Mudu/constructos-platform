@@ -198,6 +198,24 @@ class S3Store {
     return { size: Number(res.headers['content-length']) };
   }
 
+  /**
+   * What the bucket reports about keeping earlier versions: versioning status and object lock.
+   * `denied` lists the questions the key may not ask.
+   */
+  async protection() {
+    const result = { versioning: null, objectLock: null, denied: [] };
+    const v = await this.request('GET', null, { query: { versioning: '' } });
+    if (v.status === 200) result.versioning = xmlTag(v.body, 'Status') || 'never enabled';
+    else if (v.status === 403 && xmlTag(v.body, 'Code') === 'AccessDenied') result.denied.push('versioning');
+    else throw this.fail('GET versioning of', null, v);
+    const l = await this.request('GET', null, { query: { 'object-lock': '' } });
+    if (l.status === 200) result.objectLock = xmlTag(l.body, 'ObjectLockEnabled') === 'Enabled';
+    else if (l.status === 404) result.objectLock = false;
+    else if (l.status === 403 && xmlTag(l.body, 'Code') === 'AccessDenied') result.denied.push('object lock');
+    else throw this.fail('GET object lock of', null, l);
+    return result;
+  }
+
   async list(prefix = '') {
     const out = [];
     let token = null;

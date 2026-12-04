@@ -28,6 +28,9 @@ need node psql find mktemp
 take_lock
 start_work
 
+step "check that the backup storage keeps earlier versions"
+node "$HERE/lib/cli.js" check-protection BACKUP
+
 step "copy files"
 rc=0
 node "$HERE/lib/files-backup.js" "$WORK" > "$WORK/result.txt" || rc=$?

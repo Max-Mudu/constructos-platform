@@ -109,7 +109,7 @@ function makeKeys() {
 const accounts = Object.fromEntries([
   ['APPREAD', 'app-live', ['get', 'list']],
   ['LIVEWRITE', 'app-live', ['get', 'list', 'put']],
-  ['BACKUPWRITE', 'backup', ['put']],
+  ['BACKUPWRITE', 'backup', ['put', 'settings']],
   ['BACKUPREAD', 'backup', ['get', 'list']],
   ['RESTORE', 'app-restore', ['get', 'list', 'put']],
 ].map(([id, bucket, can]) => {
@@ -160,6 +160,10 @@ async function rehearse(s3) {
     `${keys.size} file keys found in the database, including the logo, a PDF and a photo named only inside JSON`);
 
   // ── Backup ──────────────────────────────────────────────────────────────────────────────────
+  const unprotected = await bash('00-backup-unprotected-storage', 'backup-db.sh', '--config', backupEnv());
+  assert(unprotected.status !== 0 && unprotected.out.includes('keeps no earlier versions') && /^fail\|backup-db\|.*earlier versions/.test(lastHook()) && s3.bucket('backup').size === 0,
+    'a backup refuses to start while the backup bucket keeps no earlier versions');
+  s3.setBucket('backup', { versioning: 'Enabled', objectLock: true });
   let stopWriter = false; let written = 0;
   const writer = (async () => {
     while (!stopWriter) {
@@ -176,7 +180,8 @@ async function rehearse(s3) {
   const store = s3.bucket('backup');
   const dbObjects = [...store.keys()].filter((k) => k.startsWith('db/'));
   assert(dbObjects.length === 9 && ['daily', 'weekly', 'monthly'].every((t) => dbObjects.filter((k) => k.startsWith(`db/${t}/`)).length === 3), 'dump, fingerprint and manifest are in daily, weekly and monthly');
-  assert(/^ok\|backup-db\|/.test(lastHook()), 'the notification hook received the success');
+  const firstHook = lastHook();
+  assert(/^ok\|backup-db\|.*manifest sha256 [0-9a-f]{64}/.test(firstHook), 'the success notification carries the manifest hash');
   const b2 = await bash('02-backup-db-again', 'backup-db.sh', '--config', backupEnv());
   assert(b2.status === 0 && [...store.keys()].filter((k) => /^db\/(weekly|monthly)\//.test(k)).length === 6, 'a second run the same day adds only a daily copy');
 
@@ -232,9 +237,11 @@ async function rehearse(s3) {
   const c3 = await node('12-check-remote-damaged', 'check-backup.js', ['remote'], readEnv);
   assert(c3.status === 2 && c3.out.includes('file backup is incomplete'), 'the remote check finds a missing copy');
   store.set(usedKey, used);
+  const badKey = await bash('14-backup-wrong-key', 'backup-db.sh', '--config', backupEnv({ BACKUP_S3_SECRET_ACCESS_KEY: 'not-the-right-one' }));
+  assert(badKey.status !== 0 && badKey.out.includes('SignatureDoesNotMatch') && /^fail\|backup-db\|.*earlier versions/.test(lastHook()), 'a wrong storage key stops the backup at the first question to the bucket');
   const bad1 = await bash('13-backup-wrong-database', 'backup-db.sh', '--config', backupEnv({ PGSERVICE: 'nothing' }));
   assert(bad1.status !== 0 && /^fail\|backup-db\|/.test(lastHook()), 'a failing dump gives a non-zero exit and a failure notification');
-  const bad2 = await bash('14-backup-upload-refused', 'backup-db.sh', '--config', backupEnv({ BACKUP_S3_SECRET_ACCESS_KEY: 'not-the-right-one' }));
+  const bad2 = await bash('14-backup-upload-refused', 'backup-db.sh', '--config', backupEnv({ BACKUP_S3_SECRET_ACCESS_KEY: 'not-the-right-one', BACKUP_PROTECTION_CHECK: 'manual' }));
   assert(bad2.status !== 0 && /^fail\|backup-db\|.*upload/.test(lastHook()), 'a refused upload gives a non-zero exit and a failure notification');
   assert(fs.readdirSync(`${OUT}/work`).length === 0, 'no working files are left behind, also after failures');
 
@@ -265,6 +272,7 @@ async function rehearse(s3) {
   const first = [...store.keys()].filter((k) => /^db\/daily\/.*\.manifest\.json$/.test(k)).sort()[0].slice('db/'.length, -'.manifest.json'.length);
   const r1 = await restoreDb('30-restore-db', restoreEnv(), 'target', '--backup', first, '--confirm-target', targetAddress);
   assert(r1.status === 0, `database restored in ${r1.seconds.toFixed(1)} s (backup ${first})`);
+  assert(r1.out.includes(`manifest sha256 ${firstHook.match(/manifest sha256 ([0-9a-f]{64})/)[1]}`), 'the restore shows the same manifest hash as the notification of that backup');
   const restoreFiles = (name, env, to, ...more) => bash(name, 'restore-files.sh', '--config', env, '--out', `${OUT}/${name}`, '--confirm-target', `s3:${s3.host}/${to}`, ...more);
   const gf1 = await restoreFiles('31-guard-live-bucket', restoreEnv(s3env('TARGET', 'LIVEWRITE')), 'app-live');
   assert(gf1.status === 3 && ['listed in LIVE_STORAGE', 'not empty', 'backup was taken from'].every((t) => gf1.out.includes(t)), 'restore into the live bucket is refused');

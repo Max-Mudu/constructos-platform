@@ -31,6 +31,9 @@ started="$(date +%s)"
 CLI="$HERE/lib/cli.js"
 ext="$(node "$CLI" extension)"
 
+step "check that the backup storage keeps earlier versions"
+node "$CLI" check-protection BACKUP
+
 step "dump and fingerprint (service $PGSERVICE)"
 export BACKUP_DUMP_FILE="$WORK/db.dump" BACKUP_DUMP_STATUS="$WORK/dump.status"
 ( cd "$HERE/sql" && psql -X -w -v schema="$BACKUP_SCHEMA" -f dump-in-snapshot.psql ) > "$WORK/fingerprint.tsv"
@@ -70,6 +73,9 @@ done
 step "record the result"
 cp "$WORK/manifest.json" "$STATE_DIR/last-good-db.json.new"
 mv "$STATE_DIR/last-good-db.json.new" "$STATE_DIR/last-good-db.json"
-message="database backup $stamp done: $tables_found tables, $(( $(date +%s) - started )) s, tiers: $tiers"
+# The manifest hash goes into the notification: an independent record to check a backup against
+# before it is used for a real recovery.
+manifest_sha="$(node "$CLI" sha256 "$WORK/manifest.json")"
+message="database backup $stamp done: $tables_found tables, manifest sha256 $manifest_sha, $(( $(date +%s) - started )) s, tiers: $tiers"
 log "$message"
 notify ok "$message"

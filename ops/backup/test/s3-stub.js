@@ -14,11 +14,12 @@ class Sha256 {
 
 const xmlEscape = (s) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 
-/** @param keys { [accessKeyId]: { secret, bucket, can: ['put','get','list','delete'] } } */
+/** @param keys { [accessKeyId]: { secret, bucket, can: ['put','get','list','delete','settings'] } } */
 function startS3Stub(keys, { pageSize = 3 } = {}) {
   const buckets = new Map();
   const bucketOf = (name) => { if (!buckets.has(name)) buckets.set(name, new Map()); return buckets.get(name); };
   const log = [];
+  const settings = new Map();
   let failNext = 0;
 
   async function signatureGood(req, u, secret, accessKeyId) {
@@ -48,7 +49,7 @@ function startS3Stub(keys, { pageSize = 3 } = {}) {
     req.on('end', async () => {
       const body = Buffer.concat(chunks);
       const answer = (status, code, text = '', headers = {}) => {
-        log.push(`${req.method} /${bucketName}/${key} ${status}${code ? ` ${code}` : ''}`);
+        log.push(`${req.method}${!key && (u.searchParams.has('versioning') || u.searchParams.has('object-lock')) ? ' settings' : ''} /${bucketName}/${key} ${status}${code ? ` ${code}` : ''}`);
         const payload = code ? `<?xml version="1.0"?><Error><Code>${code}</Code></Error>` : text;
         res.writeHead(status, { 'content-length': Buffer.byteLength(payload), ...headers });
         res.end(req.method === 'HEAD' ? undefined : payload);
@@ -59,9 +60,16 @@ function startS3Stub(keys, { pageSize = 3 } = {}) {
       if (!account || account.bucket !== bucketName) return answer(403, 'AccessDenied');
       if (!(await signatureGood(req, u, account.secret, id))) return answer(403, 'SignatureDoesNotMatch');
       if (crypto.createHash('sha256').update(body).digest('hex') !== req.headers['x-amz-content-sha256']) return answer(400, 'XAmzContentSHA256Mismatch');
-      const action = !key ? 'list' : { PUT: 'put', GET: 'get', HEAD: 'get', DELETE: 'delete' }[req.method];
+      const setting = !key && (u.searchParams.has('versioning') || u.searchParams.has('object-lock'));
+      const action = setting ? 'settings' : !key ? 'list' : { PUT: 'put', GET: 'get', HEAD: 'get', DELETE: 'delete' }[req.method];
       if (!account.can.includes(action)) return answer(403, 'AccessDenied');
       const bucket = bucketOf(bucketName);
+      if (action === 'settings') {
+        const s = settings.get(bucketName) || {};
+        if (u.searchParams.has('versioning')) return answer(200, null, `<?xml version="1.0"?><VersioningConfiguration>${s.versioning ? `<Status>${s.versioning}</Status>` : ''}</VersioningConfiguration>`);
+        if (!s.objectLock) return answer(404, 'ObjectLockConfigurationNotFoundError');
+        return answer(200, null, '<?xml version="1.0"?><ObjectLockConfiguration><ObjectLockEnabled>Enabled</ObjectLockEnabled></ObjectLockConfiguration>');
+      }
       if (action === 'list') {
         const prefix = u.searchParams.get('prefix') || '';
         const all = [...bucket.keys()].filter((k) => k.startsWith(prefix)).sort();
@@ -87,6 +95,7 @@ function startS3Stub(keys, { pageSize = 3 } = {}) {
       endpoint: `http://127.0.0.1:${server.address().port}`,
       host: `127.0.0.1:${server.address().port}`,
       bucket: bucketOf,
+      setBucket: (name, s) => settings.set(name, s),
       log,
       failNext: (n) => { failNext = n; },
       close: () => new Promise((r) => { server.closeAllConnections(); server.close(r); }),

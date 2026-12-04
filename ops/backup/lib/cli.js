@@ -21,6 +21,24 @@ async function main([command, ...args]) {
     console.error(`uploaded ${args[1]} (${size} bytes, sha256 ${sha256.slice(0, 12)})`);
     return;
   }
+  if (command === 'check-protection') {
+    // The backup storage must keep earlier versions, so that nothing the backup server can do
+    // removes or replaces a backup: object lock, or at least versioning.
+    const mode = process.env.BACKUP_PROTECTION_CHECK || 'api';
+    if (mode === 'manual') {
+      console.error('backup storage protection: checked by hand (BACKUP_PROTECTION_CHECK=manual, see docs/BACKUP-RESTORE.md)');
+      return;
+    }
+    if (mode !== 'api') throw new Error('BACKUP_PROTECTION_CHECK must be api or manual');
+    const store = openStore(args[0]);
+    if (!store.protection) throw new Error(`${store.describe()} cannot report versioning or object lock: use S3 storage, or BACKUP_PROTECTION_CHECK=manual after checking by hand`);
+    const p = await store.protection();
+    const text = `versioning ${p.versioning || 'not readable'}, object lock ${p.objectLock === null ? 'not readable' : p.objectLock ? 'on' : 'off'}`;
+    if (p.objectLock === true || p.versioning === 'Enabled') { console.error(`backup storage protection: ${text}`); return; }
+    if (p.denied.length) throw new Error(`the key may not read the bucket's ${p.denied.join(' and ')} setting (${text}): allow it, or check by hand and set BACKUP_PROTECTION_CHECK=manual`);
+    throw new Error(`the backup bucket keeps no earlier versions (${text}): turn on object lock or versioning first`);
+  }
+  if (command === 'sha256') { console.log(await sha256File(args[0])); return; }
   if (command === 'db-manifest') {
     const [work, stamp, ext, tables] = args;
     const meta = Object.fromEntries(fs.readFileSync(path.join(work, 'fingerprint.tsv'), 'utf8').split(/\r?\n/)

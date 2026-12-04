@@ -63,6 +63,34 @@ test('S3 store: round trip, paging, retries, special characters, and a write-onl
   assert.deepEqual(await reader.list('b/'), []);
 });
 
+test('a backup refuses storage that keeps no earlier versions', async (t) => {
+  const s3 = await startS3Stub({ K: { secret: 'ks', bucket: 'b', can: ['put', 'settings'] }, P: { secret: 'ps', bucket: 'b', can: ['put'] } });
+  t.after(() => s3.close());
+  const check = (id, secret, extra = {}) => new Promise((resolve) => {
+    const env = { ...process.env, BACKUP_STORE: 's3', BACKUP_S3_ENDPOINT: s3.endpoint, BACKUP_S3_BUCKET: 'b', BACKUP_S3_ACCESS_KEY_ID: id, BACKUP_S3_SECRET_ACCESS_KEY: secret, BACKUP_S3_RETRY_DELAY_MS: '1', ...extra };
+    const c = require('child_process').spawn(process.execPath, [path.join(ROOT, 'lib', 'cli.js'), 'check-protection', 'BACKUP'], { env });
+    let out = ''; c.stderr.on('data', (d) => { out += d; });
+    c.on('close', (status) => resolve({ status, out }));
+  });
+  let r = await check('K', 'ks');
+  assert.ok(r.status !== 0 && /keeps no earlier versions/.test(r.out), r.out);
+  r = await check('P', 'ps');
+  assert.ok(r.status !== 0 && /may not read the bucket's versioning and object lock/.test(r.out), r.out);
+  r = await check('P', 'ps', { BACKUP_PROTECTION_CHECK: 'manual' });
+  assert.ok(r.status === 0 && /checked by hand/.test(r.out), r.out);
+  s3.setBucket('b', { versioning: 'Suspended' });
+  r = await check('K', 'ks');
+  assert.ok(r.status !== 0 && /versioning Suspended/.test(r.out), r.out);
+  s3.setBucket('b', { versioning: 'Enabled' });
+  r = await check('K', 'ks');
+  assert.ok(r.status === 0 && /versioning Enabled, object lock off/.test(r.out), r.out);
+  s3.setBucket('b', { objectLock: true });
+  r = await check('K', 'ks');
+  assert.ok(r.status === 0 && /object lock on/.test(r.out), r.out);
+  r = await check('K', 'ks', { BACKUP_STORE: 'dir', BACKUP_DIR: os.tmpdir() });
+  assert.ok(r.status !== 0 && /cannot report/.test(r.out), r.out);
+});
+
 test('S3 store: plain http is accepted only for this machine', () => {
   const env = (e) => ({ X_STORE: 's3', X_S3_ENDPOINT: e, X_S3_BUCKET: 'b', X_S3_ACCESS_KEY_ID: 'i', X_S3_SECRET_ACCESS_KEY: 's' });
   assert.throws(() => openStore('X', env('http://s3.example.com')), /https/);

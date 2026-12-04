@@ -3,7 +3,7 @@
 // Started by restore-files.sh: files-restore.js <latest | stamp> <out dir>
 const fs = require('fs');
 const path = require('path');
-const { openStore, assertSafeKey } = require('./store');
+const { openStore, assertSafeKey, sha256File } = require('./store');
 const { openDecryptor, extension } = require('./crypt');
 const { refuseStorage } = require('./guard');
 
@@ -36,6 +36,9 @@ const CONCURRENCY = 4;
     const manifest = JSON.parse(fs.readFileSync(manifestFile, 'utf8'));
     if (manifest.format !== 1 || manifest.kind !== 'files' || manifest.stamp !== stamp) throw new Error('the manifest does not belong to this backup');
     const entries = Object.entries(manifest.objects);
+    const list = path.join(out, 'objects.txt');
+    if (await backup.get(`files/manifests/${stamp}.objects.txt`, list)) console.error(`object list sha256 ${await sha256File(list)}`);
+    fs.rmSync(list, { force: true });
     console.error(`file backup ${stamp}: ${entries.length} objects, made with database backup ${manifest.databaseBackup}`);
 
     console.error(`target: ${target.describe()}`);

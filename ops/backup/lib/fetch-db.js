@@ -27,7 +27,8 @@ async function fetchManifest(store, which, out) {
   const manifest = JSON.parse(fs.readFileSync(file, 'utf8'));
   if (manifest.format !== 1 || manifest.kind !== 'database' || manifest.stamp !== stamp) throw new Error('the manifest does not belong to this backup');
   fs.writeFileSync(path.join(out, 'tier.txt'), tier);
-  console.error(`backup ${tier}/${stamp} of ${manifest.createdAt}`);
+  // Compare with the hash in the success notification of that backup before a real recovery.
+  console.error(`backup ${tier}/${stamp} of ${manifest.createdAt}, manifest sha256 ${await sha256File(file)}`);
 }
 
 async function fetchData(store, out) {
