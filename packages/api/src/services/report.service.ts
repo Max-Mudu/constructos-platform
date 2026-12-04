@@ -4,6 +4,7 @@ import { AppError, ForbiddenError, NotFoundError, ValidationError } from '../uti
 import { getAccessibleProjectIds, getAccessibleSiteIds } from '../middleware/requireProjectAccess';
 import { RequestUser } from '../types';
 import { labourCostByCurrency } from '../utils/labour-cost';
+import { invoiceBalance, invoiceTotalsByCurrency, InvoiceCurrencyTotals } from '../utils/invoice-balance';
 import { budgetTotalsByCurrency, formatBudgetTotals } from '../utils/budget-totals';
 
 // ─── Types ─────────────────────────────────────────────────────────────────────
@@ -453,15 +454,12 @@ export async function invoiceReport(
     orderBy: { issueDate: 'desc' },
   });
 
-  let totalValue = 0;
-  let totalPaid  = 0;
-  let overdue    = 0;
+  let overdue = 0;
 
   const rows = invoices.map((inv) => {
     const total = Number(inv.totalAmount);
     const paid  = Number(inv.paidAmount);
-    totalValue += total;
-    totalPaid  += paid;
+    const { outstanding, inDispute } = invoiceBalance(inv);
     if (inv.status === 'overdue') overdue++;
     return [
       inv.invoiceNumber,
@@ -473,10 +471,21 @@ export async function invoiceReport(
       fmtDate(inv.dueDate),
       fmt(total),
       fmt(paid),
-      fmt(total - paid),
+      outstanding.toFixed(2),
+      inDispute.toFixed(2),
       inv.currency,
     ];
   });
+
+  // Value, paid and outstanding per currency (utils/invoice-balance, the
+  // dashboard's rule): "255000.00 KES + 350.00 USD", never one mixed sum.
+  // Outstanding is the unpaid balance of owed invoices (not draft, cancelled
+  // or disputed); In Dispute is the disputed invoices' unpaid balance. The
+  // rows follow the same rule, so each column adds up to its summary line.
+  const totals = invoiceTotalsByCurrency(invoices);
+  const perCurrency = (pick: (t: InvoiceCurrencyTotals) => Prisma.Decimal) => totals.length === 0
+    ? fmt(0)
+    : totals.map((t) => `${pick(t).toFixed(2, Prisma.Decimal.ROUND_HALF_UP)} ${t.currency}`).join(' + ');
 
   return {
     title:       'Invoice Report',
@@ -485,14 +494,15 @@ export async function invoiceReport(
     filters:     buildActiveFilters(filters),
     summary: [
       { label: 'Total Invoices',  value: String(invoices.length) },
-      { label: 'Total Value',     value: fmt(totalValue) },
-      { label: 'Total Paid',      value: fmt(totalPaid) },
-      { label: 'Outstanding',     value: fmt(totalValue - totalPaid) },
+      { label: 'Total Value',     value: perCurrency((t) => t.totalValue) },
+      { label: 'Total Paid',      value: perCurrency((t) => t.totalPaid) },
+      { label: 'Outstanding',     value: perCurrency((t) => t.outstanding) },
+      { label: 'In Dispute',      value: perCurrency((t) => t.inDispute) },
       { label: 'Overdue',         value: String(overdue) },
     ],
     columns: [
       'Invoice #', 'Project', 'Vendor', 'Vendor Type', 'Status',
-      'Issue Date', 'Due Date', 'Total', 'Paid', 'Outstanding', 'Currency',
+      'Issue Date', 'Due Date', 'Total', 'Paid', 'Outstanding', 'In Dispute', 'Currency',
     ],
     rows,
   };
@@ -691,10 +701,11 @@ export async function projectHealthReport(
   // Batch counts per project
   const [invoiceRows, budgetRows, deliveryRows, instructionRows] = await Promise.all([
     prisma.invoice.groupBy({
-      by: ['projectId'],
+      by: ['projectId', 'currency'],
       where: { companyId, projectId: { in: projectIds } },
       _count: { _all: true },
-      _sum:   { totalAmount: true, paidAmount: true },
+      _sum:   { totalAmount: true },
+      orderBy: [{ projectId: 'asc' }, { currency: 'asc' }],
     }),
     prisma.budget.findMany({
       where: { companyId, projectId: { in: projectIds } },
@@ -717,12 +728,14 @@ export async function projectHealthReport(
   ]);
 
   // Index counts by projectId
-  const invoiceByProject: Record<string, { count: number; value: number; paid: number }> = {};
+  // Invoice value: one amount per currency ("1500.25 KES + 20.00 USD").
+  const invoiceByProject: Record<string, { count: number; value: string }> = {};
   for (const r of invoiceRows) {
+    const prev   = invoiceByProject[r.projectId];
+    const amount = `${(r._sum.totalAmount ?? new Prisma.Decimal(0)).toFixed(2)} ${r.currency}`;
     invoiceByProject[r.projectId] = {
-      count: r._count._all,
-      value: Number(r._sum.totalAmount ?? 0),
-      paid:  Number(r._sum.paidAmount  ?? 0),
+      count: (prev?.count ?? 0) + r._count._all,
+      value: prev ? `${prev.value} + ${amount}` : amount,
     };
   }
 
@@ -741,7 +754,7 @@ export async function projectHealthReport(
   }
 
   const rows = projects.map((p) => {
-    const inv  = invoiceByProject[p.id]  ?? { count: 0, value: 0, paid: 0 };
+    const inv  = invoiceByProject[p.id]  ?? { count: 0, value: fmt(0) };
     const bud  = budgetTotalsByCurrency(budgetLinesOf(p.id));
     const del  = deliveryByProject[p.id] ?? 0;
     const inst = openInstructionsByProject[p.id] ?? 0;
@@ -753,7 +766,7 @@ export async function projectHealthReport(
       fmtDate(p.startDate),
       fmtDate(p.endDate),
       String(inv.count),
-      fmt(inv.value),
+      inv.value,
       formatBudgetTotals(bud, 'totalBudgeted'),
       formatBudgetTotals(bud, 'totalSpent'),
       String(del),

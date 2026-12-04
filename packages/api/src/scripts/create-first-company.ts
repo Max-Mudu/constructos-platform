@@ -42,6 +42,7 @@ import { z } from 'zod';
 import { Prisma } from '@prisma/client';
 import { prisma } from '../utils/prisma';
 import { env } from '../utils/env';
+import { isValidTimeZone } from '../utils/time-zone';
 import { generateToken, hashPassword, hashToken } from '../utils/hash';
 import { emailService } from '../services/email.service';
 
@@ -102,15 +103,6 @@ const SWITCHES = {
   '--allow-existing-companies': 'allowExistingCompanies',
   '--confirm-production':       'confirmProduction',
 } as const;
-
-function isValidTimeZone(value: string): boolean {
-  try {
-    new Intl.DateTimeFormat('en-US', { timeZone: value });
-    return true;
-  } catch {
-    return false;
-  }
-}
 
 const optionsSchema = z.object({
   companyName:    z.string().trim().min(2, 'must be 2 to 255 characters').max(255, 'must be 2 to 255 characters'),
