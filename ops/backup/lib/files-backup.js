@@ -52,8 +52,9 @@ async function main(work) {
         const tmp = path.join(work, crypto.randomBytes(8).toString('hex'));
         const got = await source.get(item.key, tmp);
         if (!got) { vanished++; continue; } // deleted since the listing
-        // The name depends on the key and the content, and says nothing about either.
-        const id = crypto.createHash('sha256').update(`${item.key}\n${got.sha256}`).digest('hex');
+        // A new name for every upload: encryption gives different bytes each time, so a copy that
+        // an earlier manifest lists must never be replaced. The name says nothing about the file.
+        const id = crypto.randomBytes(16).toString('hex');
         const object = `files/objects/${id.slice(0, 2)}/${id}.${ext}`;
         await encryptFile(tmp, `${tmp}.${ext}`);
         const put = await backup.put(object, `${tmp}.${ext}`);

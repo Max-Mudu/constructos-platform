@@ -14,13 +14,17 @@ const CONCURRENCY = 4;
   const backup = openStore('BACKUP');
   const target = openStore('TARGET');
   const ext = extension();
+  const STAMP = /^\d{8}T\d{6}Z-[0-9a-f]{6}$/;
   let stamp = which;
-  if (which === 'latest') {
+  if (which === 'latest' || which.startsWith('after:')) {
     const found = (await backup.list('files/manifests/')).map((o) => o.key.match(/^files\/manifests\/(.+)\.objects\.txt$/)).filter(Boolean).map((m) => m[1]).sort();
-    if (found.length === 0) throw new Error('no complete file backup found');
-    stamp = found[found.length - 1];
+    // after:<database backup stamp> = the first complete file backup made after that database backup.
+    const after = which.startsWith('after:') ? which.slice(6).replace(/^.*\//, '') : null;
+    if (after !== null && !STAMP.test(after)) throw new Error('--after needs the stamp of a database backup');
+    stamp = after ? found.find((s) => s > after) : found[found.length - 1];
+    if (!stamp) throw new Error(after ? `no complete file backup after ${after}` : 'no complete file backup found');
   }
-  if (!/^\d{8}T\d{6}Z-[0-9a-f]{6}$/.test(stamp)) throw new Error('--backup must be latest or a stamp');
+  if (!STAMP.test(stamp)) throw new Error('--backup must be latest or a stamp');
 
   const decryptor = await openDecryptor();
   try {

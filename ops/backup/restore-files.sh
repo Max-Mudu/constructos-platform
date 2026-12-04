@@ -2,7 +2,8 @@
 # Restores the stored files into a NEW, EMPTY bucket or directory (TARGET_* settings). Run it on a
 # trusted machine that holds the private key.
 #
-#   restore-files.sh --config restore.env --out <new directory> [--backup <stamp> | --backup latest] \
+#   restore-files.sh --config restore.env --out <new directory> \
+#                    [--after <database backup, as daily/<stamp>> | --backup <stamp> | --backup latest] \
 #                    [--any-name] --confirm-target <s3:host/bucket or dir:path>
 #
 # Without --confirm-target it shows the backup and the target, and stops. Nothing is ever deleted or overwritten.
@@ -17,6 +18,7 @@ while [ $# -gt 0 ]; do
     --config) CONFIG="${2:?}"; shift 2;;
     --out) OUT="${2:?}"; shift 2;;
     --backup) BACKUP="${2:?}"; shift 2;;
+    --after) BACKUP="after:${2:?}"; shift 2;;
     --confirm-target) CONFIRM="${2:?}"; shift 2;;
     --any-name) ANY_NAME="yes"; shift;;
     *) die "unknown argument: $1";;

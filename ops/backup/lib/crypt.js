@@ -35,12 +35,15 @@ function publicKeyFile(env = process.env) {
   return file;
 }
 
+/** GnuPG of Git for Windows (used only in rehearsals) wants /c/... for its home directory. */
+const gpgPath = (p) => (process.platform === 'win32' ? p.replace(/^([A-Za-z]):/, (_, d) => `/${d.toLowerCase()}`).split(path.sep).join('/') : p);
+
 /** A throwaway GnuPG home, so neither a keyring nor an agent of the account is used. */
 async function withGpgHome(work) {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'cosg-'));
   fs.chmodSync(home, 0o700);
-  try { return await work({ ...process.env, GNUPGHOME: home }); } finally {
-    await run('gpgconf', ['--kill', 'all'], { env: { ...process.env, GNUPGHOME: home } }).catch(() => undefined);
+  try { return await work({ ...process.env, GNUPGHOME: gpgPath(home) }); } finally {
+    await run('gpgconf', ['--kill', 'all'], { env: { ...process.env, GNUPGHOME: gpgPath(home) } }).catch(() => undefined);
     fs.rmSync(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
   }
 }
@@ -54,9 +57,10 @@ async function encryptFile(from, to) {
 
 /**
  * Returns a decrypt(from, to) function plus close(). The private key file comes from
- * DECRYPT_IDENTITY_FILE and must be usable without a prompt, because many files are decrypted:
- * unlock a passphrase-protected key into a private temporary file first and delete it afterwards
- * (see docs/BACKUP-RESTORE.md).
+ * DECRYPT_IDENTITY_FILE and must be usable without a prompt, because many files are decrypted.
+ * GnuPG: the passphrase, if any, is read from DECRYPT_PASSPHRASE_FILE. age: use an identity file
+ * without a passphrase, kept on encrypted removable media or decrypted into a private temporary
+ * place for the restore (see docs/BACKUP-RESTORE.md).
  */
 async function openDecryptor() {
   const id = process.env.DECRYPT_IDENTITY_FILE;
@@ -70,13 +74,33 @@ async function openDecryptor() {
   }
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'cosg-'));
   fs.chmodSync(home, 0o700);
-  const env = { ...process.env, GNUPGHOME: home };
+  const env = { ...process.env, GNUPGHOME: gpgPath(home) };
   const close = async () => {
     await run('gpgconf', ['--kill', 'all'], { env }).catch(() => undefined);
     fs.rmSync(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
   };
   try { await run('gpg', ['--batch', '--no-tty', '--import', id], { env }); } catch (err) { await close(); throw err; }
-  return { decrypt: (from, to) => run('gpg', ['--batch', '--yes', '--no-tty', '--output', to, '--decrypt', from], { env }), close };
+  // A key without a passphrase still needs an (empty) answer; DECRYPT_PASSPHRASE_FILE holds a real one.
+  const pass = process.env.DECRYPT_PASSPHRASE_FILE ? ['--passphrase-file', process.env.DECRYPT_PASSPHRASE_FILE] : ['--passphrase-fd', '0'];
+  // One decryption at a time, and a refusal by the key agent is tried again: with GnuPG for
+  // Windows (used for the rehearsal) a fresh agent sometimes refuses a key it has just imported.
+  const once = async (from, to) => {
+    for (let attempt = 1; ; attempt++) {
+      try {
+        return await run('gpg', ['--batch', '--yes', '--no-tty', '--pinentry-mode', 'loopback', ...pass, '--output', to, '--decrypt', from], { env });
+      } catch (err) {
+        if (attempt >= 5 || !/Bad secret key|agent/i.test(err.message)) throw err;
+        await new Promise((r) => setTimeout(r, 300 * attempt));
+      }
+    }
+  };
+  let queue = Promise.resolve();
+  const decrypt = (from, to) => {
+    const next = queue.then(() => once(from, to));
+    queue = next.catch(() => undefined);
+    return next;
+  };
+  return { decrypt, close };
 }
 
-module.exports = { encryptFile, openDecryptor, extension, publicKeyFile, tool };
+module.exports = { encryptFile, openDecryptor, extension, publicKeyFile, gpgPath };

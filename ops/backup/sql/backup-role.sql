@@ -7,3 +7,12 @@ GRANT pg_read_all_data TO constructos_backup;
 -- If row level security is ever enabled on a table, a dump by this role stops with an error
 -- instead of silently leaving rows out. In that case grant BYPASSRLS as well:
 --   ALTER ROLE constructos_backup BYPASSRLS;
+--
+-- Where pg_read_all_data cannot be granted (some managed services), grant reading directly instead,
+-- also for tables created later by the role that runs the migrations (<migration role>):
+--   GRANT USAGE ON SCHEMA public TO constructos_backup;
+--   GRANT SELECT ON ALL TABLES IN SCHEMA public TO constructos_backup;
+--   GRANT SELECT ON ALL SEQUENCES IN SCHEMA public TO constructos_backup;
+--   ALTER DEFAULT PRIVILEGES FOR ROLE <migration role> IN SCHEMA public GRANT SELECT ON TABLES TO constructos_backup;
+--   ALTER DEFAULT PRIVILEGES FOR ROLE <migration role> IN SCHEMA public GRANT SELECT ON SEQUENCES TO constructos_backup;
+-- A table the role cannot read stops the backup with an error; it is never left out silently.
