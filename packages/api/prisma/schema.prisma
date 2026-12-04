@@ -9,6 +9,30 @@ datasource db {
 
 // ─── Enums ───────────────────────────────────────────────────────────────────
 
+// Plan and subscription status, kept by operators (scripts/company-admin.ts).
+// No payment processor: these are records, not billing.
+enum CompanySubscriptionStatus {
+  trial
+  active
+  past_due
+  cancelled
+}
+
+model CompanySubscription {
+  companyId    String                    @id
+  plan         String
+  status       CompanySubscriptionStatus
+  trialEndsOn  DateTime?                 @db.Date
+  periodEndsOn DateTime?                 @db.Date
+  cancelledOn  DateTime?                 @db.Date
+  note         String?
+  updatedAt    DateTime                  @default(now())
+
+  company Company @relation(fields: [companyId], references: [id])
+
+  @@map("company_subscriptions")
+}
+
 enum UserRole {
   super_admin
   company_admin
@@ -237,6 +261,7 @@ model Company {
   siteInventoryItems      SiteInventory[]
   inventoryTransactions   InventoryTransaction[]
   dailyReports            DailyReport[]
+  subscription            CompanySubscription?
 
   @@map("companies")
 }

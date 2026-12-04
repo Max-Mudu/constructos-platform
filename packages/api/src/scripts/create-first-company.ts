@@ -68,7 +68,7 @@ export interface CliDeps {
   sendSetupEmail:    (to: string, link: string) => Promise<boolean>;
 }
 
-function defaultDeps(): CliDeps {
+export function defaultDeps(): CliDeps {
   return {
     isProduction:   env.isProduction,
     smtpConfigured: env.SMTP_HOST.trim() !== '',
@@ -190,7 +190,7 @@ function setupLinkProblems(deps: CliDeps): string[] {
   return problems;
 }
 
-function refuseUnusableSetupLink(deps: CliDeps): void {
+export function refuseUnusableSetupLink(deps: CliDeps): void {
   const problems = setupLinkProblems(deps);
   if (problems.length > 0) {
     throw new Refusal(
@@ -232,15 +232,15 @@ async function lockOnboarding(tx: Prisma.TransactionClient): Promise<void> {
   await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${'create-first-company'}::text, 0))`;
 }
 
-class Refusal extends Error {
+export class Refusal extends Error {
   constructor(message: string, readonly exitCode: number = EXIT.REFUSED) {
     super(message);
   }
 }
 
-interface SetupLink { userId: string; email: string; link: string }
+export interface SetupLink { userId: string; email: string; link: string }
 
-async function issueSetupLink(
+export async function issueSetupLink(
   tx: Prisma.TransactionClient,
   userId: string,
   email: string,
@@ -379,7 +379,7 @@ function existingCompaniesMessage(count: number): string {
 }
 
 /** Sends the setup email and reports the outcome. Never prints the link. */
-async function deliverSetupLink(setup: SetupLink, io: CliIo, deps: CliDeps): Promise<number> {
+export async function deliverSetupLink(setup: SetupLink, io: CliIo, deps: CliDeps): Promise<number> {
   if (!deps.smtpConfigured) {
     io.out(
       'SMTP is not configured, so no setup email was sent. Once SMTP works, run this command again with ' +
