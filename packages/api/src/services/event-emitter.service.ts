@@ -24,6 +24,8 @@ interface Client {
   userId:    string;
   companyId: string;
   write:     (data: string) => void;
+  /** Ends the stream (used when the company is suspended). */
+  close?:    () => void;
 }
 
 // ─── Registry ──────────────────────────────────────────────────────────────────
@@ -76,6 +78,23 @@ export function emitToUser(companyId: string, userId: string, event: SSEEvent): 
       try { client.write(line); } catch { /* ignore */ }
     }
   }
+}
+
+/**
+ * Close and unregister every open stream of a company: called when the
+ * company is suspended, so no further event reaches it. Streams held by
+ * another server process close at their next heartbeat, which re-checks the
+ * session. Returns how many streams were closed here.
+ */
+export function closeCompanyClients(companyId: string): number {
+  const clients = registry.get(companyId);
+  if (!clients) return 0;
+  const list = [...clients];
+  registry.delete(companyId);
+  for (const client of list) {
+    try { client.close?.(); } catch { /* stream gone */ }
+  }
+  return list.length;
 }
 
 /** How many clients are currently registered (for testing) */
