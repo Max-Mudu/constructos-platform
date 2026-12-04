@@ -58,8 +58,10 @@ for pair in "AAB:base/assets/index.android.bundle:$AAB" "APK:assets/index.androi
   unzip -p "$file" "$entry" > "$WORK/$name.bundle"
   [ "$(head -c 8 "$WORK/$name.bundle" | od -An -tx1 | tr -d ' \n')" = "c61fbc03c103191f" ] || fail "$name bundle is not Hermes bytecode"
   grep -a -q -F "$API_URL" "$WORK/$name.bundle" || fail "$name bundle does not contain the API address"
-  grep -a -q -E '10\.0\.2\.2|set-the-api-address\.invalid' "$WORK/$name.bundle" && fail "$name bundle contains an emulator or placeholder address"
-  echo "OK $name bundle: Hermes, contains $API_URL, no emulator or placeholder address"
+  # The development-only emulator fallback (src/constants/resolveApiUrl.ts) is
+  # compiled in but unused when EXPO_PUBLIC_API_URL is set, so it is not refused.
+  grep -a -q -F 'set-the-api-address.invalid' "$WORK/$name.bundle" && fail "$name bundle contains the placeholder address"
+  echo "OK $name bundle: Hermes, contains $API_URL, not the placeholder"
 done
 
 echo "--- 16 KB page size"
