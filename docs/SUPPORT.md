@@ -302,7 +302,7 @@ See also: DEPLOYMENT.md, "Rollback"
 1. Railway dashboard → Service → Deployments.
 2. Find the last successful deployment (green).
 3. Click it → "Redeploy".
-4. Railway runs the same `prisma migrate deploy && node dist/server.js` — if the old code's migrations are already applied, this is safe.
+4. A redeploy starts the old code only (`node dist/server.js`); it never applies or reverts migrations, so the old code must work with the current schema (migrations only add).
 
 ### Data rollback
 
