@@ -2,33 +2,35 @@ name: Android release build
 
 # Builds the Google Play upload bundle (AAB, all ABIs) and an arm64-only APK
 # for physical-device testing from one commit, on a standard GitHub-hosted
-# Ubuntu runner. Starts only by hand (Actions > Android release build > Run
-# workflow); never on push, pull requests or forks.
+# Ubuntu runner. The build and check steps are shared:
+# .github/actions/android-release/action.yml.
 #
-# signing = upload-key        signs with the owner's upload key, held as
-#                             secrets of the "play-release" environment
-#                             (see packages/mobile/docs/ANDROID-RELEASE.md).
-#                             Refuses while eas.json still holds the
-#                             placeholder API address, and refuses a commit
-#                             that is not on main. Uploads the AAB and APK.
-# signing = throwaway-test-key  proves the workflow: generates a key inside
-#                             the job, builds against a reserved test address,
-#                             runs every check, deletes the key and uploads
-#                             only the check report (never an AAB or APK: a
-#                             bundle signed with a throwaway key must never
-#                             reach Play).
+# release job (signing = upload-key)
+#   Starts only by hand (Actions > Android release build > Run workflow) from
+#   main, and only in this repository. Runs in the "play-release" environment,
+#   whose secrets hold the owner's upload key; that environment must allow
+#   only the main branch and require a reviewer (see
+#   packages/mobile/docs/ANDROID-RELEASE.md). Refuses while eas.json holds the
+#   placeholder API address. Builds the main commit it was started from.
+#   Uploads the AAB, the APK and the check report.
 #
-# Google holds the app signing key (Play App Signing); this workflow only
-# ever sees the upload key. GWP-ASan stays at the platform default: the job
-# fails if either manifest sets android:gwpAsanMode.
+# test job (signing = throwaway-test-key)
+#   Proves the workflow without any secret: generates a key inside the job,
+#   builds against a reserved example.com address, runs every check, deletes
+#   the key and uploads only the check report. Its AAB and APK never leave the
+#   runner: a bundle signed with a throwaway key must never reach Play. Also
+#   runs on pull requests from this repository that change the workflow or
+#   its helpers (as ios-simulator.yml does). It has no environment and never
+#   references a secret.
+#
+# Google holds the app signing key (Play App Signing); this workflow only ever
+# sees the upload key. GWP-ASan stays at the platform default: the checks fail
+# if either manifest sets android:gwpAsanMode.
 on:
-  # TEMPORARY proof run on this branch only; removed before review.
-  push:
-    branches: [feat/android-release]
   workflow_dispatch:
     inputs:
       ref:
-        description: Commit SHA or branch to build (upload-key builds must be on main)
+        description: Commit SHA or branch to build (test builds only; an upload-key build always builds the main commit it was started from)
         required: true
         default: main
       signing:
@@ -43,12 +45,17 @@ on:
         description: versionCode (whole number, higher than every earlier upload). Empty = UTC date and hour, YYMMDDHH
         required: false
         default: ''
+  pull_request:
+    paths:
+      - .github/workflows/android-release.yml
+      - .github/actions/android-release/**
+      - packages/mobile/android-ci/**
 
 permissions:
   contents: read
 
 concurrency:
-  group: android-release
+  group: android-release-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: false
 
 env:
@@ -56,174 +63,86 @@ env:
   JAVA_VERSION: '17'
   # Google Play: new apps and updates must target API 36 (since 31 Aug 2026).
   PLAY_TARGET_SDK: '36'
-  # Address under IANA's reserved example.com, for throwaway-key builds only
-  # (their AAB and APK are never uploaded).
+  # Under IANA's reserved example.com; throwaway-key builds only.
   TEST_API_URL: https://android-ci.example.com/api/v1
   EXPO_NO_TELEMETRY: '1'
   CI: '1'
 
 jobs:
-  build:
-    name: Build and check (${{ inputs.signing }})
-    # Forks never run this workflow.
-    if: github.repository == 'Max-Mudu/constructos-platform'
+  release:
+    name: Release build (upload key)
+    if: >-
+      github.repository == 'Max-Mudu/constructos-platform' &&
+      github.event_name == 'workflow_dispatch' &&
+      github.ref == 'refs/heads/main' &&
+      inputs.signing == 'upload-key'
     runs-on: ubuntu-latest
     timeout-minutes: 150
-    environment: ${{ inputs.signing == 'upload-key' && 'play-release' || 'android-ci-test' }}
+    environment: play-release
     defaults:
       run:
         shell: bash
-    env:
-      SIGNING: ${{ inputs.signing }}
     steps:
+      # Always the main commit this run started from (github.ref is main, see
+      # the job condition), so only reviewed code runs next to the upload key.
       - uses: actions/checkout@v4
         with:
-          ref: ${{ inputs.ref }}
+          ref: ${{ github.sha }}
           fetch-depth: 0
           persist-credentials: false
 
-      - name: Commit and version
-        env:
-          VERSION_CODE_INPUT: ${{ inputs.version_code }}
+      - name: Refuse anything but main
         run: |
-          OUT="$RUNNER_TEMP/android-release-out"; mkdir -p "$OUT"; echo "OUT=$OUT" >> "$GITHUB_ENV"
-          sha="$(git rev-parse HEAD)"
-          echo "Building commit $sha"
-          if [ "$SIGNING" = upload-key ]; then
-            git merge-base --is-ancestor "$sha" origin/main \
-              || { echo "::error::$sha is not on main. Upload-key builds are made only from main."; exit 1; }
-          fi
-          code="${VERSION_CODE_INPUT:-$(date -u +%y%m%d%H)}"
-          [[ "$code" =~ ^[1-9][0-9]{0,9}$ ]] && [ "$code" -le 2100000000 ] \
-            || { echo "::error::versionCode must be a whole number from 1 to 2100000000 (got '$code')."; exit 1; }
-          name="$(node -p "require('./packages/mobile/app.json').expo.version")"
-          echo "versionCode $code, versionName $name"
-          { echo "BUILD_SHA=$sha"; echo "VERSION_CODE=$code"; echo "VERSION_NAME=$name"; } >> "$GITHUB_ENV"
-
-      - name: API address check
-        working-directory: packages/mobile
-        run: |
-          if [ "$SIGNING" = upload-key ]; then
-            url="$(node android-ci/check-api-url.js)" || { echo "::error::Set the real API address in eas.json (build.production.env.EXPO_PUBLIC_API_URL) first."; exit 1; }
-          else
-            # Proof that the store build refuses eas.json while it holds the placeholder.
-            if grep -q 'set-the-api-address.invalid' eas.json; then
-              if node android-ci/check-api-url.js; then echo "::error::the placeholder was accepted"; exit 1; fi
-              echo "OK: the placeholder address in eas.json is refused."
-            fi
-            url="$TEST_API_URL"
-          fi
-          echo "API address for this build: $url"
-          echo "EXPO_PUBLIC_API_URL=$url" >> "$GITHUB_ENV"
-          # app.config.js applies its own placeholder refusal under this profile name.
-          echo "EAS_BUILD_PROFILE=production" >> "$GITHUB_ENV"
-
-      - name: Free disk space
-        run: |
-          df -h /
-          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/.ghcup /usr/share/swift /usr/local/share/boost
-          df -h /
-
-      - uses: actions/setup-node@v4
-        with:
-          node-version: ${{ env.NODE_VERSION }}
-          cache: npm
+          git merge-base --is-ancestor HEAD origin/main             || { echo "::error::$(git rev-parse HEAD) is not on main."; exit 1; }
+          echo "Building main commit $(git rev-parse HEAD)"
 
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: ${{ env.JAVA_VERSION }}
 
-      - name: Install dependencies
-        run: npm ci --no-audit --no-fund
-
-      - name: Toolchain versions
-        run: |
-          java -version 2>&1
-          echo "Node $(node --version)"
-          echo "ANDROID_HOME=$ANDROID_HOME"
-          ls "$ANDROID_HOME/build-tools" "$ANDROID_HOME/platforms" "$ANDROID_HOME/ndk" 2>/dev/null || true
-          sed -n '/^\[versions\]/,/^# Dependencies/p' node_modules/react-native/gradle/libs.versions.toml
-
-      - name: Generate the native Android project (expo prebuild)
-        working-directory: packages/mobile
-        run: |
-          # versionCode for this build only; app.json in the repository is unchanged.
-          node -e "const f='app.json',fs=require('fs'),j=JSON.parse(fs.readFileSync(f,'utf8'));j.expo.android.versionCode=Number(process.env.VERSION_CODE);fs.writeFileSync(f,JSON.stringify(j,null,2)+'\n')"
-          npx expo prebuild --platform android --no-install
-          grep -n -E 'versionCode|versionName|signingConfig' android/app/build.gradle
-
-      - name: Prepare the signing key
+      - name: Prepare the upload key
         env:
           UPLOAD_KEYSTORE_BASE64: ${{ secrets.ANDROID_UPLOAD_KEYSTORE_BASE64 }}
           UPLOAD_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_UPLOAD_KEYSTORE_PASSWORD }}
           UPLOAD_KEY_ALIAS: ${{ secrets.ANDROID_UPLOAD_KEY_ALIAS }}
           UPLOAD_KEY_PASSWORD: ${{ secrets.ANDROID_UPLOAD_KEY_PASSWORD }}
         run: |
+          for v in UPLOAD_KEYSTORE_BASE64 UPLOAD_KEYSTORE_PASSWORD UPLOAD_KEY_ALIAS UPLOAD_KEY_PASSWORD; do
+            [ -n "${!v}" ] || { echo "::error::A secret for $v is missing in the play-release environment."; exit 1; }
+          done
           ks="$RUNNER_TEMP/signing/upload.jks"
           mkdir -p "$(dirname "$ks")"; chmod 700 "$(dirname "$ks")"
-          if [ "$SIGNING" = upload-key ]; then
-            for v in UPLOAD_KEYSTORE_BASE64 UPLOAD_KEYSTORE_PASSWORD UPLOAD_KEY_ALIAS UPLOAD_KEY_PASSWORD; do
-              [ -n "${!v}" ] || { echo "::error::Secret for $v is missing in the play-release environment."; exit 1; }
-            done
-            printf '%s' "$UPLOAD_KEYSTORE_BASE64" | base64 -d > "$ks"
-            store_pw="$UPLOAD_KEYSTORE_PASSWORD"; alias="$UPLOAD_KEY_ALIAS"; key_pw="$UPLOAD_KEY_PASSWORD"
-          else
-            store_pw="$(openssl rand -hex 24)"; alias=throwaway-ci; key_pw="$store_pw"
-            echo "::add-mask::$store_pw"
-            keytool -genkeypair -v -storetype PKCS12 -keystore "$ks" -alias "$alias" \
-              -keyalg RSA -keysize 4096 -validity 2 -storepass "$store_pw" -keypass "$key_pw" \
-              -dname "CN=ConstructOS CI throwaway key, O=Not for release" >/dev/null 2>&1
-          fi
-          chmod 600 "$ks"
-          cert="$(keytool -list -v -keystore "$ks" -storepass "$store_pw" -alias "$alias" | sed -n 's/^\s*SHA256: *//p' | head -n 1)"
-          [ -n "$cert" ] || { echo "::error::Could not read the key's certificate (wrong alias or password?)."; exit 1; }
-          echo "Signing certificate SHA-256: $cert"
+          printf '%s' "$UPLOAD_KEYSTORE_BASE64" | base64 -d > "$ks"; chmod 600 "$ks"
+          cert="$(keytool -list -v -keystore "$ks" -storepass "$UPLOAD_KEYSTORE_PASSWORD" -alias "$UPLOAD_KEY_ALIAS" | sed -n 's/^\s*SHA256: *//p' | head -n 1)"
+          [ -n "$cert" ] || { echo "::error::Could not read the upload key's certificate (wrong alias or password?)."; exit 1; }
+          echo "Upload certificate SHA-256: $cert"
           echo "CERT_SHA256=$cert" >> "$GITHUB_ENV"
           # Gradle's injected signing properties, in the runner's user Gradle
-          # folder only (deleted at the end of the job). They override the
-          # template's debug signing for the release bundle and APK.
+          # folder only (deleted below). They replace the template's debug
+          # signing for the release bundle and APK.
           mkdir -p ~/.gradle
           {
             echo "android.injected.signing.store.file=$ks"
-            echo "android.injected.signing.store.password=$store_pw"
-            echo "android.injected.signing.key.alias=$alias"
-            echo "android.injected.signing.key.password=$key_pw"
+            echo "android.injected.signing.store.password=$UPLOAD_KEYSTORE_PASSWORD"
+            echo "android.injected.signing.key.alias=$UPLOAD_KEY_ALIAS"
+            echo "android.injected.signing.key.password=$UPLOAD_KEY_PASSWORD"
             echo "org.gradle.jvmargs=-Xmx4g -XX:MaxMetaspaceSize=1g"
           } > ~/.gradle/gradle.properties
           chmod 600 ~/.gradle/gradle.properties
 
-      - name: Build the AAB (all ABIs)
-        working-directory: packages/mobile/android
-        env:
-          NODE_ENV: production
-        run: ./gradlew --no-daemon bundleRelease
+      - uses: ./.github/actions/android-release
+        with:
+          signing: upload-key
+          version-code: ${{ inputs.version_code }}
 
-      - name: Build the arm64 APK
-        working-directory: packages/mobile/android
-        env:
-          NODE_ENV: production
-        run: ./gradlew --no-daemon assembleRelease -PreactNativeArchitectures=arm64-v8a
-
-      - name: Verify release outputs
-        run: |
-          base="constructos-${VERSION_NAME}-${VERSION_CODE}-${BUILD_SHA:0:8}"
-          cp packages/mobile/android/app/build/outputs/bundle/release/app-release.aab "$OUT/$base.aab"
-          cp packages/mobile/android/app/build/outputs/apk/release/app-release.apk "$OUT/$base-arm64.apk"
-          AAB="$OUT/$base.aab" APK="$OUT/$base-arm64.apk" API_URL="$EXPO_PUBLIC_API_URL" \
-          TARGET_SDK="$PLAY_TARGET_SDK" REPORT="$OUT/$base-checks.txt" \
-            bash packages/mobile/android-ci/check-release.sh
-          echo "ARTIFACT_BASE=$base" >> "$GITHUB_ENV"
-          if [ "$SIGNING" != upload-key ]; then rm -f "$OUT/$base.aab" "$OUT/$base-arm64.apk"; fi
-
-      - name: Delete the signing key
+      - name: Delete the upload key
         if: always()
         run: |
           rm -rf "$RUNNER_TEMP/signing" ~/.gradle/gradle.properties
-          [ ! -e "$RUNNER_TEMP/signing" ] && [ ! -e ~/.gradle/gradle.properties ] && echo "Signing key and Gradle signing properties deleted."
+          [ ! -e "$RUNNER_TEMP/signing" ] && [ ! -e ~/.gradle/gradle.properties ] && echo "Upload key and Gradle signing properties deleted."
 
       - name: Upload the release files
-        if: success() && inputs.signing == 'upload-key'
         uses: actions/upload-artifact@v4
         with:
           name: ${{ env.ARTIFACT_BASE }}
@@ -231,8 +150,65 @@ jobs:
           retention-days: 7
           if-no-files-found: error
 
+  test:
+    name: Test build (throwaway key)
+    if: >-
+      github.repository == 'Max-Mudu/constructos-platform' &&
+      ((github.event_name == 'workflow_dispatch' && inputs.signing == 'throwaway-test-key') ||
+       (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository))
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref || github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: ${{ env.JAVA_VERSION }}
+
+      - name: Generate a throwaway key
+        run: |
+          ks="$RUNNER_TEMP/signing/throwaway.p12"
+          mkdir -p "$(dirname "$ks")"; chmod 700 "$(dirname "$ks")"
+          pw="$(openssl rand -hex 24)"; echo "::add-mask::$pw"
+          keytool -genkeypair -storetype PKCS12 -keystore "$ks" -alias throwaway-ci \
+            -keyalg RSA -keysize 4096 -validity 2 -storepass "$pw" -keypass "$pw" \
+            -dname "CN=ConstructOS CI throwaway key, O=Not for release" >/dev/null 2>&1
+          chmod 600 "$ks"
+          cert="$(keytool -list -v -keystore "$ks" -storepass "$pw" -alias throwaway-ci | sed -n 's/^\s*SHA256: *//p' | head -n 1)"
+          [ -n "$cert" ] || { echo "::error::Could not read the throwaway certificate."; exit 1; }
+          echo "Throwaway certificate SHA-256: $cert"
+          echo "CERT_SHA256=$cert" >> "$GITHUB_ENV"
+          mkdir -p ~/.gradle
+          {
+            echo "android.injected.signing.store.file=$ks"
+            echo "android.injected.signing.store.password=$pw"
+            echo "android.injected.signing.key.alias=throwaway-ci"
+            echo "android.injected.signing.key.password=$pw"
+            echo "org.gradle.jvmargs=-Xmx4g -XX:MaxMetaspaceSize=1g"
+          } > ~/.gradle/gradle.properties
+          chmod 600 ~/.gradle/gradle.properties
+
+      - uses: ./.github/actions/android-release
+        with:
+          signing: throwaway-test-key
+          version-code: ${{ inputs.version_code }}
+
+      - name: Delete the throwaway key
+        if: always()
+        run: |
+          rm -rf "$RUNNER_TEMP/signing" ~/.gradle/gradle.properties
+          [ ! -e "$RUNNER_TEMP/signing" ] && [ ! -e ~/.gradle/gradle.properties ] && echo "Throwaway key and Gradle signing properties deleted."
+
       - name: Upload the check report
-        if: always() && inputs.signing != 'upload-key'
+        if: always()
         uses: actions/upload-artifact@v4
         with:
           name: android-release-checks-${{ github.run_id }}
