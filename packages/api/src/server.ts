@@ -36,6 +36,7 @@ import { mobileRoutes } from './routes/mobile.routes';
 import { dailyReportRoutes } from './routes/daily-report.routes';
 import { fileRoutes } from './routes/files.routes';
 import { prisma } from './utils/prisma';
+import { onShutdownSignals, SHUTDOWN_TIMEOUT_MS } from './utils/shutdown';
 import { canAccessUploadedFile } from './services/file-access.service';
 import { legacyLocalUploadDriver, legacyUploadRoot, readFile as readUploadedFile } from './services/upload.service';
 import { StorageDriver } from './services/storage/types';
@@ -311,6 +312,12 @@ async function start() {
   try {
     await app.listen({ port: env.PORT, host: env.LISTEN_HOST });
     console.log(`API server running on port ${env.PORT}`);
+    onShutdownSignals(app, {
+      timeoutMs:  SHUTDOWN_TIMEOUT_MS,
+      disconnect: () => prisma.$disconnect(),
+      exit:       (code) => process.exit(code),
+      log:        (message) => console.log(`[shutdown] ${message}`),
+    });
   } catch (err) {
     app.log.error(err);
     process.exit(1);
