@@ -86,7 +86,9 @@ const invoice = async (status: InvoiceStatus, total = 100) =>
 const row = (id: string) => prisma.invoice.findUnique({ where: { id }, include: { lineItems: true, payments: true } });
 const audits = (id: string) => prisma.auditLog.count({ where: { entityType: 'Invoice', entityId: id } });
 
-const APPROVE: Call = { method: 'POST', path: '/approve' };
+// The approver sends the version (updatedAt) they reviewed; read before the race starts.
+const APPROVE: Call = { method: 'POST', path: '/approve', body: {} };
+const seen = async (id: string) => { APPROVE.body = { version: (await prisma.invoice.findUniqueOrThrow({ where: { id } })).updatedAt.toISOString() }; };
 const CANCEL: Call = { method: 'POST', path: '/cancel' };
 const DISPUTE: Call = { method: 'POST', path: '/dispute', body: { notes: 'Wrong quantity' } };
 const EDIT: Call = { method: 'PATCH', path: '', body: { vendorName: 'Changed vendor', totalAmount: 999, subtotal: 999 } };
@@ -104,6 +106,7 @@ function expectSecondRefused(results: Array<{ statusCode: number; json: () => { 
 describe('the second of two simultaneous changes is refused when the first rules it out', () => {
   it('cancel, then approve: stays cancelled, no approver', async () => {
     const id = await invoice('submitted');
+    await seen(id);
     const before = await audits(id);
     expectSecondRefused(await race(id, CANCEL, APPROVE));
     const r = await row(id);
@@ -113,6 +116,7 @@ describe('the second of two simultaneous changes is refused when the first rules
 
   it('approve, then edit: the approved amount is not changed', async () => {
     const id = await invoice('submitted');
+    await seen(id);
     expectSecondRefused(await race(id, APPROVE, EDIT));
     expect(await row(id)).toMatchObject({ status: 'approved', vendorName: 'Test Vendor Ltd' });
     expect(Number((await row(id))!.totalAmount)).toBe(100);
@@ -120,6 +124,7 @@ describe('the second of two simultaneous changes is refused when the first rules
 
   it('approve, then add a line item: no line item is added', async () => {
     const id = await invoice('submitted');
+    await seen(id);
     expectSecondRefused(await race(id, APPROVE, ADD_LINE));
     expect((await row(id))!.lineItems).toHaveLength(0);
   });
@@ -146,19 +151,32 @@ describe('the second of two simultaneous changes is refused when the first rules
 
   it('approve, then delete: the approved invoice is kept', async () => {
     const id = await invoice('draft');
+    await seen(id);
     expectSecondRefused(await race(id, APPROVE, DELETE));
     expect(await row(id)).toMatchObject({ status: 'approved' });
   });
 });
 
 describe('unchanged behaviour', () => {
-  it('two changes that do not rule each other out both apply, one after the other', async () => {
+  it('edit, then an approval of the version seen before the edit: refused, the edit stands unapproved', async () => {
     const id = await invoice('submitted');
+    await seen(id);
     const [a, b] = await race(id, EDIT, APPROVE);
-    expect([a.statusCode, b.statusCode]).toEqual([200, 200]);
+    expect(a.statusCode).toBe(200);
+    expect(b.statusCode).toBe(409);
+    expect(b.json().code).toBe('INVOICE_CHANGED');
+    expect(b.json().error).toBe('This invoice changed since you opened it. Review the updated invoice before approving.');
     const r = await row(id);
-    expect(r).toMatchObject({ status: 'approved', vendorName: 'Changed vendor' });
-    expect(r!.approvedById).toBe(admin.id);
+    expect(r).toMatchObject({ status: 'submitted', vendorName: 'Changed vendor', approvedById: null, approvedAt: null });
+  });
+
+  it('two changes that do not rule each other out both apply, one after the other', async () => {
+    const id = await invoice('approved');
+    const [a, b] = await race(id, { method: 'POST', path: '/payments', body: { amount: 30, paymentDate: '2026-12-01', method: 'bank_transfer' } }, DISPUTE);
+    expect([a.statusCode, b.statusCode]).toEqual([201, 200]);
+    const r = await row(id);
+    expect(r).toMatchObject({ status: 'disputed' });
+    expect(r!.payments).toHaveLength(1);
   });
 
   it('an action that is not allowed for the status is still 422', async () => {

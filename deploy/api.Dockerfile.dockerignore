@@ -1,0 +1,15 @@
+# Only what the API image needs. Environment files never enter the build.
+*
+!package.json
+!package-lock.json
+!packages/api/package.json
+!packages/api/tsconfig.json
+!packages/api/src
+!packages/api/prisma
+!packages/web/package.json
+!packages/mobile/package.json
+!deploy/migrate.js
+!deploy/db
+!deploy/check-schema.js
+**/.env*
+**/node_modules

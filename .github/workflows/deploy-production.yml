@@ -1,0 +1,97 @@
+name: Deploy production (manual)
+
+# Started by hand only (Actions > this workflow > Run workflow). Nothing starts
+# it automatically, and it stops at the first step until the owner has created
+# the "production" environment with its secrets. Set-up and use:
+# docs/VPS-DEPLOYMENT.md, "Deploying from GitHub".
+#
+# It only connects to the server and runs deploy/deploy.sh there; every check
+# (commit on main, CI green, database confirmation, backup, health, return to
+# the previous release) is in that script, so a deploy from the server's own
+# shell has exactly the same checks.
+#
+# The repository is public, so are the logs of this workflow. The output of
+# deploy.sh therefore stays on the server (/opt/constructos/github-deploy.log)
+# and only the result is shown here.
+on:
+  workflow_dispatch:
+    inputs:
+      action:
+        description: What to do
+        type: choice
+        options: [preflight, deploy, rollback]
+        default: preflight
+      commit:
+        description: Full commit id on main (preflight, deploy; optional for rollback)
+        type: string
+        required: false
+      backup_ref:
+        description: "Backup label and time, needed when migrations are pending: letters, digits, . _ : , + - (public text, no addresses)"
+        type: string
+        required: false
+
+permissions: {}
+
+concurrency:
+  group: deploy-production
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    name: ${{ inputs.action }} on the production server
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    # Required reviewers and the "main only" branch rule are set on this
+    # environment; its secrets are not available to any other job.
+    environment: production
+    steps:
+      - name: Check the configuration
+        env:
+          DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+          DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          DEPLOY_KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
+          DEPLOY_DATABASE: ${{ secrets.DEPLOY_DATABASE }}
+        run: |
+          [ "$GITHUB_REF" = refs/heads/main ] || { echo "::error::Run this workflow from main."; exit 1; }
+          for name in DEPLOY_HOST DEPLOY_SSH_KEY DEPLOY_KNOWN_HOSTS DEPLOY_DATABASE; do
+            [ -n "${!name}" ] || { echo "::error::$name is not set in the production environment. Nothing was done."; exit 1; }
+          done
+
+      - name: Run deploy.sh on the server
+        env:
+          DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+          DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          DEPLOY_KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
+          DEPLOY_DATABASE: ${{ secrets.DEPLOY_DATABASE }}
+          ACTION: ${{ inputs.action }}
+          COMMIT: ${{ inputs.commit }}
+          BACKUP_REF: ${{ inputs.backup_ref }}
+        run: |
+          set -euo pipefail
+          install -d -m 0700 ~/.ssh
+          trap 'rm -f ~/.ssh/deploy_key' EXIT
+          (umask 077; printf '%s\n' "$DEPLOY_SSH_KEY" > ~/.ssh/deploy_key)
+          # The host key comes from the secret, never from the network.
+          printf '%s\n' "$DEPLOY_KNOWN_HOSTS" > ~/.ssh/known_hosts
+
+          args=("$ACTION")
+          case "$ACTION" in
+            preflight|deploy)
+              # DEPLOY_DATABASE is the confirmed migration target (host:port/name).
+              args+=(--commit "$COMMIT" --confirm-database "$DEPLOY_DATABASE")
+              if [ "$ACTION" = deploy ] && [ -n "$BACKUP_REF" ]; then args+=(--backup-ref "${BACKUP_REF// /_}"); fi
+              ;;
+            rollback)
+              [ -z "$COMMIT" ] || args+=(--to "$COMMIT")
+              ;;
+          esac
+          # The key is limited on the server to deploy/remote.sh, which checks
+          # every word of this line and keeps the output on the server.
+          remote="${args[*]}"
+          if ssh -i ~/.ssh/deploy_key -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o BatchMode=yes \
+              -o ServerAliveInterval=30 "deploy@$DEPLOY_HOST" "$remote"; then
+            echo "$ACTION finished."
+          else
+            echo "::error::$ACTION did not succeed. Read /opt/constructos/github-deploy.log on the server."
+            exit 1
+          fi

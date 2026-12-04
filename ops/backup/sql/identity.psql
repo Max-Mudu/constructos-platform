@@ -1,0 +1,9 @@
+-- Identity of the connected database: the cluster identifier written by initdb plus the database
+-- id inside that cluster. Two connections to the same database always give the same value, even
+-- through different host names.
+SELECT has_function_privilege('pg_catalog.pg_control_system()', 'execute') AS can_read_identity \gset
+\if :can_read_identity
+  SELECT 'meta', 'database_identity', (SELECT system_identifier FROM pg_control_system()) || '/' || oid FROM pg_database WHERE datname = current_database();
+\else
+  SELECT 'meta', 'database_identity', 'unavailable';
+\endif
