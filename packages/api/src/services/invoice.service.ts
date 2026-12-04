@@ -5,6 +5,8 @@ import { InvoiceStatus, InvoiceVendorType, Prisma } from '@prisma/client';
 import { createNotification } from './notification.service';
 import { emitToCompany } from './event-emitter.service';
 import { requireFinanceReadScope, financeProjectFilter, isProjectInFinanceScope } from './budget.service';
+import { invoiceTotalsByCurrency, totalsForCurrency } from '../utils/invoice-balance';
+import { toCents } from '../utils/labour-cost';
 
 // ─── RBAC helpers ─────────────────────────────────────────────────────────────
 
@@ -148,6 +150,36 @@ async function getInvoiceOrThrow(invoiceId: string, actor: RequestUser) {
   return invoice;
 }
 
+// ─── Status changes, one at a time ────────────────────────────────────────────
+//
+// Every change that depends on the invoice's status locks the invoice row,
+// reads the status again and writes in the same transaction. Two people acting
+// on one invoice at once are applied one after the other: when the first
+// change makes the second one impossible (an approval after a cancellation, an
+// edit after an approval), the second gets 409 and nothing is written.
+
+const ALL_STATUSES: readonly InvoiceStatus[] = ['draft', 'submitted', 'approved', 'partially_paid', 'paid', 'overdue', 'disputed', 'cancelled'];
+const except = (...s: InvoiceStatus[]) => ALL_STATUSES.filter((x) => !s.includes(x));
+
+async function lockInvoiceStatus(
+  tx: Prisma.TransactionClient,
+  invoiceId: string,
+  companyId: string,
+  allowed: readonly InvoiceStatus[],
+): Promise<void> {
+  const rows = await tx.$queryRaw<Array<{ status: InvoiceStatus }>>`
+    SELECT "status" FROM "invoices"
+    WHERE "id" = ${invoiceId} AND "companyId" = ${companyId}
+    FOR UPDATE`;
+  if (rows.length === 0) throw new NotFoundError('Invoice not found');
+  const status = rows[0]!.status;
+  if (!allowed.includes(status)) {
+    throw new ConflictError(
+      `This invoice was changed by someone else at the same time and is now ${status.replace('_', ' ')}. Reload it and try again.`,
+    );
+  }
+}
+
 // ─── Link-ID validation (never trust a supplied ID) ──────────────────────────
 
 type InvoiceLinkInput = Pick<
@@ -211,9 +243,9 @@ function computeStatusFromPayments(
   if (paid > 0 && paid < total) {
     return { status: 'partially_paid', paidAt: null };
   }
-  // No payments — if overdue and currently approved/submitted, mark overdue
+  // No payments: an approved or partially paid invoice past its due date is overdue
   if (paid === 0 && dueDate < now &&
-      (currentStatus === 'approved' || currentStatus === 'submitted' || currentStatus === 'partially_paid')) {
+      (currentStatus === 'approved' || currentStatus === 'partially_paid')) {
     return { status: 'overdue', paidAt: null };
   }
   return { status: currentStatus, paidAt: null };
@@ -235,13 +267,14 @@ export async function listInvoices(actor: RequestUser, filter: ListInvoicesFilte
   // Authorise before any side effect. Throws 403 for roles without financial reads.
   const scope = await requireFinanceReadScope(actor);
 
-  // First, mark overdue invoices (company-wide maintenance, unchanged)
+  // First, mark approved and partially paid invoices past their due date as
+  // overdue (company-wide maintenance)
   const today = new Date();
   today.setHours(0, 0, 0, 0);
   await prisma.invoice.updateMany({
     where: {
       companyId: actor.companyId,
-      status:    { in: ['approved', 'submitted', 'partially_paid'] },
+      status:    { in: ['approved', 'partially_paid'] },
       dueDate:   { lt: today },
     },
     data: { status: 'overdue' },
@@ -373,38 +406,42 @@ export async function updateInvoice(invoiceId: string, input: UpdateInvoiceInput
   // Every supplied link must belong to this company and the invoice's project.
   await assertInvoiceLinksInScope(input, actor.companyId, invoice.projectId);
 
-  // Check invoice number uniqueness if changing
-  if (input.invoiceNumber && input.invoiceNumber !== invoice.invoiceNumber) {
-    const existing = await prisma.invoice.findFirst({
-      where: { companyId: actor.companyId, invoiceNumber: input.invoiceNumber, id: { not: invoiceId } },
-    });
-    if (existing) throw new ConflictError(`Invoice number "${input.invoiceNumber}" already exists`);
-  }
+  const updated = await prisma.$transaction(async (tx) => {
+    await lockInvoiceStatus(tx, invoiceId, actor.companyId, ['draft', 'submitted']);
 
-  const updated = await prisma.invoice.update({
-    where: { id: invoiceId },
-    data: {
-      invoiceNumber:          input.invoiceNumber          ?? undefined,
-      vendorName:             input.vendorName             ?? undefined,
-      siteId:                 input.siteId,
-      contractorId:           input.contractorId,
-      supplierId:             input.supplierId,
-      consultantUserId:       input.consultantUserId,
-      budgetLineItemId:       input.budgetLineItemId,
-      variationOrderId:       input.variationOrderId,
-      deliveryRecordId:       input.deliveryRecordId,
-      labourEntryId:          input.labourEntryId,
-      marketingBudgetEntryId: input.marketingBudgetEntryId,
-      consultantCostEntryId:  input.consultantCostEntryId,
-      subtotal:               input.subtotal               ?? undefined,
-      taxAmount:              input.taxAmount              ?? undefined,
-      totalAmount:            input.totalAmount            ?? undefined,
-      currency:               input.currency              ?? undefined,
-      issueDate:              input.issueDate ? new Date(input.issueDate) : undefined,
-      dueDate:                input.dueDate   ? new Date(input.dueDate)   : undefined,
-      notes:                  input.notes,
-    },
-    include: INVOICE_INCLUDE,
+    // Check invoice number uniqueness if changing
+    if (input.invoiceNumber && input.invoiceNumber !== invoice.invoiceNumber) {
+      const existing = await tx.invoice.findFirst({
+        where: { companyId: actor.companyId, invoiceNumber: input.invoiceNumber, id: { not: invoiceId } },
+      });
+      if (existing) throw new ConflictError(`Invoice number "${input.invoiceNumber}" already exists`);
+    }
+
+    return tx.invoice.update({
+      where: { id: invoiceId },
+      data: {
+        invoiceNumber:          input.invoiceNumber          ?? undefined,
+        vendorName:             input.vendorName             ?? undefined,
+        siteId:                 input.siteId,
+        contractorId:           input.contractorId,
+        supplierId:             input.supplierId,
+        consultantUserId:       input.consultantUserId,
+        budgetLineItemId:       input.budgetLineItemId,
+        variationOrderId:       input.variationOrderId,
+        deliveryRecordId:       input.deliveryRecordId,
+        labourEntryId:          input.labourEntryId,
+        marketingBudgetEntryId: input.marketingBudgetEntryId,
+        consultantCostEntryId:  input.consultantCostEntryId,
+        subtotal:               input.subtotal               ?? undefined,
+        taxAmount:              input.taxAmount              ?? undefined,
+        totalAmount:            input.totalAmount            ?? undefined,
+        currency:               input.currency              ?? undefined,
+        issueDate:              input.issueDate ? new Date(input.issueDate) : undefined,
+        dueDate:                input.dueDate   ? new Date(input.dueDate)   : undefined,
+        notes:                  input.notes,
+      },
+      include: INVOICE_INCLUDE,
+    });
   });
 
   await audit(actor, 'update', 'Invoice', invoiceId);
@@ -421,7 +458,10 @@ export async function deleteInvoice(invoiceId: string, actor: RequestUser) {
     throw new ValidationError('Only draft or cancelled invoices can be deleted');
   }
 
-  await prisma.invoice.delete({ where: { id: invoiceId } });
+  await prisma.$transaction(async (tx) => {
+    await lockInvoiceStatus(tx, invoiceId, actor.companyId, ['draft', 'cancelled']);
+    await tx.invoice.delete({ where: { id: invoiceId } });
+  });
   await audit(actor, 'delete', 'Invoice', invoiceId);
 }
 
@@ -432,10 +472,13 @@ export async function submitInvoice(invoiceId: string, actor: RequestUser) {
   const invoice = await getInvoiceOrThrow(invoiceId, actor);
   if (invoice.status !== 'draft') throw new ValidationError('Only draft invoices can be submitted');
 
-  const updated = await prisma.invoice.update({
-    where: { id: invoiceId },
-    data:  { status: 'submitted' },
-    include: INVOICE_INCLUDE,
+  const updated = await prisma.$transaction(async (tx) => {
+    await lockInvoiceStatus(tx, invoiceId, actor.companyId, ['draft']);
+    return tx.invoice.update({
+      where: { id: invoiceId },
+      data:  { status: 'submitted' },
+      include: INVOICE_INCLUDE,
+    });
   });
 
   await audit(actor, 'update', 'Invoice', invoiceId);
@@ -461,10 +504,13 @@ export async function approveInvoice(invoiceId: string, actor: RequestUser) {
   const invoice = await getInvoiceOrThrow(invoiceId, actor);
   if (!['submitted', 'draft'].includes(invoice.status)) throw new ValidationError('Invoice must be in draft or submitted state to approve');
 
-  const updated = await prisma.invoice.update({
-    where: { id: invoiceId },
-    data:  { status: 'approved', approvedById: actor.id, approvedAt: new Date() },
-    include: INVOICE_INCLUDE,
+  const updated = await prisma.$transaction(async (tx) => {
+    await lockInvoiceStatus(tx, invoiceId, actor.companyId, ['submitted', 'draft']);
+    return tx.invoice.update({
+      where: { id: invoiceId },
+      data:  { status: 'approved', approvedById: actor.id, approvedAt: new Date() },
+      include: INVOICE_INCLUDE,
+    });
   });
 
   await audit(actor, 'update', 'Invoice', invoiceId);
@@ -490,10 +536,13 @@ export async function disputeInvoice(invoiceId: string, notes: string | undefine
   const invoice = await getInvoiceOrThrow(invoiceId, actor);
   if (['paid', 'cancelled'].includes(invoice.status)) throw new ValidationError('Paid or cancelled invoices cannot be disputed');
 
-  const updated = await prisma.invoice.update({
-    where: { id: invoiceId },
-    data:  { status: 'disputed', notes: notes ?? invoice.notes },
-    include: INVOICE_INCLUDE,
+  const updated = await prisma.$transaction(async (tx) => {
+    await lockInvoiceStatus(tx, invoiceId, actor.companyId, except('paid', 'cancelled'));
+    return tx.invoice.update({
+      where: { id: invoiceId },
+      data:  { status: 'disputed', notes: notes ?? invoice.notes },
+      include: INVOICE_INCLUDE,
+    });
   });
 
   await audit(actor, 'update', 'Invoice', invoiceId);
@@ -519,10 +568,13 @@ export async function cancelInvoice(invoiceId: string, actor: RequestUser) {
   const invoice = await getInvoiceOrThrow(invoiceId, actor);
   if (invoice.status === 'paid') throw new ValidationError('Paid invoices cannot be cancelled');
 
-  const updated = await prisma.invoice.update({
-    where: { id: invoiceId },
-    data:  { status: 'cancelled' },
-    include: INVOICE_INCLUDE,
+  const updated = await prisma.$transaction(async (tx) => {
+    await lockInvoiceStatus(tx, invoiceId, actor.companyId, except('paid'));
+    return tx.invoice.update({
+      where: { id: invoiceId },
+      data:  { status: 'cancelled' },
+      include: INVOICE_INCLUDE,
+    });
   });
 
   await audit(actor, 'update', 'Invoice', invoiceId);
@@ -552,16 +604,19 @@ export async function addLineItem(invoiceId: string, input: CreateLineItemInput,
     throw new ValidationError('Line items can only be added to draft or submitted invoices');
   }
 
-  await prisma.invoiceLineItem.create({
-    data: {
-      invoiceId,
-      companyId:   actor.companyId,
-      description: input.description,
-      quantity:    input.quantity,
-      unitRate:    input.unitRate,
-      amount:      input.amount,
-      notes:       input.notes ?? null,
-    },
+  await prisma.$transaction(async (tx) => {
+    await lockInvoiceStatus(tx, invoiceId, actor.companyId, ['draft', 'submitted']);
+    await tx.invoiceLineItem.create({
+      data: {
+        invoiceId,
+        companyId:   actor.companyId,
+        description: input.description,
+        quantity:    input.quantity,
+        unitRate:    input.unitRate,
+        amount:      input.amount,
+        notes:       input.notes ?? null,
+      },
+    });
   });
 
   await audit(actor, 'update', 'Invoice', invoiceId);
@@ -580,7 +635,10 @@ export async function deleteLineItem(invoiceId: string, lineItemId: string, acto
   });
   if (!item) throw new NotFoundError('Line item not found');
 
-  await prisma.invoiceLineItem.delete({ where: { id: lineItemId } });
+  await prisma.$transaction(async (tx) => {
+    await lockInvoiceStatus(tx, invoiceId, actor.companyId, ['draft', 'submitted']);
+    await tx.invoiceLineItem.delete({ where: { id: lineItemId } });
+  });
   await audit(actor, 'update', 'Invoice', invoiceId);
 }
 
@@ -607,7 +665,10 @@ async function lockInvoiceForPayment(tx: Prisma.TransactionClient, invoiceId: st
 
 export async function recordPayment(invoiceId: string, input: RecordPaymentInput, actor: RequestUser) {
   if (!canFinanceApprove(actor)) throw new ForbiddenError('Only finance staff can record payments');
-  await getInvoiceOrThrow(invoiceId, actor);
+  const PAYABLE: InvoiceStatus[] = ['approved', 'partially_paid', 'overdue'];
+  const PAYABLE_MESSAGE = 'Payments can only be recorded for approved, partially paid, or overdue invoices';
+  const current = await getInvoiceOrThrow(invoiceId, actor);
+  if (!PAYABLE.includes(current.status)) throw new ValidationError(PAYABLE_MESSAGE);
 
   // The status and balance checks run on the locked row, inside the same
   // transaction as the writes, so two payments arriving together cannot both
@@ -615,8 +676,8 @@ export async function recordPayment(invoiceId: string, input: RecordPaymentInput
   const payment = await prisma.$transaction(async (tx) => {
     const invoice = await lockInvoiceForPayment(tx, invoiceId, actor.companyId);
 
-    if (!['approved', 'partially_paid', 'overdue'].includes(invoice.status)) {
-      throw new ValidationError('Payments can only be recorded for approved, partially paid, or overdue invoices');
+    if (!PAYABLE.includes(invoice.status)) {
+      throw new ConflictError(`This invoice was changed by someone else at the same time and is now ${invoice.status.replace('_', ' ')}. Reload it and try again.`);
     }
 
     if (input.amount <= 0) throw new ValidationError('Payment amount must be greater than zero');
@@ -694,8 +755,12 @@ export async function deletePayment(invoiceId: string, paymentId: string, actor:
     const newPaid = Number(remaining._sum.amount ?? 0);
     const total   = Number(invoice.totalAmount);
 
+    // A cancelled invoice stays cancelled: removing a payment corrects the
+    // paid amount, it does not reopen the invoice.
     let newStatus: InvoiceStatus;
-    if (newPaid >= total && total > 0) {
+    if (invoice.status === 'cancelled') {
+      newStatus = 'cancelled';
+    } else if (newPaid >= total && total > 0) {
       newStatus = 'paid';
     } else if (newPaid > 0) {
       newStatus = 'partially_paid';
@@ -717,14 +782,34 @@ export async function deletePayment(invoiceId: string, paymentId: string, actor:
 }
 
 // ─── Summary ──────────────────────────────────────────────────────────────────
+//
+// Money follows utils/invoice-balance (the same rule as the dashboard and the
+// invoice report): totalOutstanding / overdueValue are the unpaid balance of
+// owed invoices (not draft, cancelled or disputed), totalInDispute is the
+// unpaid balance of disputed invoices (separate), and amounts in different
+// currencies are never added together. byCurrency has one entry per currency;
+// the top-level money figures and the byStatus / byVendorType values are the
+// company currency's (named in `currency`). Counts cover every invoice in scope.
+
+export interface InvoiceCurrencySummary {
+  currency:         string;
+  totalValue:       number;
+  totalPaid:        number;
+  outstanding:      number;
+  inDispute:        number;
+  overdueValue:     number;
+}
 
 export interface InvoiceSummary {
+  currency:         string;
   totalCount:       number;
   totalValue:       number;
   totalPaid:        number;
   totalOutstanding: number;
+  totalInDispute:   number;
   overdueCount:     number;
   overdueValue:     number;
+  byCurrency:       InvoiceCurrencySummary[];
   byStatus:         Record<string, { count: number; value: number }>;
   byVendorType:     Record<string, { count: number; value: number }>;
 }
@@ -736,47 +821,52 @@ export async function getInvoiceSummary(actor: RequestUser, projectId?: string):
   const projectFilter = financeProjectFilter(scope, projectId);
   if (projectFilter !== undefined) where.projectId = projectFilter;
 
-  const invoices = await prisma.invoice.findMany({
-    where,
-    select: { status: true, totalAmount: true, paidAmount: true, vendorType: true, dueDate: true },
-  });
+  const [invoices, company] = await Promise.all([
+    prisma.invoice.findMany({
+      where,
+      select: { status: true, totalAmount: true, paidAmount: true, currency: true, vendorType: true },
+    }),
+    prisma.company.findUnique({ where: { id: actor.companyId }, select: { currency: true } }),
+  ]);
+  const currency = company?.currency ?? '';
 
-  const summary: InvoiceSummary = {
-    totalCount:       0,
-    totalValue:       0,
-    totalPaid:        0,
-    totalOutstanding: 0,
-    overdueCount:     0,
-    overdueValue:     0,
-    byStatus:         {},
-    byVendorType:     {},
+  const totals = invoiceTotalsByCurrency(invoices);
+  const own    = totalsForCurrency(totals, currency);
+
+  // Count every invoice; add values only for invoices in the company currency.
+  const tally = (map: Map<string, { count: number; value: Prisma.Decimal }>, key: string, inv: typeof invoices[number]) => {
+    const t = map.get(key) ?? { count: 0, value: new Prisma.Decimal(0) };
+    t.count++;
+    if (inv.currency === currency) t.value = t.value.add(inv.totalAmount);
+    map.set(key, t);
   };
-
+  const byStatus     = new Map<string, { count: number; value: Prisma.Decimal }>();
+  const byVendorType = new Map<string, { count: number; value: Prisma.Decimal }>();
   for (const inv of invoices) {
-    const total = Number(inv.totalAmount);
-    const paid  = Number(inv.paidAmount);
-    const outstanding = total - paid;
-
-    summary.totalCount++;
-    summary.totalValue       += total;
-    summary.totalPaid        += paid;
-    summary.totalOutstanding += outstanding;
-
-    if (inv.status === 'overdue') {
-      summary.overdueCount++;
-      summary.overdueValue += outstanding;
-    }
-
-    // By status
-    if (!summary.byStatus[inv.status]) summary.byStatus[inv.status] = { count: 0, value: 0 };
-    summary.byStatus[inv.status].count++;
-    summary.byStatus[inv.status].value += total;
-
-    // By vendor type
-    if (!summary.byVendorType[inv.vendorType]) summary.byVendorType[inv.vendorType] = { count: 0, value: 0 };
-    summary.byVendorType[inv.vendorType].count++;
-    summary.byVendorType[inv.vendorType].value += total;
+    tally(byStatus, inv.status, inv);
+    tally(byVendorType, inv.vendorType, inv);
   }
+  const plain = (map: Map<string, { count: number; value: Prisma.Decimal }>) =>
+    Object.fromEntries(Array.from(map, ([k, v]) => [k, { count: v.count, value: toCents(v.value) }]));
 
-  return summary;
+  return {
+    currency,
+    totalCount:       invoices.length,
+    totalValue:       toCents(own.totalValue),
+    totalPaid:        toCents(own.totalPaid),
+    totalOutstanding: toCents(own.outstanding),
+    totalInDispute:   toCents(own.inDispute),
+    overdueCount:     invoices.filter((i) => i.status === 'overdue').length,
+    overdueValue:     toCents(own.overdueValue),
+    byCurrency:       totals.map((t) => ({
+      currency:     t.currency,
+      totalValue:   toCents(t.totalValue),
+      totalPaid:    toCents(t.totalPaid),
+      outstanding:  toCents(t.outstanding),
+      inDispute:    toCents(t.inDispute),
+      overdueValue: toCents(t.overdueValue),
+    })),
+    byStatus:         plain(byStatus),
+    byVendorType:     plain(byVendorType),
+  };
 }

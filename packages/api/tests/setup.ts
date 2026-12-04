@@ -1,6 +1,6 @@
 import path from 'path';
-import dotenv from 'dotenv';
 import { resolveTestDatabaseFromEnvironment, type TestDatabaseTarget } from './support/test-database';
+import { applyTestEnvironment } from './support/test-environment';
 
 const ENV_FILE = path.resolve(__dirname, '../.env');
 
@@ -16,10 +16,8 @@ try {
   throw err;
 }
 
-// Remaining .env values (dotenv never overrides variables that are already set).
-dotenv.config({ path: ENV_FILE });
+// Only the database settings come from packages/api/.env. Everything else is
+// a fixed, synthetic test value, and settings that could reach an outside
+// service (storage, e-mail, AI provider) are removed from the environment.
+applyTestEnvironment(process.env);
 process.env['DATABASE_URL'] = target.url;
-
-process.env['NODE_ENV'] = 'test';
-process.env['JWT_SECRET'] = 'test-secret-that-is-long-enough-32chars!!';
-process.env['JWT_REFRESH_SECRET'] = 'test-refresh-secret-long-enough-32chars!';
