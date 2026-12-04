@@ -90,7 +90,8 @@ for _ in $(seq 60); do docker exec test-pg pg_isready -q -U postgres -d deploy_m
 sleep 2
 psql_() { docker exec -i test-pg psql -v ON_ERROR_STOP=1 -q -U postgres "$@"; }
 psql_ -c 'CREATE DATABASE deploy_other'
-sed "s|<password from the password manager>|$APP_PASSWORD|" "$SOURCE/deploy/db/create-app-role.sql" | psql_ -d deploy_main
+psql_ -d deploy_main < "$SOURCE/deploy/db/create-app-role.sql" > /dev/null
+psql_ -d deploy_main -c "ALTER ROLE cos_app PASSWORD '$APP_PASSWORD'"
 cd "$APP_DIR/repo"
 
 # ── Settings with generated throwaway values ─────────────────────────────────

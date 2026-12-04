@@ -15,8 +15,17 @@ BEGIN
   END IF;
 END $$;
 
--- Nobody but the owner creates objects in the schema.
+-- Nobody but the owner creates objects in the schema. Only the schema's owner
+-- can revoke this (on PostgreSQL 15 and later, public belongs to the database
+-- owner); for anyone else REVOKE only warns, so the result is checked.
 REVOKE CREATE ON SCHEMA public FROM PUBLIC;
+DO $$
+BEGIN
+  IF has_schema_privilege('public', 'public', 'CREATE') THEN
+    RAISE EXCEPTION 'every role can still create objects in schema public: % does not own it (owner: %). As that owner, run: REVOKE CREATE ON SCHEMA public FROM PUBLIC',
+      current_user, (SELECT nspowner::regrole FROM pg_namespace WHERE nspname = 'public');
+  END IF;
+END $$;
 GRANT USAGE ON SCHEMA public TO cos_app;
 REVOKE CREATE ON SCHEMA public FROM cos_app;
 GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO cos_app;
