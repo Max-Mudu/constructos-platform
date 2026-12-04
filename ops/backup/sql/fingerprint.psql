@@ -1,0 +1,68 @@
+-- Read-only description of every table in one schema (psql variable "schema"):
+--   table     <name>  <rows>  <content hash>
+--   sequence  <name>  <last value>
+--   schema    <part>  <items> <hash>
+--   meta      <name>  <value>
+-- Needs an open transaction so that all rows describe one moment.
+SELECT to_regnamespace(:'schema') IS NOT NULL AS schema_found \gset
+\if :schema_found
+\else
+  DO $$ BEGIN RAISE EXCEPTION 'the schema does not exist'; END $$;
+\endif
+
+\ir identity.psql
+SELECT 'meta', 'schema', :'schema';
+SELECT 'meta', 'server_version', current_setting('server_version');
+
+-- One query per table: the rows are hashed one by one, then the sorted hashes are hashed.
+SELECT format(
+  'SELECT %L, %L, count(*), md5(coalesce(string_agg(h, %L ORDER BY h COLLATE "C"), %L)) FROM (SELECT md5(t::text) AS h FROM %I.%I AS t) AS s',
+  'table', c.relname, '', '', n.nspname, c.relname)
+FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+WHERE n.nspname = :'schema' AND c.relkind IN ('r', 'p') AND NOT c.relispartition
+ORDER BY c.relname COLLATE "C" \gexec
+
+SELECT 'sequence', sequencename, coalesce(last_value::text, 'unused')
+FROM pg_sequences WHERE schemaname = :'schema' ORDER BY sequencename COLLATE "C";
+
+SELECT 'schema', 'columns', count(*), md5(coalesce(string_agg(d, E'\n' ORDER BY d COLLATE "C"), ''))
+FROM (
+  SELECT concat_ws('|', c.relname, a.attname, format_type(a.atttypid, a.atttypmod), a.attnotnull, a.attidentity, pg_get_expr(ad.adbin, ad.adrelid),
+    row_number() OVER (PARTITION BY c.oid ORDER BY a.attnum)) AS d
+  FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+  JOIN pg_attribute a ON a.attrelid = c.oid AND a.attnum > 0 AND NOT a.attisdropped
+  LEFT JOIN pg_attrdef ad ON ad.adrelid = c.oid AND ad.adnum = a.attnum
+  WHERE n.nspname = :'schema' AND c.relkind IN ('r', 'p', 'v', 'm')
+) s;
+
+-- NOT NULL is part of the column lines; newer servers also list it as a constraint.
+SELECT 'schema', 'constraints', count(*), md5(coalesce(string_agg(d, E'\n' ORDER BY d COLLATE "C"), ''))
+FROM (
+  SELECT concat_ws('|', c.relname, k.conname, k.convalidated, pg_get_constraintdef(k.oid)) AS d
+  FROM pg_constraint k JOIN pg_class c ON c.oid = k.conrelid JOIN pg_namespace n ON n.oid = c.relnamespace
+  WHERE n.nspname = :'schema' AND k.contype <> 'n'
+) s;
+
+SELECT 'schema', 'indexes', count(*), md5(coalesce(string_agg(d, E'\n' ORDER BY d COLLATE "C"), ''))
+FROM (SELECT indexdef AS d FROM pg_indexes WHERE schemaname = :'schema') s;
+
+SELECT 'schema', 'enum_values', count(*), md5(coalesce(string_agg(d, E'\n' ORDER BY d COLLATE "C"), ''))
+FROM (
+  SELECT concat_ws('|', t.typname, row_number() OVER (PARTITION BY t.oid ORDER BY e.enumsortorder), e.enumlabel) AS d
+  FROM pg_enum e JOIN pg_type t ON t.oid = e.enumtypid JOIN pg_namespace n ON n.oid = t.typnamespace
+  WHERE n.nspname = :'schema'
+) s;
+
+SELECT 'schema', 'views_triggers_policies', count(*), md5(coalesce(string_agg(d, E'\n' ORDER BY d COLLATE "C"), ''))
+FROM (
+  SELECT concat_ws('|', 'view', viewname, definition) AS d FROM pg_views WHERE schemaname = :'schema'
+  UNION ALL
+  SELECT concat_ws('|', 'trigger', pg_get_triggerdef(g.oid)) FROM pg_trigger g
+    JOIN pg_class c ON c.oid = g.tgrelid JOIN pg_namespace n ON n.oid = c.relnamespace
+    WHERE n.nspname = :'schema' AND NOT g.tgisinternal
+  UNION ALL
+  SELECT concat_ws('|', 'row_security', c.relname, c.relrowsecurity, c.relforcerowsecurity) FROM pg_class c
+    JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = :'schema' AND c.relkind IN ('r', 'p')
+  UNION ALL
+  SELECT concat_ws('|', 'policy', tablename, policyname, permissive, roles::text, cmd, qual, with_check) FROM pg_policies WHERE schemaname = :'schema'
+) s;

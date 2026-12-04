@@ -1,0 +1,4 @@
+\ir settings.psql
+BEGIN TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY;
+\ir fingerprint.psql
+COMMIT;

@@ -1,0 +1,19 @@
+-- Business figures a person can recognise, read-only. Printed for the restored database and, when
+-- it is still reachable, compared with the source.
+\ir settings.psql
+SET search_path = :"schema", pg_catalog;
+BEGIN TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY;
+SELECT 'users by role: ' || role::text || CASE WHEN "isActive" THEN ' (active)' ELSE ' (inactive)' END, count(*) FROM users GROUP BY role, "isActive" ORDER BY 1;
+SELECT 'users who may view finance', count(*) FROM users WHERE "canViewFinance";
+SELECT 'current project memberships', count(*) FROM project_members WHERE "removedAt" IS NULL;
+SELECT 'users without a company row', count(*) FROM users u LEFT JOIN companies c ON c.id = u."companyId" WHERE c.id IS NULL;
+SELECT 'attendance: ' || status::text, count(*) FROM attendance_records GROUP BY status ORDER BY 1;
+SELECT 'attendance dates', concat_ws(' to ', min(date), max(date)) FROM attendance_records;
+SELECT 'labour hours', coalesce(sum("hoursWorked"), 0) FROM labour_entries;
+SELECT 'deliveries: ' || coalesce("acceptanceStatus"::text, 'not decided'), count(*) FROM delivery_records GROUP BY "acceptanceStatus" ORDER BY 1;
+SELECT 'inventory quantity on hand', coalesce(sum("currentQuantity"), 0) FROM site_inventory;
+SELECT 'invoice total ' || currency, sum("totalAmount") FROM invoices GROUP BY currency ORDER BY 1;
+SELECT 'invoice payments ' || currency, sum(amount) FROM invoice_payments GROUP BY currency ORDER BY 1;
+SELECT 'finance inflows ' || currency, sum(amount) FROM finance_inflows GROUP BY currency ORDER BY 1;
+SELECT 'newest audit entry', max("createdAt") FROM audit_logs;
+COMMIT;

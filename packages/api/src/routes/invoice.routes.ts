@@ -117,7 +117,9 @@ export async function invoiceRoutes(app: FastifyInstance) {
   app.post('/:invoiceId/approve', async (request, reply) => {
     try {
       const { invoiceId } = request.params as { invoiceId: string };
-      const invoice = await approveInvoice(invoiceId, request.user);
+      // The invoice version (updatedAt) the approver reviewed; see invoice.service.
+      const version = (request.body as { version?: unknown } | undefined)?.version;
+      const invoice = await approveInvoice(invoiceId, request.user, typeof version === 'string' ? version : undefined);
       reply.send({ invoice });
     } catch (err) { handleError(err, reply); }
   });
