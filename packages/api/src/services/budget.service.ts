@@ -1,4 +1,5 @@
 import { prisma } from '../utils/prisma';
+import { budgetTotalsByCurrency, budgetTotalsFor } from '../utils/budget-totals';
 import { NotFoundError, ForbiddenError, ConflictError, ValidationError } from '../utils/errors';
 import { RequestUser } from '../types';
 import { BudgetCategory, BudgetStatus } from '@prisma/client';
@@ -298,6 +299,7 @@ const BUDGET_LIST_SELECT = {
       budgetedAmount:  true,
       committedAmount: true,
       actualSpend:     true,
+      currency:        true,
     },
   },
 } as const;
@@ -700,13 +702,20 @@ export function computeSummary(budget: BudgetWithLineItems) {
   const toNum = (d: import('@prisma/client').Prisma.Decimal | null | undefined) =>
     d == null ? 0 : Number(d);
 
-  const lineItems = budget.lineItems;
+  // Amounts are never added across currencies. byCurrency has one entry per
+  // line-item currency (the budget's currency first). The headline figures,
+  // the category breakdown and the variation impact (variations carry no
+  // currency of their own, so they are in the budget's currency) cover the
+  // line items in the budget's currency only.
+  const byCurrency = budgetTotalsByCurrency(budget.lineItems, budget.currency);
+  const main       = budgetTotalsFor(byCurrency, budget.currency);
+  const lineItems  = budget.lineItems.filter((li) => li.currency === budget.currency);
 
-  const totalBudgeted  = lineItems.reduce((s, li) => s + toNum(li.budgetedAmount),  0);
-  const totalCommitted = lineItems.reduce((s, li) => s + toNum(li.committedAmount), 0);
-  const totalSpent     = lineItems.reduce((s, li) => s + toNum(li.actualSpend),     0);
-  const totalRemaining = totalBudgeted - totalSpent;
-  const variance       = totalBudgeted - totalSpent;
+  const totalBudgeted  = main.totalBudgeted;
+  const totalCommitted = main.totalCommitted;
+  const totalSpent     = main.totalSpent;
+  const totalRemaining = main.totalRemaining;
+  const variance       = main.totalRemaining;
   const overspend      = totalSpent > totalBudgeted;
 
   // Per-category breakdown
@@ -736,5 +745,6 @@ export function computeSummary(budget: BudgetWithLineItems) {
     variationImpact,
     adjustedBudget: totalBudgeted + variationImpact,
     categories,
+    byCurrency,
   };
 }

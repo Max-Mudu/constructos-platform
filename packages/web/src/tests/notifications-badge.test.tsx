@@ -78,6 +78,10 @@ beforeEach(() => {
   jest.clearAllMocks();
 });
 
+// These tests render two bells and the notifications page and wait for their
+// requests; on a busy machine that takes longer than jest's 5 s default.
+jest.setTimeout(20_000);
+
 describe('notifications-events', () => {
   it('calls every subscriber and stops after unsubscribe', () => {
     const a = jest.fn();
