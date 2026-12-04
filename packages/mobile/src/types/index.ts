@@ -251,7 +251,9 @@ export interface Invoice {
   dueDate:       string;
   status:        InvoiceStatus;
   notes:         string | null;
-  lineItems:     InvoiceLineItem[];
+  lineItems:     InvoiceLineItem[];
+  /** Version of the invoice; an approval sends the one on screen. */
+  updatedAt?:     string;
 }
 
 // ─── Drawings ─────────────────────────────────────────────────────────────────
