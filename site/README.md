@@ -18,7 +18,7 @@ every file.
   an official one.
 - Put the reviewed privacy notice and terms into `privacy.html` and `terms.html` and remove the
   draft notes.
-- Pricing stays "Plans to be announced" until prices are decided.
+- Pricing is per active site; no amounts until the owner publishes them.
 - Change "coming soon" for the mobile apps only after they are live in Google Play and the App
   Store, and add the store links then.
 - Every feature claim must stay something the product does today.
