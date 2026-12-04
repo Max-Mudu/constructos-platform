@@ -78,3 +78,41 @@ The API job in `.github/workflows/ci.yml` sets `DATABASE_URL` and
 `TEST_DATABASE_URL` to its throwaway PostgreSQL service database and
 `TEST_DATABASE_CONFIRM: construction_platform_test`. There is no `.env` file in
 CI.
+
+## Test environment isolation
+
+`tests/setup.ts` takes only the database settings from your shell or
+`packages/api/.env`. Every other setting a test sees is fixed and synthetic
+(`tests/support/test-environment.ts`): JWT and file-URL secrets are test
+values, `STORAGE_DRIVER=local`, `DAILY_REPORT_AI_PROVIDER=fake`, and every
+`S3_*`, `AWS_*`, `R2_*`, `CLOUDFLARE_*`, `SMTP_*` and `ANTHROPIC_*` variable is
+removed. A test run therefore never uses real storage, e-mail or AI
+credentials, whatever your `.env` holds.
+
+The API itself refuses to start with `NODE_ENV=test` when storage, e-mail or
+the AI provider points outside this machine (`src/utils/test-isolation.ts`):
+`STORAGE_DRIVER=s3` needs an `S3_ENDPOINT` on localhost, `SMTP_HOST` must be
+empty or local, and `DAILY_REPORT_AI_PROVIDER=anthropic` is refused. To run an
+API for manual or device testing, start it with generated throwaway secrets and
+local storage; do not copy values from a real environment file.
+
+One-time account setup and password-reset links are not printed to the
+console when SMTP is unset. Outside production the API response still carries
+the link. A developer who wants it in the console sets
+`DEV_PRINT_ACCOUNT_LINKS=true` (ignored in production and when `CI` is set).
+The demo seed does not print its password.
+
+## No packages downloaded on the fly
+
+Run tools through the npm scripts or the installed binaries, never through an
+`npx` call that would download a package:
+
+- Use `npm test`, `npm run test:db:migrate`, `npm run db:generate`, or
+  `npx --no-install <tool>` (fails instead of downloading when the tool is not
+  installed, for example in a worktree without `node_modules`).
+- Never `npx <package>@<version>` or `npx --yes <package>` in scripts,
+  workflows or docs.
+
+`tests/test-environment-isolation.test.ts` fails when a CI workflow, a
+`package.json` script or an iOS CI script calls `npx` for a tool that
+`package-lock.json` does not install.

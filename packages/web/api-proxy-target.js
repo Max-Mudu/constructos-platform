@@ -43,4 +43,27 @@ function apiProxyTarget(env = process.env) {
   return `${url.origin}${url.pathname.replace(/\/+$/, '')}`;
 }
 
-module.exports = { apiProxyTarget };
+/**
+ * A production build or start stops while NEXT_PUBLIC_API_URL is still a
+ * placeholder (a host under .invalid, as in .env.production), so no build can
+ * be made with an address that must not be used.
+ *
+ * @param {Record<string, string | undefined>} [env]
+ */
+function refusePlaceholderApiUrl(env = process.env) {
+  if (env.NODE_ENV !== 'production') return;
+  let host = '';
+  try {
+    host = new URL(env.NEXT_PUBLIC_API_URL || '').hostname;
+  } catch {
+    host = '';
+  }
+  if (host === 'invalid' || host.endsWith('.invalid')) {
+    throw new Error(
+      'NEXT_PUBLIC_API_URL is still the placeholder from packages/web/.env.production. ' +
+      'Set the real API address (https, no trailing slash, no /api/v1) before building for production.',
+    );
+  }
+}
+
+module.exports = { apiProxyTarget, refusePlaceholderApiUrl };
