@@ -82,11 +82,12 @@ interface OutgoingEmail {
  *
  * The link is a bearer credential, so it must never reach production logs:
  *  - SMTP unset + production → log only that the email was not sent.
- *  - SMTP unset + development/test → print the link locally (guarded by
- *    !isProduction) so developers can follow the flow without SMTP.
- *  - SMTP unset + CI (the CI variable is set) → print neither the link nor
- *    the recipient: CI job logs can be readable by others. The API response
- *    outside production is unchanged, so CI scripts still get the link there.
+ *  - SMTP unset + development/test → print neither the link nor the
+ *    recipient by default: local logs are copied into reports and shared.
+ *    A developer who wants the link in the console sets
+ *    DEV_PRINT_ACCOUNT_LINKS=true (ignored in production and under CI).
+ *    The API response outside production is unchanged, so local tools and CI
+ *    scripts still get the link there.
  *  - SMTP failure → rethrow a fresh error built only from the error code, so
  *    an SMTP response that echoes the message body cannot leak the link
  *    through the global error handler.
@@ -102,8 +103,13 @@ async function deliver(email: OutgoingEmail): Promise<boolean> {
       );
     } else if (env.isCI) {
       console.log(`[email-dev] ${email.kind} email not sent (SMTP not configured; link not printed in CI)`);
-    } else {
+    } else if (env.DEV_PRINT_ACCOUNT_LINKS) {
       console.log(`[email-dev] ${email.kind} for ${email.to} → ${email.link}`);
+    } else {
+      console.log(
+        `[email-dev] ${email.kind} email not sent (SMTP not configured; link not printed, ` +
+        'set DEV_PRINT_ACCOUNT_LINKS=true to print it)',
+      );
     }
     return false;
   }

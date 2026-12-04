@@ -1,5 +1,6 @@
 import { isIP } from 'net';
 import { productionStartupErrors, productionStartupWarnings } from './production-checks';
+import { testModeIsolationErrors } from './test-isolation';
 
 /**
  * Parses a strict boolean env flag. Unset/empty → defaultValue; otherwise only
@@ -179,6 +180,9 @@ export const env = {
   isTest:       process.env['NODE_ENV'] === 'test',
   // CI job logs may be readable by others: development-only link printing is off there.
   isCI:         isCiEnvironment(process.env['CI']),
+  // Development only: print one-time account setup / reset links to the console
+  // when SMTP is unset. Off by default; ignored in production and under CI.
+  DEV_PRINT_ACCOUNT_LINKS: parseEnvFlag('DEV_PRINT_ACCOUNT_LINKS', process.env['DEV_PRINT_ACCOUNT_LINKS'], false),
   // Proxy trust for request.ip / rate limiting. Default: trust nothing.
   TRUST_PROXY: parseTrustProxy(process.env['TRUST_PROXY']) as TrustProxySetting,
   // General rate limit key (see utils/rate-limit.ts). Default false: every
@@ -313,5 +317,18 @@ if (env.isProduction) {
     corsOrigin:         env.CORS_ORIGIN,
   })) {
     console.warn(`[WARN] ${warning}`);
+  }
+}
+
+// Test mode never reaches an outside service (storage, e-mail, AI provider).
+if (env.isTest) {
+  const errors = testModeIsolationErrors({
+    storageDriver: env.STORAGE_DRIVER,
+    s3Endpoint:    env.S3_ENDPOINT,
+    smtpHost:      env.SMTP_HOST,
+    aiProvider:    env.DAILY_REPORT_AI_PROVIDER,
+  });
+  if (errors.length > 0) {
+    throw new Error(`Refusing to start in test mode: ${errors.join(' ')}`);
   }
 }
