@@ -105,11 +105,20 @@ describe('email service — links never logged in production', () => {
     expect(output).not.toContain('new@example.com');
   });
 
-  it('positive control: development + SMTP unset (outside CI) still logs the link for local use', async () => {
-    const { output } = await withEnv({ isProduction: false, isCI: false, SMTP_HOST: '' }, () =>
+  it('positive control: development + SMTP unset (outside CI) logs the link when DEV_PRINT_ACCOUNT_LINKS is on', async () => {
+    const { output } = await withEnv({ isProduction: false, isCI: false, SMTP_HOST: '', DEV_PRINT_ACCOUNT_LINKS: true }, () =>
       captureConsole(() => emailService.sendPasswordResetEmail('dev@example.com', LINK)),
     );
     expect(output).toContain('SECRET_TOKEN_abc123');
+  });
+
+  it('development + SMTP unset without DEV_PRINT_ACCOUNT_LINKS does not log the link', async () => {
+    const { output } = await withEnv({ isProduction: false, isCI: false, SMTP_HOST: '', DEV_PRINT_ACCOUNT_LINKS: false }, () =>
+      captureConsole(() => emailService.sendPasswordResetEmail('dev@example.com', LINK)),
+    );
+    expect(output).toContain('link not printed');
+    expect(output).not.toContain('SECRET_TOKEN_abc123');
+    expect(output).not.toContain('dev@example.com');
   });
 
   it('SMTP configured: account setup email is sent with the link and nothing is logged', async () => {
