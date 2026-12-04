@@ -27,7 +27,7 @@
     "production": {
       "autoIncrement": true,
       "env": {
-        "EXPO_PUBLIC_API_URL": "https://mellow-acceptance-production-3902.up.railway.app/api/v1"
+        "EXPO_PUBLIC_API_URL": "https://set-the-api-address.invalid/api/v1"
       }
     }
   },
