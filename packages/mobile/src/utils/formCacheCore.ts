@@ -4,7 +4,12 @@
  * Pure: storage, clock and the signed-in user are passed in.
  *
  * - Kept per signed-in user and only ever returned to that user.
- * - Deleted at log-out with the rest of the company data on the phone.
+ * - Deleted at log-out with the rest of the company data on the phone; a list
+ *   that arrives after the user logged out is not stored.
+ * - Offered only after the answers that also keep an entry offline (no
+ *   connection, a timeout, a server error, the session ended), never after
+ *   the server refused the request (for example a project the user can no
+ *   longer open).
  * - Each list is stored as the server last sent it, after the caller's own
  *   filtering (inactive workers are never stored); a worker the server later
  *   refuses as inactive is removed from every stored list.
@@ -18,6 +23,8 @@ export interface FormCacheDeps {
   storage: Pick<QueueStorage, 'read' | 'write'>;
   now: () => number;
   currentUserId: () => string | null;
+  /** True when a failed load may fall back to the stored list (the app passes shouldQueueAfterError). */
+  offerStoredAfter: (err: unknown) => boolean;
 }
 
 /** fromCache: the server could not be reached; savedAt says how old the list is. */
@@ -37,9 +44,10 @@ export function createFormCache(deps: FormCacheDeps) {
     } catch { /* missing or unreadable: start empty (nothing here is the only copy of anything) */ }
     return { version: 1, users: {} };
   }
-  const update = (fn: (file: CacheFile) => void) => serial(async () => {
+  /** fn returns false when there is nothing to save. */
+  const update = (fn: (file: CacheFile) => boolean | void) => serial(async () => {
     const file = await readFile();
-    fn(file);
+    if (fn(file) === false) return;
     await deps.storage.write(JSON.stringify(file));
   });
 
@@ -50,15 +58,33 @@ export function createFormCache(deps: FormCacheDeps) {
       try {
         const value = await fromServer();
         if (userId) {
-          await update((f) => { (f.users[userId] ??= {})[key] = { savedAt: new Date(deps.now()).toISOString(), value }; })
-            .catch(() => undefined); // a list that could not be stored is still shown
+          await update((f) => {
+            // Checked again when saving: a list that arrives after log-out
+            // (or after another user signed in) is not kept on the phone.
+            if (deps.currentUserId() !== userId) return false;
+            (f.users[userId] ??= {})[key] = { savedAt: new Date(deps.now()).toISOString(), value };
+            return true;
+          }).catch(() => undefined); // a list that could not be stored is still shown
         }
         return { value, fromCache: false, savedAt: null };
       } catch (err) {
-        const stored = userId ? (await serial(readFile)).users[userId]?.[key] : undefined;
-        if (!stored) throw err;
+        if (!userId || !deps.offerStoredAfter(err)) throw err;
+        const stored = (await serial(readFile)).users[userId]?.[key];
+        // Never handed to a different user, even if the session changed meanwhile.
+        if (!stored || deps.currentUserId() !== userId) throw err;
         return { value: stored.value as T, fromCache: true, savedAt: stored.savedAt };
       }
+    },
+    /**
+     * Log-out: removes every stored list. It runs after a save that is already
+     * under way, so a list being saved while the user logged out is removed too.
+     */
+    clear(): Promise<void> {
+      return serial(async () => {
+        if ((await deps.storage.read()) === null) return; // no file: nothing to remove
+        const empty: CacheFile = { version: 1, users: {} };
+        await deps.storage.write(JSON.stringify(empty));
+      });
     },
     /** The server refused this worker as inactive: offer them nowhere any more. */
     forgetWorker(workerId: string): Promise<void> {

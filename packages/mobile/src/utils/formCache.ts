@@ -4,7 +4,7 @@
  */
 import * as FileSystem from 'expo-file-system/legacy';
 import { useAuthStore } from '../store/auth.store';
-import { createFileStorage } from './offlineQueueCore';
+import { createFileStorage, shouldQueueAfterError } from './offlineQueueCore';
 import { createFormCache, describeAge } from './formCacheCore';
 import { FORM_CACHE_FILE } from './localData';
 
@@ -17,6 +17,15 @@ export const formCache = createFormCache({
   }, (FileSystem.documentDirectory ?? '') + FORM_CACHE_FILE, Date.now),
   now: Date.now,
   currentUserId: () => useAuthStore.getState().user?.id ?? null,
+  // The same answers after which a form keeps an entry offline.
+  offerStoredAfter: shouldQueueAfterError,
+});
+
+// clearAuth deletes the file and then signs the user out. A list whose save
+// was under way at that moment would be written back; clearing once the user
+// is signed out (after any save in progress) removes it.
+useAuthStore.subscribe((state, prev) => {
+  if (prev.user && !state.user) void formCache.clear().catch(() => undefined);
 });
 
 /** Line for a form that shows a stored list, or null when the list is fresh. */
