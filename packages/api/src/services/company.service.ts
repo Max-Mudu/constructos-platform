@@ -1,3 +1,4 @@
+import { Prisma } from '@prisma/client';
 import { prisma } from '../utils/prisma';
 import { NotFoundError, ValidationError } from '../utils/errors';
 import { RequestUser } from '../types';
@@ -32,23 +33,72 @@ function metaText(value: unknown, name: string): string | undefined {
   return text.length > 0 ? text : undefined;
 }
 
+/** What a suspension ended; recorded in its audit row. */
+interface EndedSessions {
+  /** Live refresh tokens revoked: one per signed-in browser or phone. */
+  sessionsEnded: number;
+  /** Devices registered for notifications that were removed. */
+  pushDevicesRemoved: number;
+  /**
+   * For each user of the company, the session version the suspension ended.
+   * A refresh token from it that is presented later is refused without
+   * touching the sessions started after a reactivation (auth.service.ts).
+   */
+  sessionVersionsEnded: Record<string, number>;
+}
+
+/**
+ * Ends every session of a company's users, inside the suspension's
+ * transaction. One statement bumps the session version of every user of the
+ * company and returns the new versions, so the version recorded as ended is
+ * exact for each user: every access and refresh token issued so far carries
+ * an older version and is refused from now on (middleware/authenticate.ts,
+ * auth.service.ts), also after a reactivation. Then the live refresh tokens
+ * are revoked and the company's push devices removed, after the bump: a
+ * device registration racing the suspension either committed before it (and
+ * is removed here) or is refused afterwards (push.service.ts).
+ */
+async function endCompanySessions(tx: Prisma.TransactionClient, companyId: string): Promise<EndedSessions> {
+  const now = new Date();
+  const bumped = await tx.$queryRaw<Array<{ id: string; sessionVersion: number }>>`
+    UPDATE users SET "sessionVersion" = "sessionVersion" + 1
+    WHERE "companyId" = ${companyId}
+    RETURNING id, "sessionVersion"
+  `;
+  const revoked = await tx.refreshToken.updateMany({
+    where: { user: { companyId }, revokedAt: null, expiresAt: { gt: now } },
+    data:  { revokedAt: now },
+  });
+  const removed = await tx.pushToken.deleteMany({ where: { companyId } });
+
+  const sessionVersionsEnded: Record<string, number> = {};
+  for (const user of bumped) sessionVersionsEnded[user.id] = user.sessionVersion - 1;
+  return { sessionsEnded: revoked.count, pushDevicesRemoved: removed.count, sessionVersionsEnded };
+}
+
 /**
  * Suspend (active = false) or reactivate (active = true) a company. For the
  * command-line operator tool only: no API route calls it, so no company user,
  * a company admin included, can suspend or reactivate a company.
  *
- * Nothing is deleted. While the company is suspended, every authenticated
- * request, token refresh, sign-in and password reset or setup link of its
- * users is refused with COMPANY_SUSPENDED (middleware/authenticate.ts,
- * auth.service.ts), except signing out and removing a push device; its
- * devices are sent no notifications (push.service.ts); a new live-update
- * stream is refused and an open one closes at its next session check
- * (events.routes.ts). Reactivating restores access with the same sessions
- * and devices.
+ * Suspending ends every session of the company's users and removes the
+ * devices registered for notifications, in the same transaction as the
+ * change and its audit row (endCompanySessions). No other data is deleted.
+ * While the company is suspended, sign-in, token refresh and password reset
+ * or setup links of its users are refused with COMPANY_SUSPENDED
+ * (auth.service.ts), as is a request with a token that is otherwise still
+ * current (middleware/authenticate.ts); its devices are sent no
+ * notifications (push.service.ts); a new live-update stream is refused and
+ * an open one closes at its next session check (events.routes.ts).
  *
- * The change, the reason and the optional meta (operator, source) are
- * written to the audit log in the same transaction. A call that does not
- * change the state writes nothing.
+ * Reactivating restores access, and everyone signs in again; the app then
+ * registers the device again. Entries a phone kept while it could not send
+ * them stay on the phone and are sent once the same user has signed in again.
+ *
+ * The change, the reason, the optional meta (operator, source) and, for a
+ * suspension, how many sessions and devices it ended are written to the
+ * audit log in the same transaction. A call that does not change the state
+ * writes nothing and ends nothing.
  */
 export async function setCompanyActive(
   companyId: string,
@@ -87,6 +137,8 @@ export async function setCompanyActive(
     });
     if (updated.count === 0) return false;
 
+    const ended = active ? undefined : await endCompanySessions(tx, companyId);
+
     await tx.auditLog.create({
       data: {
         companyId,
@@ -101,6 +153,11 @@ export async function setCompanyActive(
           reason:   why,
           ...(operator !== undefined && { operator }),
           ...(source !== undefined && { source }),
+          ...(ended !== undefined && {
+            sessionsEnded:        ended.sessionsEnded,
+            pushDevicesRemoved:   ended.pushDevicesRemoved,
+            sessionVersionsEnded: ended.sessionVersionsEnded,
+          }),
         },
       },
     });

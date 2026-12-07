@@ -359,13 +359,15 @@ export async function refreshTokens(
   }
 
   // Issued before the user's sessions were last invalidated (for example a
-  // deactivation that has since been reversed): never valid again.
+  // deactivation or a company suspension that has since been reversed):
+  // never valid again.
   if (stored.sessionVersion !== stored.user.sessionVersion) {
     throw new UnauthorizedError('Invalid or expired refresh token');
   }
 
-  // Refused while the company is suspended. The token is neither rotated nor
-  // revoked, so the session resumes if the company is reactivated first.
+  // Refused while the company is suspended, and not rotated. Suspending a
+  // company (setCompanyActive) ends every session of its users, which the
+  // checks above refuse; this answers a token that is otherwise still current.
   if (!stored.user.company.isActive) {
     throw new CompanySuspendedError();
   }
@@ -407,7 +409,8 @@ export async function refreshTokens(
  *  - this very token was signed out (the logout audit row names its id), or
  *  - its session version was ended by a password reset or account setup, or
  *    by a deactivation (the audit row written in the same transaction names
- *    the version it ended).
+ *    the version it ended), or by the suspension of the user's company (its
+ *    audit row names the version it ended for each user of the company).
  * Anything else is treated as reuse: a token revoked by rotation, a session
  * version ended because reuse was detected (suspected compromise), or a
  * version whose end is not on record.
@@ -434,6 +437,13 @@ async function sessionEndedDeliberately(stored: {
         {
           companyId: stored.user.companyId, action: 'update', entityType: 'user', entityId: stored.user.id,
           AND: [{ changesAfter: { path: ['event'], equals: 'user_deactivated' } }, ended],
+        },
+        {
+          companyId: stored.user.companyId, action: 'update', entityType: 'company', entityId: stored.user.companyId,
+          AND: [
+            { changesAfter: { path: ['event'], equals: 'company_suspended' } },
+            { changesAfter: { path: ['sessionVersionsEnded', stored.user.id], equals: stored.sessionVersion } },
+          ],
         },
       ],
     },
