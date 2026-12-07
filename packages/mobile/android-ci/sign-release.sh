@@ -13,6 +13,11 @@
 #                               from these variables (-storepass:env,
 #                               --ks-pass env:); they are never command-line
 #                               arguments.
+#   PINNED_CERT_SHA256          optional: the SHA-256 the key's certificate must
+#                               have (hex; colons, case and a leading "SHA256:"
+#                               as keytool -list -v prints it do not matter).
+#                               When set, any other key is refused before
+#                               anything is signed.
 # Prints the SHA-256 of the key's certificate and, in GitHub Actions, sets
 # CERT_SHA256 for check-release.sh. Ends with "SIGNING: PASS"; exits 1 on the
 # first failure.
@@ -49,6 +54,15 @@ case "$keyalg" in
   *) fail "unsupported key algorithm '$keyalg' (RSA or EC expected)" ;;
 esac
 echo "Key certificate SHA-256: $want"
+if [ -n "${PINNED_CERT_SHA256:-}" ]; then
+  pin="$(tr -d ' :\t\r\n' <<<"$PINNED_CERT_SHA256" | tr '[:upper:]' '[:lower:]')"
+  pin="${pin#sha-256}"; pin="${pin#sha256}"
+  [[ "$pin" =~ ^[0-9a-f]{64}$ ]] || fail "PINNED_CERT_SHA256 is not a SHA-256 fingerprint (64 hexadecimal digits)"
+  [ "$pin" = "$want" ] || fail "the key certificate SHA-256 $want is not the pinned $pin"
+  echo "OK the key certificate matches the pinned SHA-256"
+else
+  echo "No pinned certificate SHA-256 (PINNED_CERT_SHA256 is not set)"
+fi
 
 echo "--- AAB: jarsigner ($sigalg)"
 if ! out="$(jarsigner -keystore "$KEYSTORE" -storepass:env KS_PASS -keypass:env KEY_PASS \
