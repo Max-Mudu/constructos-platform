@@ -18,6 +18,7 @@ import {
   KeyboardAvoidingView, Platform,
 } from 'react-native';
 import { useAuthStore } from '../../src/store/auth.store';
+import { businessToday, periodUpToToday } from '../../src/utils/businessDate';
 import { useModalTopInset } from '../../src/hooks/useAppBarInset';
 import { labourApi, LabourListResponse } from '../../src/api/labour';
 import { attendanceApi } from '../../src/api/attendance';
@@ -133,7 +134,7 @@ function CreateLabourModal({
   const [projectId, setProjectId] = useState(defProjId ?? '');
   const [siteId, setSiteId] = useState(defSiteId ?? '');
   const [workerId, setWorkerId] = useState('');
-  const [date, setDate] = useState(new Date().toISOString().split('T')[0] ?? '');
+  const [date, setDate] = useState(() => businessToday());
   const [hours, setHours] = useState('8');
   const [rate, setRate] = useState('');
   const [notes, setNotes] = useState('');
@@ -141,7 +142,7 @@ function CreateLabourModal({
 
   useEffect(() => {
     if (!visible) return;
-    setDate(new Date().toISOString().split('T')[0] ?? '');
+    setDate(businessToday());
     // Labour cannot be recorded for an inactive worker, so only active ones are offered.
     if (hasDefaultContext) {
       workersApi.list().then((w) => setWorkers(bookableWorkers(w))).catch(() => {});
@@ -334,25 +335,9 @@ const DATE_FILTERS: Array<{ label: string; value: DateFilter }> = [
 ];
 
 function getDateRange(filter: DateFilter): { startDate?: string; endDate?: string } {
-  const now = new Date();
-  const fmt = (d: Date) => d.toISOString().split('T')[0] ?? '';
-
-  if (filter === 'today') {
-    return { startDate: fmt(now), endDate: fmt(now) };
-  }
-
-  if (filter === 'week') {
-    const start = new Date(now);
-    start.setDate(now.getDate() - now.getDay());
-    return { startDate: fmt(start), endDate: fmt(now) };
-  }
-
-  if (filter === 'month') {
-    const start = new Date(now.getFullYear(), now.getMonth(), 1);
-    return { startDate: fmt(start), endDate: fmt(now) };
-  }
-
-  return {};
+  if (filter === 'all') return {};
+  // This list's weeks start on Sunday, as before.
+  return periodUpToToday(filter, businessToday(), 0);
 }
 
 // ─── Labour List ──────────────────────────────────────────────────────────────

@@ -11,6 +11,7 @@ import {
 import * as ImagePicker from 'expo-image-picker';
 import * as Device from 'expo-device';
 import { cameraCanOpen } from '../../src/utils/camera';
+import { businessToday } from '../../src/utils/businessDate';
 import { useModalTopInset } from '../../src/hooks/useAppBarInset';
 import { apiClient } from '../../src/api/client';
 import { getAccessToken } from '../../src/auth/secureStorage';
@@ -352,7 +353,7 @@ function CreateDeliveryModal({
   const [projectId,    setProjectId]    = useState(defProjId ?? '');
   const [siteId,       setSiteId]       = useState(defSiteId ?? '');
   const [supplier,     setSupplier]     = useState('');
-  const [date,         setDate]         = useState(new Date().toISOString().split('T')[0]!);
+  const [date,         setDate]         = useState(() => businessToday());
   const [description,  setDescription]  = useState('');
   const [qtyOrdered,   setQtyOrdered]   = useState('');
   const [qtyDelivered, setQtyDelivered] = useState('');
