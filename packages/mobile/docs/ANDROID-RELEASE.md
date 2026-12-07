@@ -87,6 +87,11 @@ The signing tools read the passwords from the environment, never from a command 
   (merged to main). The workflow refuses the placeholder, plain HTTP, IP addresses and reserved
   names (`android-ci/check-api-url.js`).
 - `app.json` `expo.version` is the versionName users see (now `1.0.0`).
+- `app.json` `expo.android.allowBackup` stays `false`, so the manifest has
+  `android:allowBackup="false"`: Android cloud backup takes none of the app's data (the sign-in,
+  offline entries waiting to sync, offline form lists). `tests/appConfig.test.ts` fails if it
+  changes. Device-to-device transfer on Android 12 and later follows the data-extraction rules that
+  `expo-secure-store` adds (shared preferences without the sign-in).
 
 ## 5. Run it
 
