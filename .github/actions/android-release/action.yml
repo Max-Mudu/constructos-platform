@@ -1,0 +1,141 @@
+name: Android release build (unsigned)
+description: >
+  Shared build steps of .github/workflows/android-release.yml. Expects the
+  repository checked out (full history) and Java set up. Builds the release
+  AAB (all ABIs) and an arm64-only APK without signing them, as
+  $OUT/unsigned.aab and $OUT/unsigned-arm64.apk. Restores no cache, reads no
+  secret and never has a signing key: the files are signed afterwards by
+  packages/mobile/android-ci/sign-release.sh (for the upload key, in the
+  separate sign job).
+
+inputs:
+  purpose:
+    description: release (store build, API address from eas.json) or test (reserved example.com address)
+    required: true
+  version-code:
+    description: versionCode; empty = UTC date and hour (YYMMDDHH)
+    required: false
+    default: ''
+
+runs:
+  using: composite
+  steps:
+    - name: Commit and version
+      shell: bash
+      env:
+        PURPOSE: ${{ inputs.purpose }}
+        VERSION_CODE_INPUT: ${{ inputs.version-code }}
+      run: |
+        case "$PURPOSE" in release|test) ;; *) echo "::error::purpose must be release or test (got '$PURPOSE')."; exit 1 ;; esac
+        OUT="$RUNNER_TEMP/android-release-out"; mkdir -p "$OUT"; echo "OUT=$OUT" >> "$GITHUB_ENV"
+        sha="$(git rev-parse HEAD)"
+        echo "Building commit $sha"
+        if [ "$PURPOSE" = release ]; then
+          git merge-base --is-ancestor "$sha" origin/main \
+            || { echo "::error::$sha is not on main. Store builds are made only from main."; exit 1; }
+        fi
+        code="${VERSION_CODE_INPUT:-$(date -u +%y%m%d%H)}"
+        [[ "$code" =~ ^[1-9][0-9]{0,9}$ ]] && [ "$code" -le 2100000000 ] \
+          || { echo "::error::versionCode must be a whole number from 1 to 2100000000 (got '$code')."; exit 1; }
+        name="$(node -p "require('./packages/mobile/app.json').expo.version")"
+        [[ "$name" =~ ^[0-9A-Za-z.+-]+$ ]] || { echo "::error::expo.version in app.json is not a plain version (got '$name')."; exit 1; }
+        echo "versionCode $code, versionName $name"
+        {
+          echo "BUILD_SHA=$sha"
+          echo "VERSION_CODE=$code"
+          echo "VERSION_NAME=$name"
+          echo "ARTIFACT_BASE=constructos-${name}-${code}-${sha:0:8}"
+        } >> "$GITHUB_ENV"
+
+    - name: API address check
+      shell: bash
+      working-directory: packages/mobile
+      env:
+        PURPOSE: ${{ inputs.purpose }}
+      run: |
+        if [ "$PURPOSE" = release ]; then
+          url="$(node android-ci/check-api-url.js)" || { echo "::error::Set the real API address in eas.json (build.production.env.EXPO_PUBLIC_API_URL) first."; exit 1; }
+        else
+          # Proof that the store build refuses eas.json while it holds the placeholder.
+          if grep -q 'set-the-api-address.invalid' eas.json; then
+            if node android-ci/check-api-url.js; then echo "::error::the placeholder was accepted"; exit 1; fi
+            echo "OK: the placeholder address in eas.json is refused."
+          fi
+          url="$TEST_API_URL"
+        fi
+        echo "API address for this build: $url"
+        echo "EXPO_PUBLIC_API_URL=$url" >> "$GITHUB_ENV"
+        # app.config.js applies its own placeholder refusal under this profile name.
+        echo "EAS_BUILD_PROFILE=production" >> "$GITHUB_ENV"
+
+    - name: Free disk space
+      shell: bash
+      run: |
+        df -h /
+        sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/.ghcup /usr/share/swift /usr/local/share/boost
+        df -h /
+
+    # No cache input: a release build restores nothing from earlier runs.
+    - uses: actions/setup-node@v4
+      with:
+        node-version: ${{ env.NODE_VERSION }}
+
+    - name: Install dependencies
+      shell: bash
+      run: npm ci --no-audit --no-fund
+
+    - name: Toolchain versions
+      shell: bash
+      run: |
+        java -version 2>&1
+        echo "Node $(node --version)"
+        echo "ANDROID_HOME=$ANDROID_HOME"
+        ls "$ANDROID_HOME/build-tools" "$ANDROID_HOME/platforms" "$ANDROID_HOME/ndk" 2>/dev/null || true
+        rn="$(cd packages/mobile && node -p "require('path').dirname(require.resolve('react-native/package.json'))")"
+        echo "react-native at $rn"
+        sed -n '/^\[versions\]/,/^# Dependencies/p' "$rn/gradle/libs.versions.toml"
+
+    - name: Generate the native Android project (expo prebuild)
+      shell: bash
+      working-directory: packages/mobile
+      run: |
+        # versionCode for this build only; app.json in the repository is unchanged.
+        node -e "const f='app.json',fs=require('fs'),j=JSON.parse(fs.readFileSync(f,'utf8'));j.expo.android.versionCode=Number(process.env.VERSION_CODE);fs.writeFileSync(f,JSON.stringify(j,null,2)+'\n')"
+        npx expo prebuild --platform android --no-install
+        # The release build type stays unsigned here; signing comes afterwards.
+        node android-ci/release-unsigned.js android/app/build.gradle
+        grep -n -E 'versionCode|versionName|signingConfig' android/app/build.gradle
+
+    - name: Gradle memory
+      shell: bash
+      run: |
+        mkdir -p ~/.gradle
+        echo "org.gradle.jvmargs=-Xmx4g -XX:MaxMetaspaceSize=1g" > ~/.gradle/gradle.properties
+
+    - name: Build the AAB (all ABIs)
+      shell: bash
+      working-directory: packages/mobile/android
+      env:
+        NODE_ENV: production
+      run: ./gradlew --no-daemon bundleRelease
+
+    - name: Build the arm64 APK
+      shell: bash
+      working-directory: packages/mobile/android
+      env:
+        NODE_ENV: production
+      run: ./gradlew --no-daemon assembleRelease -PreactNativeArchitectures=arm64-v8a
+
+    - name: Collect the unsigned files
+      shell: bash
+      run: |
+        shopt -s nullglob
+        aab=(packages/mobile/android/app/build/outputs/bundle/release/*.aab)
+        apk=(packages/mobile/android/app/build/outputs/apk/release/*.apk)
+        [ "${#aab[@]}" = 1 ] || { echo "::error::Expected one release AAB, found ${#aab[@]}."; exit 1; }
+        [ "${#apk[@]}" = 1 ] || { echo "::error::Expected one release APK, found ${#apk[@]}."; exit 1; }
+        echo "Gradle outputs: ${aab[0]} ${apk[0]}"
+        cp "${aab[0]}" "$OUT/unsigned.aab"
+        cp "${apk[0]}" "$OUT/unsigned-arm64.apk"
+        bash packages/mobile/android-ci/check-unsigned.sh "$OUT/unsigned.aab" "$OUT/unsigned-arm64.apk"
+        sha256sum "$OUT/unsigned.aab" "$OUT/unsigned-arm64.apk"
