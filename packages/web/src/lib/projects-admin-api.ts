@@ -15,6 +15,7 @@
  * refresh), and the server's error body kept on the thrown ApiError.
  */
 import { ApiError, authApi } from '@/lib/api';
+import { COMPANY_SUSPENDED, COMPANY_SUSPENDED_MESSAGE, isCompanySuspended } from '@/lib/company-suspended';
 import { getAccessToken, useAuthStore } from '@/store/auth.store';
 import type { JobSite, Project, UserRole } from '@/lib/types';
 
@@ -258,6 +259,11 @@ async function rawFetch(path: string, opts: CallOptions): Promise<Response> {
 async function errorFrom(res: Response): Promise<ApiError> {
   let body: { error?: unknown; code?: unknown; details?: unknown } = {};
   try { body = (await res.json()) as typeof body; } catch { /* non-JSON */ }
+  if (isCompanySuspended(res.status, body.code)) {
+    // The company's access is suspended: the session ends as in lib/api.ts.
+    useAuthStore.getState().suspendSession();
+    return new ApiError(403, COMPANY_SUSPENDED, COMPANY_SUSPENDED_MESSAGE);
+  }
   return new ApiError(
     res.status,
     typeof body.code === 'string' ? body.code : 'API_ERROR',
@@ -270,7 +276,9 @@ async function refreshSession(): Promise<boolean> {
   try {
     await authApi.me();
     return !!getAccessToken();
-  } catch {
+  } catch (err) {
+    // The company's access is suspended: lib/api.ts has ended the session.
+    if (err instanceof ApiError && err.code === COMPANY_SUSPENDED) throw err;
     return false;
   }
 }

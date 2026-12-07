@@ -11,9 +11,12 @@
  *  - photo upload uses XMLHttpRequest for upload progress.
  * On 401 it lets lib/api.ts refresh the session (authApi.me() goes through
  * the shared, de-duplicated refresh) and retries once with the new token, so
- * there is only ever one refresh-token rotation in flight.
+ * there is only ever one refresh-token rotation in flight. A 403
+ * COMPANY_SUSPENDED (from the call or the refresh) ends the session as in
+ * lib/api.ts, and the error says that the company's access is suspended.
  */
 import { ApiError, authApi } from '@/lib/api';
+import { COMPANY_SUSPENDED, COMPANY_SUSPENDED_MESSAGE, isCompanySuspended } from '@/lib/company-suspended';
 import { getAccessToken, useAuthStore } from '@/store/auth.store';
 import type {
   DailyReport,
@@ -48,17 +51,34 @@ const reportPath = (projectId: string, siteId: string, reportId: string) =>
 async function errorFrom(res: Response): Promise<DailyReportApiError> {
   let body: Record<string, unknown> = {};
   try { body = (await res.json()) as Record<string, unknown>; } catch { /* non-JSON */ }
+  if (isCompanySuspended(res.status, body.code)) return companySuspended(body);
   const code = typeof body.code === 'string' ? body.code : 'API_ERROR';
   const message = typeof body.error === 'string' ? body.error : 'Request failed';
   return new DailyReportApiError(res.status, code, message, body);
 }
 
-/** Lets lib/api.ts refresh the session. Returns false when the session is gone. */
+/**
+ * The company's access is suspended: the session ends as on sign-out and
+ * the sign-in page says why (auth store suspendSession, AuthGuard).
+ */
+function companySuspended(body: Record<string, unknown> = {}): DailyReportApiError {
+  useAuthStore.getState().suspendSession();
+  return new DailyReportApiError(403, COMPANY_SUSPENDED, COMPANY_SUSPENDED_MESSAGE, body);
+}
+
+/**
+ * Lets lib/api.ts refresh the session. Returns false when the session is
+ * gone; throws when the company's access is suspended (lib/api.ts has
+ * already ended the session then).
+ */
 async function refreshSession(): Promise<boolean> {
   try {
     await authApi.me();
     return !!getAccessToken();
-  } catch {
+  } catch (err) {
+    if (err instanceof ApiError && err.code === COMPANY_SUSPENDED) {
+      throw new DailyReportApiError(403, COMPANY_SUSPENDED, COMPANY_SUSPENDED_MESSAGE);
+    }
     return false;
   }
 }
@@ -209,6 +229,7 @@ export const dailyReportApi = {
     }
     if (res.status < 200 || res.status >= 300) {
       const body = res.body;
+      if (isCompanySuspended(res.status, body.code)) throw companySuspended(body);
       throw new DailyReportApiError(
         res.status,
         typeof body.code === 'string' ? body.code : 'API_ERROR',

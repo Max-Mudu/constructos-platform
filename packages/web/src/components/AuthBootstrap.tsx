@@ -3,6 +3,7 @@
 import { useEffect, useRef } from 'react';
 import { useAuthStore, getAccessToken, TOKEN_KEY, USER_KEY } from '@/store/auth.store';
 import { configureApiClient, withRefreshLock } from '@/lib/api';
+import { isCompanySuspended } from '@/lib/company-suspended';
 import type { AuthUser } from '@/lib/types';
 
 const BASE = '/api/v1';
@@ -44,9 +45,11 @@ function isTokenFresh(token: string): boolean {
  *    session should land on plain /login, not /login?reason=expired.
  *    It runs under the same cross-tab lock as every other refresh
  *    (withRefreshLock), because the refresh cookie is shared by all tabs.
+ *    A 403 COMPANY_SUSPENDED answer leaves the suspended state instead, so
+ *    the sign-in page says that the company's access is suspended.
  */
 export function AuthBootstrap() {
-  const { setAuth, clearAuth, expireSession } = useAuthStore();
+  const { setAuth, clearAuth, expireSession, suspendSession } = useAuthStore();
   const started = useRef(false);
 
   // Wire API client synchronously on every render — idempotent.
@@ -54,6 +57,7 @@ export function AuthBootstrap() {
     getAccessToken,
     () => { expireSession(); },
     (user, token) => { setAuth(user, token); },
+    () => { suspendSession(); },
   );
 
   useEffect(() => {
@@ -94,7 +98,16 @@ export function AuthBootstrap() {
           method:      'POST',
           credentials: 'include',
         });
-        if (!res.ok) throw new Error('refresh_failed');
+        if (!res.ok) {
+          let code: unknown;
+          try { code = ((await res.json()) as { code?: unknown } | null)?.code; } catch { /* no JSON body */ }
+          if (isCompanySuspended(res.status, code)) {
+            suspendSession();
+            console.log('[auth] hydrated');
+            return;
+          }
+          throw new Error('refresh_failed');
+        }
         const data = await res.json() as { accessToken: string; user: AuthUser };
         console.log('[auth] token restored');
         setAuth(data.user, data.accessToken);

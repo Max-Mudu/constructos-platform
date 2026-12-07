@@ -144,6 +144,9 @@ describe('outcome of one send, by answer', () => {
       state: 'failed', counted: 0, failure: 'rejected', rows: 0 },
     { tag: 'outcome:401', name: '401 (session ended) → pending, not counted, sync stops', setup: (h) => { h.sessionEnds = true; },
       state: 'pending', counted: 0, rows: 0, stoppedBy: 'signed_out' },
+    { tag: 'outcome:403-suspended', name: '403 COMPANY_SUSPENDED (company access suspended) → pending as after a 401, not counted, sync stops',
+      setup: (h) => h.server.failNextWrites(403, 1, 'This company account is suspended. Please contact support.', 'COMPANY_SUSPENDED'),
+      state: 'pending', counted: 0, rows: 0, stoppedBy: 'signed_out' },
     { tag: 'outcome:409-own', name: '409 and the server holds this user\'s identical entry → synced', setup: (h) => {
       h.server.labour.push({ id: 'srv-own', projectId: 'proj-1', siteId: 'site-1', workerId: 'worker-1', date: '2026-11-24',
         hoursWorked: 8, notes: null, registeredById: 'user-a' });
@@ -176,6 +179,61 @@ describe('outcome of one send, by answer', () => {
       if (row.state === 'pending' && row.counted === 0) assert.equal(e.nextAttemptAt, undefined, 'no back-off for offline/signed out');
     });
   }
+
+  test('[outcome:403-suspended] a suspended company: entries stay pending and the run stops, nothing becomes failed or dismissable; sent once the same user signs in again', async () => {
+    const SUSPENDED = 'This company account is suspended. Please contact support.';
+    const h = new Harness();
+    const q = makeQueue(h);
+    await q.enqueue('labour_create', labourPayload({ workerId: 'worker-1' }));
+    await q.enqueue('labour_create', labourPayload({ workerId: 'worker-2' }));
+
+    // Automatic run, then a manual Retry while the company is still suspended.
+    for (const manual of [false, true]) {
+      h.server.failNextWrites(403, 1, SUSPENDED, 'COMPANY_SUSPENDED');
+      const before = h.server.writeRequests;
+      const report = await q.flush({ manual });
+      assert.equal(report.stoppedBy, 'signed_out');
+      assert.equal(report.failed, 0);
+      assert.equal(h.server.writeRequests - before, 1, 'the run stops at the first refusal');
+      const entries = onDisk(h).entries;
+      assert.deepEqual(entries.map((e) => e.state), ['pending', 'pending']);
+      for (const e of entries) {
+        assert.equal(e.failure, undefined);
+        assert.equal(e.transientFailures, 0, 'not counted as a failure');
+        assert.equal(e.nextAttemptAt, undefined, 'no back-off');
+        assert.equal(await q.dismiss(e.id), false, 'not dismissable');
+      }
+      assert.equal(entries[0]!.lastError, "Your company's access is suspended. Kept on this phone and sent after you sign in again.");
+    }
+    assert.equal(onDisk(h).entries.length, 2, 'nothing removed');
+    assert.equal(h.server.labour.length, 0);
+
+    // The company is reactivated; the app signed the user out and the same
+    // user signs in again.
+    h.signOut();
+    h.signIn('user-a');
+    const report = await q.flush();
+    assert.equal(report.synced, 2);
+    assert.deepEqual(onDisk(h).entries.map((e) => e.state), ['synced', 'synced']);
+    assert.deepEqual(h.server.labour.map((r) => [r.workerId, r.registeredById]), [['worker-1', 'user-a'], ['worker-2', 'user-a']]);
+  });
+
+  test('[outcome:403-suspended] while suspended, another user signing in on the phone does not send or see the entries', async () => {
+    const h = new Harness();
+    const q = makeQueue(h);
+    await q.enqueue('labour_create', labourPayload());
+    h.server.failNextWrites(403, 1, 'This company account is suspended. Please contact support.', 'COMPANY_SUSPENDED');
+    await q.flush();
+    assert.equal(only(h).state, 'pending');
+
+    h.signOut();
+    h.signIn('user-b');
+    const before = h.server.writeRequests;
+    await q.flush({ manual: true });
+    assert.equal(h.server.writeRequests, before, 'user-b sends nothing of user-a');
+    assert.equal(only(h).state, 'pending');
+    assert.equal(only(h).userId, 'user-a');
+  });
 
   test('[outcome:409-own] attendance: 409 and the server holds this user\'s identical record → synced', async () => {
     const h = new Harness();
@@ -1057,8 +1115,10 @@ describe('classification', () => {
     ['408', httpError(408), 'transient', true],
     ['429', httpError(429), 'transient', true],
     ['401', httpError(401), 'auth', true],
+    ['403 COMPANY_SUSPENDED', httpError(403, 'This company account is suspended. Please contact support.', 'COMPANY_SUSPENDED'), 'auth', true],
     ['400', httpError(400), 'rejected', false],
     ['403', httpError(403), 'rejected', false],
+    ['403 with another code', httpError(403, 'Not allowed', 'FORBIDDEN'), 'rejected', false],
     ['404', httpError(404), 'rejected', false],
     ['422', httpError(422), 'rejected', false],
     ['409', httpError(409, 'exists', 'LABOUR_ENTRY_EXISTS'), 'conflict', false],

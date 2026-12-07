@@ -22,11 +22,12 @@ function Spinner({ label }: { label: string }) {
  * Rendering rules:
  * - isHydrated=false  → spinner (bootstrap in flight, don't evaluate auth yet)
  * - isHydrated=true, user=null → spinner + redirect
+ *   - companySuspended=true → /login?reason=suspended&next=<path>
  *   - sessionExpired=true  → /login?reason=expired&next=<path>
- *   - sessionExpired=false → /login  (unauthenticated fresh visit / post-logout)
+ *   - otherwise            → /login  (unauthenticated fresh visit / post-logout)
  * - isHydrated=true, user set → render children
  *
- * isHydrated is set by setAuth / clearAuth / expireSession in auth.store.ts,
+ * isHydrated is set by setAuth / clearAuth / expireSession / suspendSession in auth.store.ts,
  * ensuring it only becomes true once the bootstrap attempt has fully resolved —
  * not on the initial render where user is null but bootstrap hasn't run yet.
  * This eliminates the race condition where AuthGuard sees user=null before
@@ -35,21 +36,22 @@ function Spinner({ label }: { label: string }) {
  * This is the ONLY place that redirects on auth failure.
  */
 export function AuthGuard({ children }: { children: React.ReactNode }) {
-  const { user, isHydrated, sessionExpired } = useAuthStore();
+  const { user, isHydrated, sessionExpired, companySuspended } = useAuthStore();
   const router   = useRouter();
   const pathname = usePathname() ?? '';
 
   useEffect(() => {
     if (isHydrated && !user) {
       console.log('[auth] redirecting unauthenticated user');
-      if (sessionExpired) {
-        const params = new URLSearchParams({ reason: 'expired', next: pathname });
+      if (companySuspended || sessionExpired) {
+        const reason = companySuspended ? 'suspended' : 'expired';
+        const params = new URLSearchParams({ reason, next: pathname });
         router.replace(`/login?${params.toString()}`);
       } else {
         router.replace('/login');
       }
     }
-  }, [isHydrated, user, sessionExpired, pathname, router]);
+  }, [isHydrated, user, sessionExpired, companySuspended, pathname, router]);
 
   // Bootstrap not yet complete — block all rendering and effects.
   if (!isHydrated) return <Spinner label="Loading" />;

@@ -4,6 +4,7 @@ import { Suspense, useState, FormEvent } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
 import Link from 'next/link';
 import { authApi, ApiError } from '@/lib/api';
+import { COMPANY_SUSPENDED, COMPANY_SUSPENDED_MESSAGE } from '@/lib/company-suspended';
 import { useAuthStore } from '@/store/auth.store';
 import { safeNextPath } from '@/lib/safe-next-path';
 import { ADMIN_CREATES_ACCOUNTS, publicRegistrationEnabled } from '@/lib/public-registration';
@@ -20,6 +21,8 @@ function LoginContent() {
   const reason    = searchParams.get('reason');
   const nextPath  = searchParams.get('next');
   const isExpired = reason === 'expired';
+  // Sent here when the API answered COMPANY_SUSPENDED during a session.
+  const isSuspended = reason === 'suspended';
 
   const [email,    setEmail]    = useState('');
   const [password, setPassword] = useState('');
@@ -35,7 +38,11 @@ function LoginContent() {
       setAuth(data.user, data.accessToken);
       router.push(safeNextPath(nextPath));
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : 'Something went wrong.');
+      if (err instanceof ApiError) {
+        setError(err.code === COMPANY_SUSPENDED ? COMPANY_SUSPENDED_MESSAGE : err.message);
+      } else {
+        setError('Something went wrong.');
+      }
     } finally {
       setLoading(false);
     }
@@ -56,6 +63,13 @@ function LoginContent() {
           <AlertDescription>
             Your session has expired. Please log in again.
           </AlertDescription>
+        </Alert>
+      )}
+
+      {isSuspended && error !== COMPANY_SUSPENDED_MESSAGE && (
+        <Alert variant="warning" className="mb-4">
+          <AlertCircle className="h-4 w-4" />
+          <AlertDescription>{COMPANY_SUSPENDED_MESSAGE}</AlertDescription>
         </Alert>
       )}
 

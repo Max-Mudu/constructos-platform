@@ -37,35 +37,53 @@ interface AuthState {
    * Cleared when auth is successfully set or explicitly cleared.
    */
   sessionExpired:   boolean;
+  /**
+   * Set when the API answers 403 COMPANY_SUSPENDED to a request or a token
+   * refresh: the session is cleared as on sign-out and the sign-in page says
+   * that the company's access is suspended. A session expiry noticed later
+   * (another request still in flight) keeps this reason. Cleared when auth is
+   * set or explicitly cleared.
+   */
+  companySuspended: boolean;
 
   setAuth:          (user: AuthUser, accessToken: string) => void;
   clearAuth:        () => void;
   expireSession:    () => void;
+  suspendSession:   () => void;
   setBootstrapping: (v: boolean) => void;
 }
 
 export const useAuthStore = create<AuthState>((set) => ({
-  user:            null,
-  accessToken:     null,
-  isBootstrapping: true,
-  isHydrated:      false,
-  sessionExpired:  false,
+  user:             null,
+  accessToken:      null,
+  isBootstrapping:  true,
+  isHydrated:       false,
+  sessionExpired:   false,
+  companySuspended: false,
 
   setAuth: (user, accessToken) => {
     persistToStorage(accessToken, user);
-    set({ user, accessToken, isBootstrapping: false, isHydrated: true, sessionExpired: false });
+    set({ user, accessToken, isBootstrapping: false, isHydrated: true, sessionExpired: false, companySuspended: false });
   },
 
   clearAuth: () => {
     persistToStorage(null, null);
     clearAllDailyNotesBackups(); // shared phones: never leave unsaved site notes behind
-    set({ user: null, accessToken: null, isBootstrapping: false, isHydrated: true, sessionExpired: false });
+    set({ user: null, accessToken: null, isBootstrapping: false, isHydrated: true, sessionExpired: false, companySuspended: false });
   },
 
   expireSession: () => {
     persistToStorage(null, null);
     clearAllDailyNotesBackups();
-    set({ user: null, accessToken: null, isBootstrapping: false, isHydrated: true, sessionExpired: true });
+    set((s) => ({
+      user: null, accessToken: null, isBootstrapping: false, isHydrated: true, sessionExpired: !s.companySuspended,
+    }));
+  },
+
+  suspendSession: () => {
+    persistToStorage(null, null);
+    clearAllDailyNotesBackups();
+    set({ user: null, accessToken: null, isBootstrapping: false, isHydrated: true, sessionExpired: false, companySuspended: true });
   },
 
   setBootstrapping: (v) =>

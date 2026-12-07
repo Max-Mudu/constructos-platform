@@ -22,6 +22,7 @@ import { getAccessToken } from '../auth/secureStorage';
 import { API_BASE_URL } from '../constants/api';
 import { useAuthStore } from '../store/auth.store';
 import { apiClient } from '../api/client';
+import { liveUpdateRetry } from '../utils/companySuspended';
 
 const BASE_URL = API_BASE_URL;
 const RECONNECT_BASE_DELAY = 5_000;
@@ -129,12 +130,14 @@ export function SSEProvider({ children }: { children: React.ReactNode }) {
       esRef.current = null;
 
       const httpStatus = 'xhrStatus' in event ? event.xhrStatus : 0;
-      // 404 = live updates switched off server-side (SSE_DISABLED) — polling
-      // would only keep resending the token in the URL. Stop until the next
-      // sign-in.
-      if (httpStatus === 404) return;
+      const next = liveUpdateRetry(httpStatus);
+      // 404 = live updates switched off server-side (SSE_DISABLED); 403 = this
+      // session may not use them (e.g. the company's access is suspended).
+      // Polling would only keep resending the token in the URL. Stop until
+      // the next sign-in.
+      if (next === 'stop') return;
 
-      if (httpStatus === 401) {
+      if (next === 'refresh_then_retry') {
         // Access token expired. One authenticated axios call lets the refresh
         // interceptor rotate it (or end the session, which tears this down
         // via the userId effect). Then reconnect with the new token.

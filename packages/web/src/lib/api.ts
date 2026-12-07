@@ -1,4 +1,5 @@
 import { AuthUser } from './types';
+import { COMPANY_SUSPENDED, COMPANY_SUSPENDED_MESSAGE, isCompanySuspended } from './company-suspended';
 
 // All API calls go through Next.js rewrite proxy → localhost:3001
 const BASE = '/api/v1';
@@ -19,18 +20,41 @@ export class ApiError extends Error {
 let _getAccessToken: (() => string | null) | null = null;
 let _onUnauthorized: (() => void) | null = null;
 let _onAuthRefreshed: ((user: AuthUser, token: string) => void) | null = null;
+let _onCompanySuspended: (() => void) | null = null;
 // Shared refresh promise — prevents concurrent 401s in this tab from firing
 // duplicate token rotations. withRefreshLock does the same across tabs.
-let _refreshPromise: Promise<boolean> | null = null;
+let _refreshPromise: Promise<RefreshOutcome> | null = null;
 
+/**
+ * onCompanySuspended: the API answered 403 COMPANY_SUSPENDED to a request
+ * sent with the session, or to its token refresh. The session is then
+ * cleared and the sign-in page says why (auth store suspendSession).
+ */
 export function configureApiClient(
   getToken: () => string | null,
   onUnauthorized: () => void,
   onAuthRefreshed?: (user: AuthUser, token: string) => void,
+  onCompanySuspended?: () => void,
 ) {
   _getAccessToken = getToken;
   _onUnauthorized = onUnauthorized;
   if (onAuthRefreshed) _onAuthRefreshed = onAuthRefreshed;
+  if (onCompanySuspended) _onCompanySuspended = onCompanySuspended;
+}
+
+/**
+ * The company's access is suspended: ends the session in this tab (the
+ * configured callback, else the auth store) and returns the error to throw,
+ * which carries the message the user is shown.
+ */
+async function endSessionCompanySuspended(): Promise<ApiError> {
+  if (_onCompanySuspended) {
+    _onCompanySuspended();
+  } else {
+    const { useAuthStore } = await import('@/store/auth.store');
+    useAuthStore.getState().suspendSession();
+  }
+  return new ApiError(403, COMPANY_SUSPENDED, COMPANY_SUSPENDED_MESSAGE);
 }
 
 /** Abort a normal JSON request after this long. */
@@ -85,12 +109,14 @@ async function request<T>(
   if (res.status === 401 && !retried) {
     // Try to refresh the token once. A FormData body is re-sendable as-is.
     const refreshed = await tryRefresh();
-    if (refreshed) {
+    if (refreshed === 'refreshed') {
       return request<T>(path, options, true);
-    } else {
-      _onUnauthorized?.();
-      throw new ApiError(401, 'UNAUTHORIZED', 'Session expired');
     }
+    if (refreshed === 'company_suspended') {
+      throw await endSessionCompanySuspended();
+    }
+    _onUnauthorized?.();
+    throw new ApiError(401, 'UNAUTHORIZED', 'Session expired');
   }
 
   if (!res.ok) {
@@ -99,6 +125,12 @@ async function request<T>(
     }
     let body: { error?: string; code?: string; details?: Record<string, string[]> } = {};
     try { body = await res.json(); } catch {}
+    if (isCompanySuspended(res.status, body.code)) {
+      // Sent with the session: it ends here. Without one (signing in,
+      // password reset) there is no session; the page shows the message.
+      if (token) throw await endSessionCompanySuspended();
+      throw new ApiError(403, COMPANY_SUSPENDED, COMPANY_SUSPENDED_MESSAGE);
+    }
     throw new ApiError(
       res.status,
       body.code ?? 'API_ERROR',
@@ -119,7 +151,19 @@ function upload<T>(path: string, form: FormData): Promise<T> {
   return request<T>(path, { method: 'POST', body: form, timeoutMs: UPLOAD_TIMEOUT_MS });
 }
 
-async function doRefresh(): Promise<boolean> {
+/** How a token refresh ended: new tokens, no session, or a suspended company. */
+type RefreshOutcome = 'refreshed' | 'failed' | 'company_suspended';
+
+/** The error code of a refused response, or undefined when its body has none. */
+async function errorCode(res: Response): Promise<unknown> {
+  try {
+    return ((await res.json()) as { code?: unknown } | null)?.code;
+  } catch {
+    return undefined;
+  }
+}
+
+async function doRefresh(): Promise<RefreshOutcome> {
   const controller = new AbortController();
   const timeoutId = setTimeout(() => controller.abort(), 10_000);
   try {
@@ -129,7 +173,9 @@ async function doRefresh(): Promise<boolean> {
       signal: controller.signal,
     });
     clearTimeout(timeoutId);
-    if (!res.ok) return false;
+    if (!res.ok) {
+      return isCompanySuspended(res.status, await errorCode(res)) ? 'company_suspended' : 'failed';
+    }
     const data: { accessToken: string; user: AuthUser } = await res.json();
     if (_onAuthRefreshed) {
       _onAuthRefreshed(data.user, data.accessToken);
@@ -137,10 +183,10 @@ async function doRefresh(): Promise<boolean> {
       const { useAuthStore } = await import('@/store/auth.store');
       useAuthStore.getState().setAuth(data.user, data.accessToken);
     }
-    return true;
+    return 'refreshed';
   } catch {
     clearTimeout(timeoutId);
-    return false;
+    return 'failed';
   }
 }
 
@@ -196,7 +242,7 @@ export async function withRefreshLock<T>(refresh: () => Promise<T>): Promise<T> 
   }
 }
 
-async function tryRefresh(): Promise<boolean> {
+async function tryRefresh(): Promise<RefreshOutcome> {
   if (_refreshPromise) return _refreshPromise;
   _refreshPromise = withRefreshLock(doRefresh).finally(() => { _refreshPromise = null; });
   return _refreshPromise;
@@ -1505,6 +1551,10 @@ export const reportApi = {
 
     if (!res.ok) {
       const body = await res.json().catch(() => ({}));
+      if (isCompanySuspended(res.status, (body as { code?: unknown }).code)) {
+        if (token) throw await endSessionCompanySuspended();
+        throw new ApiError(403, COMPANY_SUSPENDED, COMPANY_SUSPENDED_MESSAGE);
+      }
       throw new ApiError(
         res.status,
         (body as { code?: string }).code ?? 'DOWNLOAD_ERROR',
