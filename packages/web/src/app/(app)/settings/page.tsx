@@ -12,6 +12,8 @@ import { Select } from '@/components/ui/Select';
 import { Alert, AlertDescription } from '@/components/ui/Alert';
 import { Skeleton } from '@/components/ui/Skeleton';
 import { canManageTeam } from '@/lib/team-roles';
+import { canClosePayPeriod } from '@/lib/pay-period-lock';
+import { PayPeriodLockPanel } from '@/components/settings/PayPeriodLockPanel';
 
 export default function SettingsPage() {
   const { user, accessToken, setAuth } = useAuthStore();
@@ -218,6 +220,19 @@ export default function SettingsPage() {
               →
             </span>
           </Link>
+        </section>
+      )}
+
+      {/* ── Pay period (company admins and finance officers; the API enforces this) */}
+      {user && canClosePayPeriod(user.role) && (
+        <section className="space-y-3">
+          <div>
+            <h2 className="text-sm font-semibold text-foreground">Pay Period</h2>
+            <p className="text-xs text-muted-foreground mt-0.5">
+              Close labour and attendance once they have been paid.
+            </p>
+          </div>
+          <PayPeriodLockPanel role={user.role} userId={user.id} />
         </section>
       )}
 
