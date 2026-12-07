@@ -1,0 +1,4 @@
+\ir settings.psql
+BEGIN TRANSACTION READ ONLY;
+\ir identity.psql
+COMMIT;

@@ -92,16 +92,29 @@ Two roles, on one database:
 
 | Role | Used by | May |
 |---|---|---|
-| the owner role (for example `postgres`) | `MIGRATION_DATABASE_URL`: migrations and the privileges step | change the schema |
+| the owner role (`doadmin` on DigitalOcean) | `MIGRATION_DATABASE_URL`: migrations and the privileges step | change the schema |
 | `cos_app` | `DATABASE_URL`: the running API | read and write rows; read the migration history; add audit rows but never change or remove them |
 
-Once, as the owner role (for example in the provider's SQL editor), run [`deploy/db/create-app-role.sql`](../deploy/db/create-app-role.sql) with a password from the password manager in place of the placeholder. Every deploy then applies [`deploy/db/grants.sql`](../deploy/db/grants.sql) after the migrations. It also removes any access that the provider's own data-API roles have to the app's tables. The deploy stops if `DATABASE_URL` uses a role that can change the schema.
+Once, as the owner role, connected to the app's database, run [`deploy/db/create-app-role.sql`](../deploy/db/create-app-role.sql), for example with `psql "<owner connection string>" -f deploy/db/create-app-role.sql`. It creates `cos_app` only if it does not exist yet and never contains a password: give a new role its password with `\password cos_app` in psql (it prompts for it), or use the one the provider's panel generated. It also sets the role's time limits. If the role was made by another administrator and cannot be changed, it says so instead of failing. Every deploy then applies [`deploy/db/grants.sql`](../deploy/db/grants.sql) after the migrations. That file also removes any access that a provider's own data-API roles have to the app's tables, and stops with a message naming the owner if `PUBLIC` can still create objects in schema `public` (only the schema's owner can revoke that). The deploy stops if `DATABASE_URL` uses a role that can change the schema.
 
-- Turn the provider's data API off: the app does not use it. Do not enable row-level security on the app's tables: the API would then see no rows.
+- Do not enable row-level security on the app's tables: the API would then see no rows. If the provider offers a data API on the database, turn it off: the app does not use it.
 - `DATABASE_URL` and `MIGRATION_DATABASE_URL` must name the same host, port and database; the deploy compares them before migrating.
 - Both connections must verify the server certificate. Save the provider's CA certificate as `/etc/constructos/certs/db-ca.crt` (root:deploy, 0644, in a directory with mode 0755) and end both URLs with `?sslmode=require&sslaccept=strict&sslcert=/etc/constructos/certs/db-ca.crt`. Without `sslaccept=strict`, Prisma encrypts but does not check the certificate. The deploy refuses a URL unless it has exactly one each of `sslmode=require`, `sslaccept=strict` and `sslcert` naming a file in `/etc/constructos/certs`.
-- Use direct (or session-mode) connections, not a transaction pooler. Add `&connection_limit=10` to `DATABASE_URL`.
+- Use direct (or session-mode) connections, not a transaction pooler. Add `&connection_limit=8` to `DATABASE_URL`: the smallest managed plans allow about 22 connections, and the migration step, the schema check and the first-company command each open their own while the API runs.
 - A database restored from a provider backup may not keep `cos_app`'s password: set it again after a restore.
+
+### DigitalOcean Managed PostgreSQL
+
+The chosen database: PostgreSQL 16, Standard Edition, Frankfurt. Standard Edition has a downloadable CA certificate, which the deploy needs.
+
+1. In the database's **Users & Databases** tab, add the database `constructos`. Its owner is `doadmin`, so `doadmin` also owns schema `public` (PostgreSQL 15 and later).
+2. In **Network Access** (trusted sources), add only the server's IPv4 address. Remove any broader rule. IPv6 rules are not possible there; the containers connect over IPv4.
+3. In **Connection details**, download the CA certificate and save it on the server as `/etc/constructos/certs/db-ca.crt`.
+4. `MIGRATION_DATABASE_URL`: `doadmin`, database `constructos`, the direct connection (host and port `25060` from Connection details, not a connection pool). `DATABASE_URL`: `cos_app` on the same host, port and database. Both end with the TLS parameters above; `DATABASE_URL` also with `&connection_limit=8`.
+5. Create `cos_app` with `create-app-role.sql` as `doadmin` (above). If you add it in the panel instead, the panel generates its password; run the script anyway, and read its warning if it cannot change the role.
+6. The first deploy runs the migrations and `grants.sql` as `doadmin`. A message saying that every role can still create in schema `public` means the database's owner is not `doadmin`: run the `REVOKE` it prints as that owner, or recreate the database in the panel.
+
+`doadmin` is not a superuser. The Deploy check runs the migrations, `create-app-role.sql`, `grants.sql` and the whole API suite (as `cos_app`) against PostgreSQL 16 with an owner role of that kind.
 
 ## Settings files (once)
 

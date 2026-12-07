@@ -118,7 +118,8 @@ describe('overdue sweep', () => {
   it('a submitted invoice past its due date becomes overdue once a finance user approves it', async () => {
     const id = await invoice('submitted', PAST);
     await sweep();
-    expect((await req(finance, 'POST', `/${id}/approve`)).statusCode).toBe(200);
+    const version = (await prisma.invoice.findUniqueOrThrow({ where: { id } })).updatedAt.toISOString();
+    expect((await req(finance, 'POST', `/${id}/approve`, { version })).statusCode).toBe(200);
     await sweep();
     expect(await statusOf(id)).toBe('overdue');
   });

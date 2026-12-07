@@ -73,7 +73,6 @@ jobs:
         env:
           POSTGRES_USER: postgres
           POSTGRES_PASSWORD: postgres
-          POSTGRES_DB: construction_platform_test
         ports:
           - 5432:5432
         options: >-
@@ -83,7 +82,9 @@ jobs:
           --health-retries 10
     env:
       # Throwaway CI database and test-only values, as in ci.yml. Not real secrets.
-      OWNER_URL: postgresql://postgres:postgres@localhost:5432/construction_platform_test?schema=public
+      # dbowner stands for a managed service's admin role (doadmin on
+      # DigitalOcean): not a superuser, owner of the app's database.
+      OWNER_URL: postgresql://dbowner:dbowner-ci-only@localhost:5432/construction_platform_test?schema=public
       NODE_ENV: test
       TEST_DATABASE_CONFIRM: construction_platform_test
       JWT_SECRET: ci-dummy-jwt-secret-not-a-real-secret-0000
@@ -104,19 +105,46 @@ jobs:
         run: npm ci --no-audit --no-fund
       - name: Prisma client
         run: npx prisma generate
-      - name: Migrations as the owner, then the application role and its privileges (as deploy.sh does)
+      - name: An owner role without superuser rights, and two databases it owns
+        env:
+          PGPASSWORD: postgres
+        run: |
+          psql -v ON_ERROR_STOP=1 -h localhost -U postgres <<'SQL'
+          CREATE ROLE dbowner LOGIN PASSWORD 'dbowner-ci-only' CREATEDB CREATEROLE;
+          CREATE DATABASE construction_platform_test OWNER dbowner;
+          CREATE DATABASE schema_not_owned_test OWNER dbowner;
+          SQL
+          # Second database: schema public belongs to another role and everybody
+          # may create in it, so grants.sql must stop and say why.
+          psql -v ON_ERROR_STOP=1 -h localhost -U postgres -d schema_not_owned_test             -c 'ALTER SCHEMA public OWNER TO postgres' -c 'GRANT CREATE ON SCHEMA public TO PUBLIC'
+          psql -h localhost -U postgres -tAc "SELECT rolsuper FROM pg_roles WHERE rolname = 'dbowner'" | grep -qx f
+      - name: As the owner role (as deploy.sh does) - migrations, the application role, its privileges
+        env:
+          PGPASSWORD: dbowner-ci-only
         run: |
           DATABASE_URL="$OWNER_URL" npx prisma migrate deploy
-          sed "s|<password from the password manager>|app-role-ci-only|" ../../deploy/db/create-app-role.sql > /tmp/role.sql
-          DATABASE_URL="$OWNER_URL" npx prisma db execute --schema prisma/schema.prisma --file /tmp/role.sql
+          psql -v ON_ERROR_STOP=1 -h localhost -U dbowner -d construction_platform_test -f ../../deploy/db/create-app-role.sql
+          # Run again: changes nothing and does not fail.
+          psql -v ON_ERROR_STOP=1 -h localhost -U dbowner -d construction_platform_test -f ../../deploy/db/create-app-role.sql
+          psql -v ON_ERROR_STOP=1 -h localhost -U dbowner -d construction_platform_test -c "ALTER ROLE cos_app PASSWORD 'app-role-ci-only'"
           DATABASE_URL="$OWNER_URL" npx prisma db execute --schema prisma/schema.prisma --file ../../deploy/db/grants.sql
+          psql -h localhost -U dbowner -d construction_platform_test -tAc "SELECT has_schema_privilege('public', 'public', 'CREATE')" | grep -qx f
+      - name: grants.sql stops when the owner role does not own schema public
+        env:
+          PGPASSWORD: dbowner-ci-only
+        run: |
+          if psql -v ON_ERROR_STOP=1 -h localhost -U dbowner -d schema_not_owned_test -f ../../deploy/db/grants.sql > out.txt 2>&1; then
+            cat out.txt; echo "grants.sql did not stop"; exit 1
+          fi
+          cat out.txt
+          grep -q 'does not own it' out.txt
       - name: The whole API suite, connected as the application role
         env:
           DATABASE_URL: postgresql://cos_app:app-role-ci-only@localhost:5432/construction_platform_test?schema=public
           TEST_DATABASE_URL: postgresql://cos_app:app-role-ci-only@localhost:5432/construction_platform_test?schema=public
           # Owner connection, used only to remove audit rows between tests
           # (tests/helpers/fixtures.ts). Everything else runs as cos_app.
-          TEST_CLEANUP_DATABASE_URL: postgresql://postgres:postgres@localhost:5432/construction_platform_test?schema=public&connection_limit=1
+          TEST_CLEANUP_DATABASE_URL: postgresql://dbowner:dbowner-ci-only@localhost:5432/construction_platform_test?schema=public&connection_limit=1
         run: npx jest --ci --runInBand --forceExit
 
   bootstrap:
