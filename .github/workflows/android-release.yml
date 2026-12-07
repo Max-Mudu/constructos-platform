@@ -1,27 +1,33 @@
 name: Android release build
 
 # Builds the Google Play upload bundle (AAB, all ABIs) and an arm64-only APK
-# for physical-device testing from one commit, on a standard GitHub-hosted
-# Ubuntu runner. The build and check steps are shared:
-# .github/actions/android-release/action.yml.
+# for physical-device testing from one commit, on standard GitHub-hosted
+# Ubuntu runners. Shared steps: .github/actions/android-release/action.yml
+# (unsigned build) and packages/mobile/android-ci/ (signing and checks).
+# No job restores a cache.
 #
-# release job (signing = upload-key)
-#   Starts only by hand (Actions > Android release build > Run workflow) from
-#   main, and only in this repository. Runs in the "play-release" environment,
-#   whose secrets hold the owner's upload key; that environment must allow
-#   only the main branch and require a reviewer (see
-#   packages/mobile/docs/ANDROID-RELEASE.md). Refuses while eas.json holds the
-#   placeholder API address. Builds the main commit it was started from.
-#   Uploads the AAB, the APK and the check report.
+# Upload-key run (signing = upload-key): starts only by hand (Actions >
+# Android release build > Run workflow) from main, and only in this
+# repository. Both jobs use the main commit the run started from.
+#   build  Builds the release AAB and APK unsigned. No environment, no
+#          secrets. Refuses while eas.json holds the placeholder API address.
+#          Hands the unsigned files to the sign job (1-day artifact).
+#   sign   Runs in the "play-release" environment, whose secrets hold the
+#          owner's upload key; that environment must allow only main and
+#          require a reviewer (packages/mobile/docs/ANDROID-RELEASE.md).
+#          Signs the AAB (jarsigner) and the APK (apksigner), verifies the
+#          signatures and the certificate, deletes the key, runs every release
+#          check on the signed files and uploads them with the check report.
+#          Runs no npm and no Gradle.
 #
-# test job (signing = throwaway-test-key)
-#   Proves the workflow without any secret: generates a key inside the job,
-#   builds against a reserved example.com address, runs every check, deletes
-#   the key and uploads only the check report. Its AAB and APK never leave the
-#   runner: a bundle signed with a throwaway key must never reach Play. Also
-#   runs on pull requests from this repository that change the workflow or
-#   its helpers (as ios-simulator.yml does). It has no environment and never
-#   references a secret.
+# Test run (signing = throwaway-test-key, and pull requests from this
+# repository that change the workflow or its helpers): one job, no
+# environment, no secrets. Builds only a commit that is on a branch of this
+# repository, with the same unsigned build; signs it with a key generated in
+# the job using the sign job's script (android-ci/sign-release.sh); runs the
+# same checks; deletes the key and uploads only the check report. Its AAB and
+# APK never leave the runner: a bundle signed with a throwaway key must never
+# reach Play.
 #
 # Google holds the app signing key (Play App Signing); this workflow only ever
 # sees the upload key. GWP-ASan stays at the platform default: the checks fail
@@ -30,7 +36,7 @@ on:
   workflow_dispatch:
     inputs:
       ref:
-        description: Commit SHA or branch to build (test builds only; an upload-key build always builds the main commit it was started from)
+        description: Branch or commit to build (test builds only; it must be on a branch of this repository). An upload-key build always builds the main commit it was started from
         required: true
         default: main
       signing:
@@ -69,8 +75,8 @@ env:
   CI: '1'
 
 jobs:
-  release:
-    name: Release build (upload key)
+  build:
+    name: Release build (unsigned)
     if: >-
       github.repository == 'Max-Mudu/constructos-platform' &&
       github.event_name == 'workflow_dispatch' &&
@@ -78,13 +84,14 @@ jobs:
       inputs.signing == 'upload-key'
     runs-on: ubuntu-latest
     timeout-minutes: 150
-    environment: play-release
+    outputs:
+      version_code: ${{ steps.version.outputs.version_code }}
     defaults:
       run:
         shell: bash
     steps:
-      # Always the main commit this run started from (github.ref is main, see
-      # the job condition), so only reviewed code runs next to the upload key.
+      # The main commit this run started from (github.ref is main, see the
+      # job condition).
       - uses: actions/checkout@v4
         with:
           ref: ${{ github.sha }}
@@ -93,7 +100,7 @@ jobs:
 
       - name: Refuse anything but main
         run: |
-          git merge-base --is-ancestor HEAD origin/main             || { echo "::error::$(git rev-parse HEAD) is not on main."; exit 1; }
+          git merge-base --is-ancestor HEAD origin/main || { echo "::error::$(git rev-parse HEAD) is not on main."; exit 1; }
           echo "Building main commit $(git rev-parse HEAD)"
 
       - uses: actions/setup-java@v4
@@ -101,52 +108,126 @@ jobs:
           distribution: temurin
           java-version: ${{ env.JAVA_VERSION }}
 
+      - uses: ./.github/actions/android-release
+        with:
+          purpose: release
+          version-code: ${{ inputs.version_code }}
+
+      - name: Hand over the version
+        id: version
+        run: echo "version_code=$VERSION_CODE" >> "$GITHUB_OUTPUT"
+
+      - name: Hand over the unsigned files
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-unsigned-${{ github.run_id }}
+          path: |
+            ${{ env.OUT }}/unsigned.aab
+            ${{ env.OUT }}/unsigned-arm64.apk
+          retention-days: 1
+          if-no-files-found: error
+
+  sign:
+    name: Sign (upload key)
+    needs: build
+    if: >-
+      github.repository == 'Max-Mudu/constructos-platform' &&
+      github.event_name == 'workflow_dispatch' &&
+      github.ref == 'refs/heads/main' &&
+      inputs.signing == 'upload-key'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    environment: play-release
+    defaults:
+      run:
+        shell: bash
+    steps:
+      # The same main commit as the build job; only its signing and check
+      # scripts run here.
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Refuse anything but main
+        run: |
+          git merge-base --is-ancestor HEAD origin/main || { echo "::error::$(git rev-parse HEAD) is not on main."; exit 1; }
+          echo "Signing the build of main commit $(git rev-parse HEAD)"
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: ${{ env.JAVA_VERSION }}
+
+      - name: Release details
+        working-directory: packages/mobile
+        env:
+          VERSION_CODE: ${{ needs.build.outputs.version_code }}
+        run: |
+          [[ "$VERSION_CODE" =~ ^[1-9][0-9]{0,9}$ ]] && [ "$VERSION_CODE" -le 2100000000 ] \
+            || { echo "::error::The build job handed over no valid versionCode."; exit 1; }
+          url="$(node android-ci/check-api-url.js)" || { echo "::error::Set the real API address in eas.json (build.production.env.EXPO_PUBLIC_API_URL) first."; exit 1; }
+          name="$(node -p "require('./app.json').expo.version")"
+          [[ "$name" =~ ^[0-9A-Za-z.+-]+$ ]] || { echo "::error::expo.version in app.json is not a plain version (got '$name')."; exit 1; }
+          sha="$(git rev-parse HEAD)"
+          OUT="$RUNNER_TEMP/android-release-out"; mkdir -p "$OUT"
+          {
+            echo "OUT=$OUT"
+            echo "UNSIGNED=$RUNNER_TEMP/unsigned"
+            echo "VERSION_CODE=$VERSION_CODE"
+            echo "VERSION_NAME=$name"
+            echo "EXPO_PUBLIC_API_URL=$url"
+            echo "ARTIFACT_BASE=constructos-${name}-${VERSION_CODE}-${sha:0:8}"
+          } >> "$GITHUB_ENV"
+          echo "versionCode $VERSION_CODE, versionName $name, API address $url (Node $(node --version))"
+
+      - name: Download the unsigned files
+        uses: actions/download-artifact@v4
+        with:
+          name: android-unsigned-${{ github.run_id }}
+          path: ${{ env.UNSIGNED }}
+
       - name: Prepare the upload key
         env:
           UPLOAD_KEYSTORE_BASE64: ${{ secrets.ANDROID_UPLOAD_KEYSTORE_BASE64 }}
-          UPLOAD_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_UPLOAD_KEYSTORE_PASSWORD }}
-          UPLOAD_KEY_ALIAS: ${{ secrets.ANDROID_UPLOAD_KEY_ALIAS }}
-          UPLOAD_KEY_PASSWORD: ${{ secrets.ANDROID_UPLOAD_KEY_PASSWORD }}
         run: |
-          for v in UPLOAD_KEYSTORE_BASE64 UPLOAD_KEYSTORE_PASSWORD UPLOAD_KEY_ALIAS UPLOAD_KEY_PASSWORD; do
-            [ -n "${!v}" ] || { echo "::error::A secret for $v is missing in the play-release environment."; exit 1; }
-          done
-          ks="$RUNNER_TEMP/signing/upload.jks"
-          mkdir -p "$(dirname "$ks")"; chmod 700 "$(dirname "$ks")"
-          printf '%s' "$UPLOAD_KEYSTORE_BASE64" | base64 -d > "$ks"; chmod 600 "$ks"
-          cert="$(keytool -list -v -keystore "$ks" -storepass "$UPLOAD_KEYSTORE_PASSWORD" -alias "$UPLOAD_KEY_ALIAS" | sed -n 's/^\s*SHA256: *//p' | head -n 1)"
-          [ -n "$cert" ] || { echo "::error::Could not read the upload key's certificate (wrong alias or password?)."; exit 1; }
-          echo "Upload certificate SHA-256: $cert"
-          echo "CERT_SHA256=$cert" >> "$GITHUB_ENV"
-          # Gradle's injected signing properties, in the runner's user Gradle
-          # folder only (deleted below). They replace the template's debug
-          # signing for the release bundle and APK.
-          mkdir -p ~/.gradle
-          {
-            echo "android.injected.signing.store.file=$ks"
-            echo "android.injected.signing.store.password=$UPLOAD_KEYSTORE_PASSWORD"
-            echo "android.injected.signing.key.alias=$UPLOAD_KEY_ALIAS"
-            echo "android.injected.signing.key.password=$UPLOAD_KEY_PASSWORD"
-            echo "org.gradle.jvmargs=-Xmx4g -XX:MaxMetaspaceSize=1g"
-          } > ~/.gradle/gradle.properties
-          chmod 600 ~/.gradle/gradle.properties
+          [ -n "$UPLOAD_KEYSTORE_BASE64" ] || { echo "::error::The secret ANDROID_UPLOAD_KEYSTORE_BASE64 is missing in the play-release environment."; exit 1; }
+          dir="$RUNNER_TEMP/signing"; mkdir -p "$dir"; chmod 700 "$dir"
+          tr -d '[:space:]' <<<"$UPLOAD_KEYSTORE_BASE64" | base64 -d > "$dir/upload.keystore"
+          chmod 600 "$dir/upload.keystore"
+          echo "KEYSTORE=$dir/upload.keystore" >> "$GITHUB_ENV"
 
-      - uses: ./.github/actions/android-release
-        with:
-          signing: upload-key
-          version-code: ${{ inputs.version_code }}
+      - name: Sign and verify
+        env:
+          KEY_ALIAS: ${{ secrets.ANDROID_UPLOAD_KEY_ALIAS }}
+          KS_PASS: ${{ secrets.ANDROID_UPLOAD_KEYSTORE_PASSWORD }}
+          KEY_PASS: ${{ secrets.ANDROID_UPLOAD_KEY_PASSWORD }}
+        run: |
+          UNSIGNED_AAB="$UNSIGNED/unsigned.aab" UNSIGNED_APK="$UNSIGNED/unsigned-arm64.apk" \
+          SIGNED_AAB="$OUT/$ARTIFACT_BASE.aab" SIGNED_APK="$OUT/$ARTIFACT_BASE-arm64.apk" \
+            bash packages/mobile/android-ci/sign-release.sh
 
       - name: Delete the upload key
         if: always()
         run: |
-          rm -rf "$RUNNER_TEMP/signing" ~/.gradle/gradle.properties
-          [ ! -e "$RUNNER_TEMP/signing" ] && [ ! -e ~/.gradle/gradle.properties ] && echo "Upload key and Gradle signing properties deleted."
+          rm -rf "$RUNNER_TEMP/signing"
+          [ ! -e "$RUNNER_TEMP/signing" ] && echo "Upload key deleted."
+
+      - name: Check the signed files
+        run: |
+          AAB="$OUT/$ARTIFACT_BASE.aab" APK="$OUT/$ARTIFACT_BASE-arm64.apk" API_URL="$EXPO_PUBLIC_API_URL" \
+          TARGET_SDK="$PLAY_TARGET_SDK" REPORT="$OUT/$ARTIFACT_BASE-checks.txt" \
+            bash packages/mobile/android-ci/check-release.sh
 
       - name: Upload the release files
         uses: actions/upload-artifact@v4
         with:
           name: ${{ env.ARTIFACT_BASE }}
-          path: ${{ env.OUT }}
+          path: |
+            ${{ env.OUT }}/${{ env.ARTIFACT_BASE }}.aab
+            ${{ env.OUT }}/${{ env.ARTIFACT_BASE }}-arm64.apk
+            ${{ env.OUT }}/${{ env.ARTIFACT_BASE }}-checks.txt
           retention-days: 7
           if-no-files-found: error
 
@@ -162,50 +243,81 @@ jobs:
       run:
         shell: bash
     steps:
+      # A pull request builds its head commit; a hand-started run the ref it names.
       - uses: actions/checkout@v4
         with:
-          ref: ${{ inputs.ref || github.sha }}
+          ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || inputs.ref }}
           fetch-depth: 0
           persist-credentials: false
+
+      # Before anything from the checkout runs (the build action and the
+      # scripts come from it): only a commit on a branch of this repository
+      # is built. Pull request refs and commits on no branch are refused.
+      - name: Refuse a commit that is not on a branch of this repository
+        env:
+          REQUESTED_REF: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.ref || inputs.ref }}
+        run: |
+          case "$REQUESTED_REF" in
+            refs/pull/*|pull/*) echo "::error::A pull request ref was given. Name a branch of this repository or a commit on one."; exit 1 ;;
+          esac
+          commit="$(git rev-parse HEAD)"
+          branches="$(git for-each-ref --contains "$commit" --format='%(refname)' refs/remotes/origin/)"
+          if [ -z "$branches" ]; then
+            echo "::error::$commit is not on any branch of this repository; it is not built."
+            exit 1
+          fi
+          echo "Commit $commit is on $(wc -l <<<"$branches") branch(es) of this repository, including:"
+          head -n 10 <<<"$branches" | sed 's|^refs/remotes/origin/|  origin/|'
 
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: ${{ env.JAVA_VERSION }}
 
-      - name: Generate a throwaway key
-        run: |
-          ks="$RUNNER_TEMP/signing/throwaway.p12"
-          mkdir -p "$(dirname "$ks")"; chmod 700 "$(dirname "$ks")"
-          pw="$(openssl rand -hex 24)"; echo "::add-mask::$pw"
-          keytool -genkeypair -storetype PKCS12 -keystore "$ks" -alias throwaway-ci \
-            -keyalg RSA -keysize 4096 -validity 2 -storepass "$pw" -keypass "$pw" \
-            -dname "CN=ConstructOS CI throwaway key, O=Not for release" >/dev/null 2>&1
-          chmod 600 "$ks"
-          cert="$(keytool -list -v -keystore "$ks" -storepass "$pw" -alias throwaway-ci | sed -n 's/^\s*SHA256: *//p' | head -n 1)"
-          [ -n "$cert" ] || { echo "::error::Could not read the throwaway certificate."; exit 1; }
-          echo "Throwaway certificate SHA-256: $cert"
-          echo "CERT_SHA256=$cert" >> "$GITHUB_ENV"
-          mkdir -p ~/.gradle
-          {
-            echo "android.injected.signing.store.file=$ks"
-            echo "android.injected.signing.store.password=$pw"
-            echo "android.injected.signing.key.alias=throwaway-ci"
-            echo "android.injected.signing.key.password=$pw"
-            echo "org.gradle.jvmargs=-Xmx4g -XX:MaxMetaspaceSize=1g"
-          } > ~/.gradle/gradle.properties
-          chmod 600 ~/.gradle/gradle.properties
-
       - uses: ./.github/actions/android-release
         with:
-          signing: throwaway-test-key
+          purpose: test
           version-code: ${{ inputs.version_code }}
+
+      - name: Generate a throwaway key
+        run: |
+          dir="$RUNNER_TEMP/signing"; mkdir -p "$dir"; chmod 700 "$dir"
+          pw="$(openssl rand -hex 24)"; echo "::add-mask::$pw"
+          KS_PASS="$pw" keytool -genkeypair -storetype PKCS12 -keystore "$dir/throwaway.p12" -alias throwaway-ci \
+            -keyalg RSA -keysize 4096 -validity 2 -storepass:env KS_PASS -keypass:env KS_PASS \
+            -dname "CN=ConstructOS CI throwaway key, O=Not for release" >/dev/null
+          chmod 600 "$dir/throwaway.p12"
+          { echo "KEYSTORE=$dir/throwaway.p12"; echo "THROWAWAY_PASS=$pw"; } >> "$GITHUB_ENV"
+
+      # The sign job's script, with the throwaway key.
+      - name: Sign and verify
+        env:
+          KEY_ALIAS: throwaway-ci
+          KS_PASS: ${{ env.THROWAWAY_PASS }}
+          KEY_PASS: ${{ env.THROWAWAY_PASS }}
+        run: |
+          UNSIGNED_AAB="$OUT/unsigned.aab" UNSIGNED_APK="$OUT/unsigned-arm64.apk" \
+          SIGNED_AAB="$OUT/$ARTIFACT_BASE.aab" SIGNED_APK="$OUT/$ARTIFACT_BASE-arm64.apk" \
+            bash packages/mobile/android-ci/sign-release.sh
 
       - name: Delete the throwaway key
         if: always()
         run: |
-          rm -rf "$RUNNER_TEMP/signing" ~/.gradle/gradle.properties
-          [ ! -e "$RUNNER_TEMP/signing" ] && [ ! -e ~/.gradle/gradle.properties ] && echo "Throwaway key and Gradle signing properties deleted."
+          rm -rf "$RUNNER_TEMP/signing"
+          [ ! -e "$RUNNER_TEMP/signing" ] && echo "Throwaway key deleted."
+
+      - name: Check the signed files
+        run: |
+          AAB="$OUT/$ARTIFACT_BASE.aab" APK="$OUT/$ARTIFACT_BASE-arm64.apk" API_URL="$EXPO_PUBLIC_API_URL" \
+          TARGET_SDK="$PLAY_TARGET_SDK" REPORT="$OUT/$ARTIFACT_BASE-checks.txt" \
+            bash packages/mobile/android-ci/check-release.sh
+
+      # A bundle signed with a throwaway key must never leave the runner.
+      - name: Remove the test files
+        if: always()
+        run: |
+          if [ -n "${OUT:-}" ]; then rm -f "$OUT"/*.aab "$OUT"/*.apk; fi
+          echo "Test AAB and APK removed."
 
       - name: Upload the check report
         if: always()

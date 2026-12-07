@@ -1,13 +1,16 @@
-name: Android release build and checks
+name: Android release build (unsigned)
 description: >
-  Shared steps of .github/workflows/android-release.yml. Expects the repository
-  checked out (full history), Java set up, and the signing key prepared by the
-  calling job: ~/.gradle/gradle.properties with Gradle's injected signing
-  properties and CERT_SHA256 in the environment. Never reads secrets itself.
+  Shared build steps of .github/workflows/android-release.yml. Expects the
+  repository checked out (full history) and Java set up. Builds the release
+  AAB (all ABIs) and an arm64-only APK without signing them, as
+  $OUT/unsigned.aab and $OUT/unsigned-arm64.apk. Restores no cache, reads no
+  secret and never has a signing key: the files are signed afterwards by
+  packages/mobile/android-ci/sign-release.sh (for the upload key, in the
+  separate sign job).
 
 inputs:
-  signing:
-    description: upload-key or throwaway-test-key
+  purpose:
+    description: release (store build, API address from eas.json) or test (reserved example.com address)
     required: true
   version-code:
     description: versionCode; empty = UTC date and hour (YYMMDDHH)
@@ -20,30 +23,37 @@ runs:
     - name: Commit and version
       shell: bash
       env:
-        SIGNING: ${{ inputs.signing }}
+        PURPOSE: ${{ inputs.purpose }}
         VERSION_CODE_INPUT: ${{ inputs.version-code }}
       run: |
+        case "$PURPOSE" in release|test) ;; *) echo "::error::purpose must be release or test (got '$PURPOSE')."; exit 1 ;; esac
         OUT="$RUNNER_TEMP/android-release-out"; mkdir -p "$OUT"; echo "OUT=$OUT" >> "$GITHUB_ENV"
         sha="$(git rev-parse HEAD)"
         echo "Building commit $sha"
-        if [ "$SIGNING" = upload-key ]; then
+        if [ "$PURPOSE" = release ]; then
           git merge-base --is-ancestor "$sha" origin/main \
-            || { echo "::error::$sha is not on main. Upload-key builds are made only from main."; exit 1; }
+            || { echo "::error::$sha is not on main. Store builds are made only from main."; exit 1; }
         fi
         code="${VERSION_CODE_INPUT:-$(date -u +%y%m%d%H)}"
         [[ "$code" =~ ^[1-9][0-9]{0,9}$ ]] && [ "$code" -le 2100000000 ] \
           || { echo "::error::versionCode must be a whole number from 1 to 2100000000 (got '$code')."; exit 1; }
         name="$(node -p "require('./packages/mobile/app.json').expo.version")"
+        [[ "$name" =~ ^[0-9A-Za-z.+-]+$ ]] || { echo "::error::expo.version in app.json is not a plain version (got '$name')."; exit 1; }
         echo "versionCode $code, versionName $name"
-        { echo "BUILD_SHA=$sha"; echo "VERSION_CODE=$code"; echo "VERSION_NAME=$name"; } >> "$GITHUB_ENV"
+        {
+          echo "BUILD_SHA=$sha"
+          echo "VERSION_CODE=$code"
+          echo "VERSION_NAME=$name"
+          echo "ARTIFACT_BASE=constructos-${name}-${code}-${sha:0:8}"
+        } >> "$GITHUB_ENV"
 
     - name: API address check
       shell: bash
       working-directory: packages/mobile
       env:
-        SIGNING: ${{ inputs.signing }}
+        PURPOSE: ${{ inputs.purpose }}
       run: |
-        if [ "$SIGNING" = upload-key ]; then
+        if [ "$PURPOSE" = release ]; then
           url="$(node android-ci/check-api-url.js)" || { echo "::error::Set the real API address in eas.json (build.production.env.EXPO_PUBLIC_API_URL) first."; exit 1; }
         else
           # Proof that the store build refuses eas.json while it holds the placeholder.
@@ -65,10 +75,10 @@ runs:
         sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/.ghcup /usr/share/swift /usr/local/share/boost
         df -h /
 
+    # No cache input: a release build restores nothing from earlier runs.
     - uses: actions/setup-node@v4
       with:
         node-version: ${{ env.NODE_VERSION }}
-        cache: npm
 
     - name: Install dependencies
       shell: bash
@@ -92,7 +102,15 @@ runs:
         # versionCode for this build only; app.json in the repository is unchanged.
         node -e "const f='app.json',fs=require('fs'),j=JSON.parse(fs.readFileSync(f,'utf8'));j.expo.android.versionCode=Number(process.env.VERSION_CODE);fs.writeFileSync(f,JSON.stringify(j,null,2)+'\n')"
         npx expo prebuild --platform android --no-install
+        # The release build type stays unsigned here; signing comes afterwards.
+        node android-ci/release-unsigned.js android/app/build.gradle
         grep -n -E 'versionCode|versionName|signingConfig' android/app/build.gradle
+
+    - name: Gradle memory
+      shell: bash
+      run: |
+        mkdir -p ~/.gradle
+        echo "org.gradle.jvmargs=-Xmx4g -XX:MaxMetaspaceSize=1g" > ~/.gradle/gradle.properties
 
     - name: Build the AAB (all ABIs)
       shell: bash
@@ -108,19 +126,16 @@ runs:
         NODE_ENV: production
       run: ./gradlew --no-daemon assembleRelease -PreactNativeArchitectures=arm64-v8a
 
-    - name: Verify release outputs
+    - name: Collect the unsigned files
       shell: bash
-      env:
-        SIGNING: ${{ inputs.signing }}
       run: |
-        base="constructos-${VERSION_NAME}-${VERSION_CODE}-${BUILD_SHA:0:8}"
-        echo "ARTIFACT_BASE=$base" >> "$GITHUB_ENV"
-        cp packages/mobile/android/app/build/outputs/bundle/release/app-release.aab "$OUT/$base.aab"
-        cp packages/mobile/android/app/build/outputs/apk/release/app-release.apk "$OUT/$base-arm64.apk"
-        status=0
-        AAB="$OUT/$base.aab" APK="$OUT/$base-arm64.apk" API_URL="$EXPO_PUBLIC_API_URL" \
-        TARGET_SDK="$PLAY_TARGET_SDK" REPORT="$OUT/$base-checks.txt" \
-          bash packages/mobile/android-ci/check-release.sh || status=$?
-        # A throwaway-signed bundle must never leave the runner.
-        if [ "$SIGNING" != upload-key ]; then rm -f "$OUT/$base.aab" "$OUT/$base-arm64.apk"; fi
-        exit "$status"
+        shopt -s nullglob
+        aab=(packages/mobile/android/app/build/outputs/bundle/release/*.aab)
+        apk=(packages/mobile/android/app/build/outputs/apk/release/*.apk)
+        [ "${#aab[@]}" = 1 ] || { echo "::error::Expected one release AAB, found ${#aab[@]}."; exit 1; }
+        [ "${#apk[@]}" = 1 ] || { echo "::error::Expected one release APK, found ${#apk[@]}."; exit 1; }
+        echo "Gradle outputs: ${aab[0]} ${apk[0]}"
+        cp "${aab[0]}" "$OUT/unsigned.aab"
+        cp "${apk[0]}" "$OUT/unsigned-arm64.apk"
+        bash packages/mobile/android-ci/check-unsigned.sh "$OUT/unsigned.aab" "$OUT/unsigned-arm64.apk"
+        sha256sum "$OUT/unsigned.aab" "$OUT/unsigned-arm64.apk"

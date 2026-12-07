@@ -2,20 +2,50 @@
 
 Builds run on GitHub's Ubuntu runners through `.github/workflows/android-release.yml`, never on a
 developer laptop. Google holds the app signing key (Play App Signing). The owner holds the
-**upload key**; the workflow only reads it from the `play-release` environment.
+**upload key**; the workflow reads it only in the `sign` job, from the `play-release` environment.
 
-## 1. Protect the environment first (before any secret exists)
+How an upload-key run works:
 
-GitHub: Settings > Environments > New environment > `play-release`.
+- `build` job: builds the release AAB (all ABIs) and an arm64 APK **unsigned** from the main commit
+  the run started from. It has no environment, no secrets and no cache. It hands the unsigned files
+  to the `sign` job as a 1-day artifact (unsigned files cannot be installed or uploaded to Play).
+- `sign` job, in the `play-release` environment: waits for the reviewer's approval, downloads the
+  unsigned files, signs the AAB with `jarsigner` and the APK with `apksigner`
+  (`android-ci/sign-release.sh`), verifies the signatures and the certificate, deletes the key,
+  runs every release check on the signed files (`android-ci/check-release.sh`) and uploads only the
+  signed AAB, the signed APK and the check report. It runs no npm and no Gradle.
 
-1. **Deployment branches and tags:** "Selected branches and tags", add the rule `main` only.
-2. **Required reviewers:** add the owner. Leave "Prevent self-review" off while the owner both
-   starts and approves the build. Every release run then waits for that approval.
-3. Leave "Allow administrators to bypass" off.
+## 1. Create and protect the environment first
 
-Only then add the secrets (step 3). Never add them as repository secrets: environment secrets
-are released only to the `release` job, after the branch rule and the approval. The test job has
-no environment and never references a secret; pull requests from forks get no secrets at all.
+Do this **before the first upload-key run and before adding any secret**. A workflow run that names
+an environment that does not exist yet creates it without any protection rules.
+
+GitHub: Settings > Environments > New environment > `play-release` > Configure environment.
+
+1. **Deployment branches and tags:** choose "Selected branches and tags" and add the rule `main`
+   only.
+2. **Required reviewers:** add the owner. Leave "Prevent self-review" unticked while the owner both
+   starts and approves the run. Every upload-key run then waits for that approval before the
+   `sign` job starts.
+3. **Untick "Allow administrators to bypass configured protection rules".** GitHub ticks it by
+   default for new environments; while it is ticked, an administrator's run skips the branch rule
+   and the approval.
+4. Save the protection rules.
+
+Only then add the secrets (step 3 below). Never add them as repository secrets: environment
+secrets are released only to the `sign` job, after the branch rule and the approval. The `build`
+and test jobs have no environment and never reference a secret; pull requests from forks get no
+secrets at all.
+
+### Recommended: a ruleset on `main` (owner decision)
+
+The `play-release` environment trusts whatever is on `main`: the workflow and the signing and
+check scripts that run next to the upload key come from there. A branch ruleset makes every change
+to `main` go through a reviewed pull request. Suggested set-up, Settings > Rules > Rulesets > New
+branch ruleset: target the default branch, enforcement "Active", an empty bypass list, and the
+rules "Restrict deletions", "Block force pushes", "Require a pull request before merging" and
+"Require status checks to pass" (the CI checks). This repository's settings are not changed by
+this pull request; the owner decides.
 
 ## 2. Create the upload key (owner, on the owner's own computer)
 
@@ -30,7 +60,7 @@ long random password from a password manager. Keep the `.p12` and its password i
 outside this repository (for example the password manager and an encrypted offline copy).
 Never commit it (`*.keystore`, `*.jks` are ignored; a `.p12` must not be added either).
 
-Record the certificate fingerprint (it is not secret):
+Record the certificate fingerprint (it is not secret; keytool asks for the password):
 
 ```bash
 keytool -list -v -keystore constructos-upload.p12 -alias constructos-upload | grep SHA256
@@ -49,6 +79,7 @@ leaves Google.
 | `ANDROID_UPLOAD_KEY_PASSWORD` | the same password (PKCS12) |
 
 Paste values in the GitHub page; do not put them in a file in the repository or in a chat.
+The signing tools read the passwords from the environment, never from a command line.
 
 ## 4. Before the first release build
 
@@ -61,12 +92,16 @@ Paste values in the GitHub page; do not put them in a file in the repository or 
 
 Actions > **Android release build** > Run workflow, branch `main`, signing `upload-key`,
 `version_code` empty (the UTC date and hour, `YYMMDDHH`, for example `26121014`) or a number
-higher than every earlier upload. Approve the waiting `play-release` deployment.
+higher than every earlier upload. When the `build` job has finished, the `sign` job waits:
+approve the `play-release` deployment.
 
-The run builds the main commit it started from, checks it (`android-ci/check-release.sh`:
-upload-key signer, package `com.constructos.app`, versionCode, targetSdk at least 36, no
-`android:gwpAsanMode`, no cleartext traffic, Hermes bundle with the API address, `zipalign -P 16`
-and 16 KB ELF alignment of every 64-bit library) and uploads a 7-day artifact with:
+The `sign` job prints the SHA-256 of the upload certificate: it must match the fingerprint
+recorded in step 2 (and, after the first upload, the upload key certificate in Play Console).
+The checks (`android-ci/check-release.sh`, on the signed files) cover: the upload-key signer,
+package `com.constructos.app`, versionCode, targetSdk at least 36, no `android:gwpAsanMode`, no
+cleartext traffic (manifest and network security config, in the AAB and the APK), Hermes bundle
+with the API address and without the placeholder, `zipalign -P 16` and 16 KB ELF alignment of
+every 64-bit library, arm64 code in both files. The run uploads a 7-day artifact with:
 
 - `constructos-<version>-<code>-<sha8>.aab`: upload this to Play Console;
 - `...-arm64.apk`: for side-loading on 64-bit ARM test phones (signed with the upload key, so a
@@ -76,9 +111,11 @@ and 16 KB ELF alignment of every 64-bit library) and uploads a 7-day artifact wi
 The artifact of this public repository can be downloaded by signed-in GitHub users for 7 days;
 delete it after the upload if that matters before launch.
 
-**Signing: `throwaway-test-key`** proves the workflow without secrets (a key generated and
-deleted inside the job, a reserved example.com address); it uploads only the check report.
-Never upload anything built with it.
+**Signing: `throwaway-test-key`** proves the workflow without secrets: the same unsigned build, a
+key generated and deleted inside the job, the same signing script and checks, and a reserved
+example.com address; it uploads only the check report. Never upload anything built with it. It
+builds only a commit that is on a branch of this repository: pull request refs
+(`refs/pull/...`) and commits that are on no branch are refused before anything from them runs.
 
 ## versionCode
 
