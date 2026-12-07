@@ -1,10 +1,16 @@
 # Public website at the apex domain, with www redirected to it.
 #
-# To use: add this file's contents to deploy/Caddyfile (branch feat/deploy-vps,
-# which defines the access_log snippet imported below), set SITE_DOMAIN in
-# stack.env (the bare domain, without "www."), copy site/ to /srv/site on the
-# server and mount it read-only into the Caddy container at /srv/site
-# (compose.yml). Check with `caddy validate` as described in deploy/Caddyfile.
+# To use: add this file's contents to deploy/Caddyfile, which defines the
+# access_log snippet imported below. Set SITE_DOMAIN in stack.env (the bare
+# domain, without "www.") and pass it to the caddy service in compose.yml
+# (environment: SITE_DOMAIN: ${SITE_DOMAIN:?set in stack.env}). Copy only the
+# public files to /srv/site on the server with the command in site/README.md,
+# never the whole site/ folder: README.md and this file are not for visitors.
+# Mount /srv/site read-only into the caddy container at /srv/site (compose.yml).
+#
+# Not yet validated with `caddy validate`: no Caddy binary was available when
+# this block was written. deploy.sh validates the whole Caddyfile before every
+# deploy; run that check (see deploy/Caddyfile) after adding this block.
 #
 # Headers: the same set as the web app block in deploy/Caddyfile, with a
 # stricter policy because this site has no scripts, forms, frames or outside
@@ -23,6 +29,7 @@
 
 www.{$SITE_DOMAIN} {
 	import access_log
+	header Strict-Transport-Security "max-age=31536000"
 	redir https://{$SITE_DOMAIN}{uri} permanent
 }
 
@@ -47,7 +54,11 @@ www.{$SITE_DOMAIN} {
 
 	# /features serves features.html as well as /features.html.
 	try_files {path} {path}.html
-	file_server
+	# README.md and this file are never copied to /srv/site; if they are, they
+	# answer 404 like a missing page.
+	file_server {
+		hide README.md Caddyfile.site
+	}
 
 	handle_errors {
 		@notFound expression {err.status_code} == 404

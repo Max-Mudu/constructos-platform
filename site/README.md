@@ -16,8 +16,10 @@ every file.
 - Confirm or change the sales and support addresses and add support hours (`support.html`).
 - Replace the placeholder logo (the inline SVG in each page header and `favicon.svg`) if there is
   an official one.
-- Put the reviewed privacy notice and terms into `privacy.html` and `terms.html` and remove the
-  draft notes.
+- `privacy.html`: replace the placeholder `[link to the privacy notice draft, to be added]` with
+  the reviewed privacy notice (or a link to it) and remove the draft notes.
+- `terms.html`: replace the placeholder `[link to the terms of service draft, to be added]` with
+  the reviewed terms of service (or a link to it) and remove the draft notes.
 - Pricing is per active site; no amounts until the owner publishes them.
 - Change "coming soon" for the mobile apps only after they are live in Google Play and the App
   Store, and add the store links then.
@@ -26,4 +28,14 @@ every file.
 ## Preview and serve
 
 Preview: `python -m http.server 8080` in this folder, then open http://127.0.0.1:8080/.
-Production: Caddy serves the folder; see `Caddyfile.site` for the site block and headers.
+
+Production: Caddy serves `/srv/site` with the site block and headers in `Caddyfile.site`. Copy
+only the public files there, never this README or `Caddyfile.site`. From the repository root,
+with the commit to publish checked out:
+
+```sh
+mkdir -p /srv/site
+git archive HEAD:site -- '*.html' favicon.svg robots.txt assets | tar -x -C /srv/site
+```
+
+A page deleted from `site/` must also be deleted from `/srv/site`.
