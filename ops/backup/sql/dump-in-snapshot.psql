@@ -1,0 +1,10 @@
+-- Run by backup-db.sh from this directory. One read-only transaction gives both the fingerprint
+-- (standard output) and, through its exported snapshot, the pg_dump archive: both describe
+-- exactly the same moment, even while people are working.
+\ir settings.psql
+BEGIN TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY;
+SELECT pg_export_snapshot() AS snapshot \gset
+\setenv BACKUP_SNAPSHOT :snapshot
+\! bash ./run-pg-dump.sh
+\ir fingerprint.psql
+COMMIT;

@@ -1,4 +1,5 @@
 import { buildApp } from '../src/server';
+import { prisma } from '../src/utils/prisma';
 import { FastifyInstance } from 'fastify';
 import {
   createTestCompany,
@@ -337,7 +338,7 @@ describe('Invoices — Status Transitions', () => {
       status:        'submitted',
     });
 
-    const res = await post(`/api/v1/invoices/${inv.id}/approve`, {}, admin.accessToken);
+    const res = await post(`/api/v1/invoices/${inv.id}/approve`, { version: (await prisma.invoice.findUniqueOrThrow({ where: { id: inv.id } })).updatedAt.toISOString() }, admin.accessToken);
     expect(res.statusCode).toBe(200);
     const { invoice } = JSON.parse(res.payload);
     expect(invoice.status).toBe('approved');

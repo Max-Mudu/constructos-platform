@@ -68,10 +68,10 @@ PhotoLibrary, PhotoLibraryAdd and FaceID. None of them uses a generic default.
 
 | Change | Why |
 |---|---|
-| `development` and `preview` no longer hard-code `EXPO_PUBLIC_API_URL`. They now set `"environment": "development"` and `"environment": "preview"`. | The hard-coded value was the Railway production URL, which is offline. EAS CLI gives an `env` value in `eas.json` priority over an EAS environment variable (checked in `eas-cli/build/build/evaluateConfigWithEnvVarsAsync.js`: `{ ...serverEnvVars, ...buildProfile.env }`), so the URL had to be removed before the owner could supply one through EAS. See section 4. |
+| `development` and `preview` no longer hard-code `EXPO_PUBLIC_API_URL`. They now set `"environment": "development"` and `"environment": "preview"`. | The hard-coded value was an earlier production address that must not be used. EAS CLI gives an `env` value in `eas.json` priority over an EAS environment variable (checked in `eas-cli/build/build/evaluateConfigWithEnvVarsAsync.js`: `{ ...serverEnvVars, ...buildProfile.env }`), so the URL had to be removed before the owner could supply one through EAS. See section 4. |
 | Added a `preview-simulator` profile (`extends: preview`, `ios.simulator: true`) | Produces an iOS Simulator `.app`. It needs no Apple Developer membership, no signing and no device registration. It is useful to anyone with a Mac. |
 | `cli.version` raised from `>= 7.0.0` to `>= 16.0.0` | Build-profile `environment` is a recent EAS CLI feature. 16.0.0 is a conservative floor; the config was validated with EAS CLI 18.7.0 (`@expo/eas-json` 18.6.0). |
-| `production` left unchanged | It still points at `https://mellow-acceptance-production-3902.up.railway.app/api/v1`, which is offline. Changing the production URL is the owner's call (section 4). |
+| `production` | It holds a placeholder address under `.invalid`, and a production build stops until the owner sets the real API address (section 4). |
 | `submit.production.ios` placeholders left as they were | `appleId`, `ascAppId` and `appleTeamId` are still placeholders. **They fail EAS validation.** `@expo/eas-json` rejects them: "Invalid Apple App Store Connect App ID ... should consist only of digits" and "Invalid Apple Team ID ... 10 uppercase letters or digits". So `eas submit -p ios` and `eas build --auto-submit` will fail until the owner replaces them (section 3, step 9). Build profiles are not affected. |
 
 ### Docs updated to match the config
@@ -184,7 +184,7 @@ signs in to Apple, creates credentials or uses EAS build minutes, so the owner r
 9. **Internal TestFlight (instead of, or after, ad hoc):**
    1. Create the app record in App Store Connect (My Apps → + → New App) with the bundle ID from step 3. Its numeric **Apple ID** is the `ascAppId`.
    2. Replace the three placeholders in `eas.json > submit.production.ios` (`appleId`, `ascAppId`, `appleTeamId`). Until then `eas submit` fails validation (section 1).
-   3. Fix the production API URL. The `production` profile still points at the offline Railway host (section 4).
+   3. Set the production API URL. The `production` profile holds a placeholder, and a production build stops until it is replaced (section 4).
    4. Run `eas build -p ios --profile production`, then `eas submit -p ios --profile production --latest`.
    5. In App Store Connect → TestFlight, add internal testers. They must be App Store Connect users on the team. Internal testing does not need Beta App Review.
    6. Checklist item 12: on SDK 58 the build uses Xcode 27.1, which meets Apple's Xcode 26 upload rule. Do not pin an older `ios.image` in `eas.json`.
@@ -194,7 +194,7 @@ signs in to Apple, creates credentials or uses EAS build minutes, so the owner r
 
 ## 4. API URL decision (BLOCKED-OWNER)
 
-- The Railway production URL that was hard-coded in every profile is offline. This branch does **not** invent a replacement.
+- The earlier production address that was hard-coded in every profile must not be used. This branch does **not** invent a replacement.
 - `development` and `preview` (and therefore `preview-simulator`) now read `EXPO_PUBLIC_API_URL` from the matching **EAS environment**. Before building, the owner sets it:
   ```bash
   cd packages/mobile
@@ -209,7 +209,7 @@ signs in to Apple, creates credentials or uses EAS build minutes, so the owner r
   - It is compiled into the JavaScript bundle and is readable by anyone who has the app. That is why the visibility is `plaintext`, not `secret`. Never put credentials in an `EXPO_PUBLIC_*` variable.
 - Optional: set `EXPO_PUBLIC_WEB_URL` (no trailing slash) the same way. The login screen's "Forgot password" link opens `${EXPO_PUBLIC_WEB_URL}/forgot-password`, and without it shows a "contact your administrator" alert.
 - **Check the build log.** EAS prints `Environment variables ... loaded from the "preview" environment on EAS: EXPO_PUBLIC_API_URL`. If it says none were found, cancel the build: the app would fall back to the Android-emulator-only `http://10.0.2.2:3001/api/v1` (finding B10).
-- **Production:** still hard-coded to the offline Railway URL, so a production or TestFlight build today ships an app that cannot reach its API. The owner should either update `build.production.env.EXPO_PUBLIC_API_URL` in `eas.json` once the production API exists, or remove that `env` entry and use `eas env:create --environment production ...` in the same way.
+- **Production:** a placeholder address, and a production build stops (`app.config.js`) until it is replaced. The owner should either update `build.production.env.EXPO_PUBLIC_API_URL` in `eas.json` once the production API exists, or remove that `env` entry and use `eas env:create --environment production ...` in the same way.
 
 ---
 
@@ -562,4 +562,4 @@ Goal: an ad hoc build on registered iPhones, then internal TestFlight.
 | 5. Credit for the ad hoc build | Owner approves | About US$2 per iOS build. |
 | 6. Ad hoc build | **Owner** (it signs in to Apple and creates the distribution certificate, the ad hoc profile and the APNs key) | `npx eas-cli@latest build --platform ios --profile preview`. Answer Yes to EAS-managed credentials and to push notification setup. Details in section 8.3. |
 | 7. Device smoke test | Testers; results to the lead | Section 9, all rows, including camera capture, a denied camera (the "Open Settings" alert), push delivery and notification taps. |
-| 8. Later: internal TestFlight | Owner: App Store Connect app record (`ascAppId`) and Apple ID e-mail. Lead: a PR that fixes the `production` API URL and the three `submit.production.ios` placeholders | Section 3, step 9. `production` still points at the offline Railway URL, so do not build it until that is fixed. |
+| 8. Later: internal TestFlight | Owner: App Store Connect app record (`ascAppId`) and Apple ID e-mail. Lead: a PR that fixes the `production` API URL and the three `submit.production.ios` placeholders | Section 3, step 9. `production` holds a placeholder until the owner sets the address, so do not build it until that is fixed. |

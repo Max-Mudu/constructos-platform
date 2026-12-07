@@ -1,0 +1,117 @@
+# ConstructOS production stack for one server (Ubuntu LTS, about 4 vCPU / 8 GB).
+# Started by deploy/deploy.sh, which sets RELEASE (the commit) and the paths.
+# The root docker-compose.yml is for local development databases only and is
+# not used here: PostgreSQL and the file bucket are external services.
+#
+# Network: Caddy is the only process that listens publicly (80 and 443). It uses
+# the host network, so it sees the real client address over IPv4 and IPv6 and
+# the host firewall applies to it. The API and the web app publish their ports
+# on 127.0.0.1 only. Never change those to a public address: ports published by
+# Docker bypass ufw.
+name: constructos
+
+x-defaults: &defaults
+  restart: unless-stopped
+  init: true
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  logging:
+    driver: json-file
+    options: { max-size: 20m, max-file: "5" }
+
+services:
+  api:
+    <<: *defaults
+    image: constructos-api:${RELEASE:?set by deploy.sh}
+    build:
+      context: ..
+      dockerfile: deploy/api.Dockerfile
+      target: runtime
+    # A fixed name makes a second API container impossible (--scale api=2 fails):
+    # rate-limit counters and live-update connections live in the process.
+    container_name: constructos-api
+    env_file:
+      - path: ${CONFIG_DIR:-/etc/constructos}/api.env
+        format: raw
+    environment:
+      NODE_ENV: production
+      TZ: UTC
+      PORT: "3001"
+      NODE_OPTIONS: --max-old-space-size=1024
+    ports: ["127.0.0.1:3001:3001"]
+    volumes:
+      # CA certificate of the database server (sslcert= in the database URLs).
+      - ${CONFIG_DIR:-/etc/constructos}/certs:/etc/constructos/certs:ro
+    tmpfs: ["/tmp"]
+    mem_limit: 1536m
+    pids_limit: 256
+    stop_grace_period: 30s
+
+  web:
+    <<: *defaults
+    image: constructos-web:${RELEASE:?set by deploy.sh}
+    build:
+      context: ..
+      dockerfile: deploy/web.Dockerfile
+      args:
+        # Same origin: API calls and uploaded files are served on the web host.
+        NEXT_PUBLIC_API_URL: https://${APP_DOMAIN:?set in stack.env}
+        API_INTERNAL_URL: http://api:3001
+    container_name: constructos-web
+    environment:
+      NODE_ENV: production
+      TZ: UTC
+      NODE_OPTIONS: --max-old-space-size=512
+    ports: ["127.0.0.1:3000:3000"]
+    tmpfs: ["/tmp", "/app/packages/web/.next/cache"]
+    mem_limit: 768m
+    pids_limit: 256
+    stop_grace_period: 30s
+
+  caddy:
+    <<: *defaults
+    image: caddy:2.11.9-alpine@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0
+    container_name: constructos-caddy
+    network_mode: host
+    cap_add: [NET_BIND_SERVICE]
+    environment:
+      TZ: UTC
+      APP_DOMAIN: ${APP_DOMAIN:?set in stack.env}
+      API_DOMAIN: ${API_DOMAIN:?set in stack.env}
+      ACME_EMAIL: ${ACME_EMAIL:?set in stack.env}
+      CADDY_GLOBAL_OPTIONS: ${CADDY_GLOBAL_OPTIONS:-}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    tmpfs: ["/tmp"]
+    mem_limit: 256m
+    pids_limit: 256
+    stop_grace_period: 30s
+
+  # One-off container of the migration step; never started by `up`.
+  migrate:
+    <<: *defaults
+    profiles: [tools]
+    restart: "no"
+    image: constructos-migrate:${RELEASE:?set by deploy.sh}
+    build:
+      context: ..
+      dockerfile: deploy/api.Dockerfile
+      target: migrate
+    env_file:
+      - path: ${CONFIG_DIR:-/etc/constructos}/migrate.env
+        format: raw
+    environment:
+      TZ: UTC
+    volumes:
+      - ${CONFIG_DIR:-/etc/constructos}/certs:/etc/constructos/certs:ro
+      - ./db:/app/deploy/db:ro
+    tmpfs: ["/tmp"]
+    mem_limit: 768m
+
+volumes:
+  # Certificates and the ACME account. Survives deploys; keep it.
+  caddy_data:
+  caddy_config:

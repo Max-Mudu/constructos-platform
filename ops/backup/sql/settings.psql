@@ -1,0 +1,18 @@
+-- Session settings that make the text form of every value the same on any server.
+\set ON_ERROR_STOP on
+\set QUIET on
+\pset format unaligned
+\pset tuples_only on
+\pset fieldsep '\t'
+\pset null ''
+\pset footer off
+\pset pager off
+SET search_path = pg_catalog;
+SET TimeZone = 'UTC';
+SET DateStyle = 'ISO, YMD';
+SET IntervalStyle = 'postgres';
+SET extra_float_digits = 1;
+SET bytea_output = 'hex';
+SET client_encoding = 'UTF8';
+SET statement_timeout = 0;
+SET idle_in_transaction_session_timeout = 0;

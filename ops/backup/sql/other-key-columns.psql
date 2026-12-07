@@ -1,0 +1,13 @@
+-- Text columns ending in "key" or "path" that file-keys.psql does not treat as stored files. The
+-- verification prints them so that a person can confirm none of them names a file.
+\ir settings.psql
+BEGIN TRANSACTION READ ONLY;
+SELECT c.relname, a.attname
+FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+JOIN pg_attribute a ON a.attrelid = c.oid AND a.attnum > 0 AND NOT a.attisdropped
+WHERE n.nspname = :'schema' AND c.relkind IN ('r', 'p')
+  AND a.atttypid IN ('text'::regtype, 'varchar'::regtype)
+  AND a.attname ~* '(key|path)$'
+  AND a.attname !~* '(file|logo|photo|image|picture|pdf|document|attachment|signature|storage|object)_?key$'
+ORDER BY 1, 2;
+COMMIT;

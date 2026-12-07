@@ -5,6 +5,7 @@ import Link from 'next/link';
 import { budgetApi, ApiError } from '@/lib/api';
 import { BudgetListItem, BudgetCategory } from '@/lib/types';
 import { useAuthStore } from '@/store/auth.store';
+import { budgetTotalsByCurrency, totalsFor, overspentIn, utilisation, otherCurrenciesNote, joinByCurrency } from '@/lib/budget-figures';
 import { PageHeader } from '@/components/ui/PageHeader';
 import { Badge } from '@/components/ui/Badge';
 import { Button } from '@/components/ui/Button';
@@ -48,17 +49,19 @@ function fmt(val: string | number, currency = 'USD') {
   return Number(val).toLocaleString('en-US', { style: 'currency', currency, maximumFractionDigits: 0 });
 }
 
-function sumBy(items: BudgetListItem['lineItems'], key: 'budgetedAmount' | 'committedAmount' | 'actualSpend') {
-  return items.reduce((s, li) => s + Number(li[key]), 0);
-}
-
 // ─── Budget card ──────────────────────────────────────────────────────────────
 
 function BudgetCard({ budget }: { budget: BudgetListItem }) {
-  const totalBudgeted = sumBy(budget.lineItems, 'budgetedAmount');
-  const totalSpent    = sumBy(budget.lineItems, 'actualSpend');
-  const remaining     = totalBudgeted - totalSpent;
+  // Figures in the budget's currency; line items in another currency are
+  // listed separately, never added in.
+  const byCurrency    = budgetTotalsByCurrency(budget.lineItems, budget.currency);
+  const main          = totalsFor(byCurrency, budget.currency);
+  const otherNote     = otherCurrenciesNote(byCurrency, budget.currency);
+  const totalBudgeted = main.totalBudgeted;
+  const totalSpent    = main.totalSpent;
+  const remaining     = main.totalRemaining;
   const overspend     = totalSpent > totalBudgeted;
+  const anyOverspend  = overspentIn(byCurrency).length > 0;
   const pct           = totalBudgeted > 0 ? Math.min((totalSpent / totalBudgeted) * 100, 100) : 0;
 
   return (
@@ -78,8 +81,8 @@ function BudgetCard({ budget }: { budget: BudgetListItem }) {
         </Badge>
       </div>
 
-      {/* Progress bar */}
-      <div className="mb-3">
+      {/* Progress bar: only where something is budgeted in this currency */}
+      {utilisation(main) !== null && <div className="mb-3">
         <div className="flex justify-between text-xs text-muted-foreground mb-1">
           <span>Spend</span>
           <span>{pct.toFixed(1)}%</span>
@@ -90,7 +93,7 @@ function BudgetCard({ budget }: { budget: BudgetListItem }) {
             style={{ width: `${pct}%` }}
           />
         </div>
-      </div>
+      </div>}
 
       {/* KPIs */}
       <div className="grid grid-cols-3 gap-2 text-center">
@@ -112,11 +115,15 @@ function BudgetCard({ budget }: { budget: BudgetListItem }) {
         </div>
       </div>
 
-      {overspend && (
+      {anyOverspend && (
         <div className="mt-3 flex items-center gap-1.5 rounded-lg bg-red-500/10 px-2.5 py-1.5 text-xs font-medium text-red-600">
           <AlertTriangle className="h-3.5 w-3.5 flex-shrink-0" />
           Overspend detected
         </div>
+      )}
+
+      {otherNote && (
+        <p className="mt-3 text-xs text-muted-foreground">Other currencies: {otherNote}</p>
       )}
 
       <p className="mt-3 text-xs text-muted-foreground">
@@ -153,11 +160,15 @@ export default function BudgetPage() {
     );
   }, [budgets, search]);
 
-  // Global KPIs
-  const totalBudgeted  = budgets.reduce((s, b) => s + sumBy(b.lineItems, 'budgetedAmount'), 0);
-  const totalSpent     = budgets.reduce((s, b) => s + sumBy(b.lineItems, 'actualSpend'),    0);
-  const totalRemaining = totalBudgeted - totalSpent;
-  const overspendCount = budgets.filter((b) => sumBy(b.lineItems, 'actualSpend') > sumBy(b.lineItems, 'budgetedAmount')).length;
+  // Global KPIs: one figure per currency (company currency first), never a
+  // sum across currencies. A budget is overspent when it is in any currency.
+  const companyCurrency = user?.currency ?? 'USD';
+  const allTotals      = budgetTotalsByCurrency(budgets.flatMap((b) => b.lineItems.map((li) => ({ ...li, currency: li.currency ?? b.currency }))), companyCurrency);
+  const anyOverspent   = allTotals.some((t) => t.totalSpent > t.totalBudgeted);
+  const anyNegative    = allTotals.some((t) => t.totalRemaining < 0);
+  const overspendCount = budgets.filter((b) =>
+    overspentIn(budgetTotalsByCurrency(b.lineItems, b.currency)).length > 0).length;
+  const COMPACT: Intl.NumberFormatOptions = { notation: 'compact', maximumFractionDigits: 1 };
 
   if (loading) {
     return (
@@ -199,20 +210,20 @@ export default function BudgetPage() {
         <div className="grid grid-cols-2 gap-4 sm:grid-cols-4">
           <StatCard
             label="Total Budgeted"
-            value={`$${(totalBudgeted / 1_000_000).toFixed(1)}M`}
+            value={joinByCurrency(allTotals, 'totalBudgeted', companyCurrency, COMPACT)}
             icon={<PieChart className="h-5 w-5" />}
           />
           <StatCard
             label="Total Spent"
-            value={`$${(totalSpent / 1_000_000).toFixed(1)}M`}
+            value={joinByCurrency(allTotals, 'totalSpent', companyCurrency, COMPACT)}
             icon={<TrendingDown className="h-5 w-5" />}
-            valueClassName={totalSpent > totalBudgeted ? 'text-red-500' : undefined}
+            valueClassName={anyOverspent ? 'text-red-500' : undefined}
           />
           <StatCard
             label="Remaining"
-            value={`$${(totalRemaining / 1_000_000).toFixed(1)}M`}
+            value={joinByCurrency(allTotals, 'totalRemaining', companyCurrency, COMPACT)}
             icon={<TrendingUp className="h-5 w-5" />}
-            valueClassName={totalRemaining < 0 ? 'text-red-500' : 'text-emerald-600'}
+            valueClassName={anyNegative ? 'text-red-500' : 'text-emerald-600'}
           />
           <StatCard
             label="Overspend Alerts"

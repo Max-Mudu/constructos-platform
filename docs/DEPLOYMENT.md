@@ -2,6 +2,8 @@
 
 This guide covers a hosted deployment on Railway: one company, one project and one site, used from the web app and the Android app. Every API variable and its production rule is in [`packages/api/docs/PRODUCTION-CONFIG.md`](../packages/api/docs/PRODUCTION-CONFIG.md); private file storage is in [`packages/api/docs/STORAGE-R2.md`](../packages/api/docs/STORAGE-R2.md).
 
+To run it on one server of your own instead of Railway, follow [VPS-DEPLOYMENT.md](VPS-DEPLOYMENT.md). It replaces the Railway steps on this page; the first company, smoke tests, file storage and backup sections apply to both.
+
 ## Architecture
 
 | Layer    | Stack                | Platform                             |
@@ -45,6 +47,7 @@ Leave `ALLOW_PUBLIC_REGISTRATION`, `SSE_ENABLED`, `CI` and `PORT` unset. The `AW
 | Variable | Required | Notes |
 |---|---|---|
 | `NEXT_PUBLIC_API_URL` | Yes | The API's public https URL, for example `https://api.example.com`: no trailing slash, no `/api/v1`. It is built into the web app, so set it **before** the build; changing it needs a redeploy. |
+| `NEXT_PUBLIC_ALLOW_PUBLIC_REGISTRATION` | No | Leave it unset in production. Only the exact value `true` shows the Register link on the sign-in page and the sign-up form on `/register`; otherwise both say "Contact your company administrator to create an account." Keep it in step with the API's `ALLOW_PUBLIC_REGISTRATION`. Built in at build time, like `NEXT_PUBLIC_API_URL`. |
 
 ### Android build (EAS)
 
@@ -75,11 +78,11 @@ Railway runs these from `packages/api/package.json`:
 # API build
 prisma generate && tsc
 
-# API start (runs migrations first)
-prisma migrate deploy && node dist/server.js
+# API start (never migrates)
+node dist/server.js
 ```
 
-`prisma migrate deploy` applies pending migrations before the server starts. If a migration fails, the process exits non-zero and Railway does not promote the deploy. Never run `prisma migrate dev`, `prisma migrate reset`, `prisma db push` or the demo seed against a hosted database.
+The server does not apply migrations when it starts. Apply them as a separate release step before the new code starts, with the migration connection: on Railway a pre-deploy command `npx prisma migrate deploy` (it stops the deploy if a migration fails); on a server of your own, `deploy/deploy.sh` ([VPS-DEPLOYMENT.md](VPS-DEPLOYMENT.md)). Never run `prisma migrate dev`, `prisma migrate reset`, `prisma db push` or the demo seed against a hosted database.
 
 Set the API health check path to `/health` (not under `/api/v1`). It answers 200 when the database is reachable and 503 when it is not.
 
@@ -104,7 +107,7 @@ Work through this in order.
 
 ## First company and administrator
 
-Production has no public sign-up: `ALLOW_PUBLIC_REGISTRATION` is off, so `POST /api/v1/auth/register` answers 403 and the web `/register` page cannot create an account. Do not turn it on. The company and its first administrator are created by an operator with a one-off command that ships with the API build (`packages/api/src/scripts/create-first-company.ts`, compiled to `dist/scripts/create-first-company.js`).
+Production has no public sign-up: `ALLOW_PUBLIC_REGISTRATION` is off, so `POST /api/v1/auth/register` answers 403, and the web app, built without `NEXT_PUBLIC_ALLOW_PUBLIC_REGISTRATION`, shows no Register link and no sign-up form. Do not turn either on. The company and its first administrator are created by an operator with a one-off command that ships with the API build (`packages/api/src/scripts/create-first-company.ts`, compiled to `dist/scripts/create-first-company.js`).
 
 Before running it:
 

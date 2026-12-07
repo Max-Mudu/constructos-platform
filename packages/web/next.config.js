@@ -1,4 +1,8 @@
-const { apiProxyTarget } = require('./api-proxy-target');
+const { apiProxyTarget, refusePlaceholderApiUrl } = require('./api-proxy-target');
+
+// Next loads .env.production before this file: stop a production build that
+// would use the placeholder address.
+refusePlaceholderApiUrl();
 
 /** @type {import('next').NextConfig} */
 const nextConfig = {
