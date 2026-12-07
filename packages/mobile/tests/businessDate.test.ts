@@ -236,3 +236,12 @@ test('[business-date] the screens that default to today use businessToday()', ()
     assert.match(text, /businessToday\(\)/, screen);
   }
 });
+
+test('[business-date] the forms that stay mounted between opens (labour, deliveries) set today again each time they open', () => {
+  // A form shown with a visible prop keeps its state while closed; after
+  // midnight its default would still be yesterday without this reset.
+  for (const screen of ['labour', 'deliveries']) {
+    const text = fs.readFileSync(path.join(ROOT, 'app', '(tabs)', `${screen}.tsx`), 'utf8');
+    assert.match(text, /if \(!visible\) return;\s*(?:\/\/[^\n]*\s*)*setDate\(businessToday\(\)\);/, screen);
+  }
+});

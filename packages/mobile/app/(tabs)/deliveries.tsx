@@ -366,6 +366,8 @@ function CreateDeliveryModal({
 
   useEffect(() => {
     if (!visible) return;
+    // The form stays mounted between opens: today again each time it opens.
+    setDate(businessToday());
     if (hasDefaultContext) return;
     projectsApi.list().then(setProjects).catch(() => {});
   // eslint-disable-next-line react-hooks/exhaustive-deps
