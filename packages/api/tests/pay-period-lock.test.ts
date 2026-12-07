@@ -23,6 +23,7 @@ import {
   assignUserToProject,
   createTestLabourEntry,
   createTestAttendanceRecord,
+  createTestInvoice,
   clearDatabase,
   TestUser,
 } from './helpers/fixtures';
@@ -189,6 +190,59 @@ describe('labour in a closed period', () => {
     expect(replay.statusCode).toBe(409);
     expect(replay.json()).toEqual(expect.objectContaining({ code: 'PAY_PERIOD_CLOSED' }));
     expect(replay.json().error).toMatch(/closed for payroll/);
+  });
+});
+
+// ─── Deleting labour: the invoice rule and the pay-period rule ────────────────
+
+describe('deleting an invoiced labour entry: the invoice rule and the pay-period rule both apply', () => {
+  const deleteAudits = (entryId: string) =>
+    prisma.auditLog.count({ where: { action: 'delete', entityType: 'labour_entry', entityId: entryId } });
+
+  it('is refused as invoiced while its date is open, as closed once it is closed, and as invoiced again after a reopen', async () => {
+    const w = await world('ppl-inv-del');
+    const entry = await createTestLabourEntry(w.company.id, w.project.id, w.site.id, w.worker.id, w.admin.id,
+      { date: asDate(day(-10)) });
+    const invoice = await createTestInvoice(w.company.id, w.project.id, { status: 'approved' });
+    await prisma.invoice.update({ where: { id: invoice.id }, data: { labourEntryId: entry.id } });
+    const url = `${w.base}/labour/${entry.id}`;
+
+    const open = await call('DELETE', url, w.admin);
+    expect(open.statusCode).toBe(409);
+    expect(open.json().code).toBe('LABOUR_ENTRY_INVOICED');
+
+    // A closed date wins: the entry cannot be corrected either.
+    expect((await close(w.fo, day(-5))).statusCode).toBe(200);
+    const closed = await call('DELETE', url, w.admin);
+    expect(closed.statusCode).toBe(409);
+    expect(closed.json().code).toBe('PAY_PERIOD_CLOSED');
+
+    expect((await reopen(w.admin, day(-11), 'Correct one labour entry')).statusCode).toBe(200);
+    const reopened = await call('DELETE', url, w.pm);
+    expect(reopened.statusCode).toBe(409);
+    expect(reopened.json().code).toBe('LABOUR_ENTRY_INVOICED');
+
+    expect(await prisma.labourEntry.findUnique({ where: { id: entry.id } })).not.toBeNull();
+    expect((await prisma.invoice.findUnique({ where: { id: invoice.id } }))?.labourEntryId).toBe(entry.id);
+    expect(await deleteAudits(entry.id)).toBe(0);
+  });
+
+  it('an entry no invoice references is refused as closed while its date is closed, and can be deleted after a reopen', async () => {
+    const w = await world('ppl-free-del');
+    const entry = await createTestLabourEntry(w.company.id, w.project.id, w.site.id, w.worker.id, w.admin.id,
+      { date: asDate(day(-10)) });
+    const url = `${w.base}/labour/${entry.id}`;
+
+    expect((await close(w.fo, day(-5))).statusCode).toBe(200);
+    const closed = await call('DELETE', url, w.pm);
+    expect(closed.statusCode).toBe(409);
+    expect(closed.json().code).toBe('PAY_PERIOD_CLOSED');
+    expect(await prisma.labourEntry.findUnique({ where: { id: entry.id } })).not.toBeNull();
+
+    expect((await reopen(w.admin, day(-11), 'Remove a wrong labour entry')).statusCode).toBe(200);
+    expect((await call('DELETE', url, w.pm)).statusCode).toBe(204);
+    expect(await prisma.labourEntry.findUnique({ where: { id: entry.id } })).toBeNull();
+    expect(await deleteAudits(entry.id)).toBe(1);
   });
 });
 
