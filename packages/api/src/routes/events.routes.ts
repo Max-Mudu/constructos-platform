@@ -116,7 +116,10 @@ export async function eventsRoutes(fastify: FastifyInstance): Promise<void> {
         write: (data: string) => {
           try { reply.raw.write(data); } catch { /* stream gone */ }
         },
-        // Suspending the company closes its streams in this process at once.
+        // Used by closeCompanyClients when a suspension is made in this
+        // process. A suspension made elsewhere (the operator command runs in
+        // its own process) closes the stream at its next heartbeat instead,
+        // which re-checks the session: within HEARTBEAT_MS (25 s).
         close: () => endStream(),
       };
 

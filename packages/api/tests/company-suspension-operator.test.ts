@@ -1,7 +1,9 @@
 /**
  * setCompanyActive: the operator-only way to suspend or reactivate a company.
- * It records an audit row with the reason, deletes nothing, closes the
- * company's open live-update streams in this process, and is reversible.
+ * It records an audit row with the reason (and the operator and source when
+ * given), deletes nothing, closes the company's open live-update streams held
+ * by this process (a stream held by another process closes at its next
+ * session check, see security-company-suspension.test.ts), and is reversible.
  *
  * Also measures that the session check costs one query per accepted request:
  * the company's suspension flag is part of the same WHERE clause.
@@ -10,7 +12,7 @@ import { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { Prisma, PrismaClient } from '@prisma/client';
 import { buildApp } from '../src/server';
 import { prisma } from '../src/utils/prisma';
-import { setCompanyActive } from '../src/services/company.service';
+import { setCompanyActive, SetCompanyActiveMeta } from '../src/services/company.service';
 import { authenticate, currentSessionQuery } from '../src/middleware/authenticate';
 import { registerClient, unregisterClient, emitToCompany, clientCount } from '../src/services/event-emitter.service';
 import { JwtPayload } from '../src/types';
@@ -46,6 +48,22 @@ function me() {
   return app.inject({ method: 'GET', url: '/api/v1/auth/me', headers: { authorization: `Bearer ${admin.accessToken}` } });
 }
 
+/**
+ * How many isActive conditions the SQL puts on the companies table: on
+ * "companies"."isActive" directly, or on the alias the statement gives that
+ * table ("companies" AS "j0" ... "j0"."isActive").
+ */
+function companyIsActiveConditions(sql: string): number {
+  const refs = ['"companies"'];
+  for (const m of sql.matchAll(/"companies"\s+AS\s+("[^"]+")/g)) refs.push(m[1]);
+  let count = 0;
+  for (const ref of refs) {
+    const escaped = ref.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    count += sql.match(new RegExp(escaped + '\\."isActive"\\s*=', 'g'))?.length ?? 0;
+  }
+  return count;
+}
+
 describe('setCompanyActive', () => {
   it('suspends with an audit row holding the reason, and reactivates with another', async () => {
     const r1 = await setCompanyActive(cid, false, '  Unpaid subscription  ');
@@ -65,6 +83,34 @@ describe('setCompanyActive', () => {
       { isActive: true, event: 'company_reactivated', reason: 'Paid' },
     ]);
     expect(rows.every((r) => r.userRole === 'operator' && r.userId === null)).toBe(true);
+  });
+
+  it('records the operator and the source when given; without them the row is as before', async () => {
+    await setCompanyActive(cid, false, 'Meta 1', { operator: '  Ops Person  ', source: 'operator-cli' });
+    await setCompanyActive(cid, true, 'Meta 2', { source: 'operator-cli' });
+    await setCompanyActive(cid, false, 'Meta 3', { operator: '   ' });
+    await setCompanyActive(cid, true, 'Meta 4');
+
+    const rows = await prisma.auditLog.findMany({ where: { companyId: cid, entityType: 'company', entityId: cid } });
+    const byReason = new Map(rows.map((r) => [(r.changesAfter as { reason?: string }).reason, r.changesAfter]));
+    expect(byReason.get('Meta 1')).toEqual(
+      { isActive: false, event: 'company_suspended', reason: 'Meta 1', operator: 'Ops Person', source: 'operator-cli' });
+    expect(byReason.get('Meta 2')).toEqual(
+      { isActive: true, event: 'company_reactivated', reason: 'Meta 2', source: 'operator-cli' });
+    expect(byReason.get('Meta 3')).toEqual({ isActive: false, event: 'company_suspended', reason: 'Meta 3' });
+    expect(byReason.get('Meta 4')).toEqual({ isActive: true, event: 'company_reactivated', reason: 'Meta 4' });
+  });
+
+  it('refuses unusable meta and then changes and writes nothing', async () => {
+    const auditRows = await prisma.auditLog.count({ where: { entityType: 'company', entityId: cid } });
+    await expect(setCompanyActive(cid, false, 'r', { operator: 'x'.repeat(201) }))
+      .rejects.toMatchObject({ code: 'VALIDATION_ERROR' });
+    await expect(setCompanyActive(cid, false, 'r', { source: 42 as unknown as string }))
+      .rejects.toMatchObject({ code: 'VALIDATION_ERROR' });
+    await expect(setCompanyActive(cid, false, 'r', 'operator' as unknown as SetCompanyActiveMeta))
+      .rejects.toMatchObject({ code: 'VALIDATION_ERROR' });
+    expect((await prisma.company.findUniqueOrThrow({ where: { id: cid } })).isActive).toBe(true);
+    expect(await prisma.auditLog.count({ where: { entityType: 'company', entityId: cid } })).toBe(auditRows);
   });
 
   it('a call that changes nothing writes nothing', async () => {
@@ -156,8 +202,9 @@ describe('cost of the session check', () => {
       const found = await client.user.findFirst(currentSessionQuery(admin.id, cid, 0));
       expect(found).not.toBeNull();
       expect(queries).toHaveLength(1);
-      expect(queries[0]).toContain('"companies"');
-      expect(queries[0]).toContain('"isActive"');
+      // The isActive condition on the companies table itself (users.isActive
+      // is in the same statement, so a bare "isActive" would prove nothing).
+      expect(companyIsActiveConditions(queries[0])).toBeGreaterThan(0);
 
       await prisma.company.update({ where: { id: cid }, data: { isActive: false } });
       queries.length = 0;

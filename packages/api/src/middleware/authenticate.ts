@@ -19,9 +19,9 @@ export type SessionStatus = 'current' | 'ended' | 'company_suspended';
 /**
  * The query that finds the live user row behind an access token. The
  * company's suspension flag is part of the same WHERE clause (Prisma renders
- * the relation filter as a sub-select on companies), so an accepted request
- * still costs one query and nothing is cached: a suspension applies from the
- * next request.
+ * the relation filter on companies inside the same SQL statement), so an
+ * accepted request still costs one query and nothing is cached: a suspension
+ * applies from the next request.
  */
 export function currentSessionQuery(
   userId: string,
@@ -73,9 +73,40 @@ export async function isSessionCurrent(payload: JwtPayload): Promise<boolean> {
   return (await sessionStatus(payload)) === 'current';
 }
 
+export interface AuthenticateOptions {
+  /**
+   * Also accept a session that is current except that its company is
+   * suspended. Only for the routes that take access away, signing out and
+   * removing a push device: they keep working during a suspension, so a
+   * session ended or a device removed then stays ended or removed after the
+   * company is reactivated. Default false: every other route refuses such a
+   * session with 403 COMPANY_SUSPENDED. A session that has ended for any
+   * other reason is refused with 401 either way.
+   */
+  allowSuspendedCompany?: boolean;
+}
+
+/** authenticate with options; `authenticateWith({})` behaves exactly like `authenticate`. */
+export function authenticateWith(
+  options: AuthenticateOptions,
+): (request: FastifyRequest, reply: FastifyReply) => Promise<void> {
+  const allowSuspendedCompany = options.allowSuspendedCompany === true;
+  return async function authenticateWithOptions(request, reply) {
+    await checkAccessToken(request, reply, allowSuspendedCompany);
+  };
+}
+
 export async function authenticate(
   request: FastifyRequest,
   reply: FastifyReply,
+): Promise<void> {
+  await checkAccessToken(request, reply, false);
+}
+
+async function checkAccessToken(
+  request: FastifyRequest,
+  reply: FastifyReply,
+  allowSuspendedCompany: boolean,
 ): Promise<void> {
   let payload: JwtPayload;
   try {
@@ -89,14 +120,15 @@ export async function authenticate(
   }
 
   const status = await sessionStatus(payload);
-  if (status === 'company_suspended') {
-    request.log.warn({ method: request.method, url: request.url }, 'Token of a suspended company');
-    sendCompanySuspended(reply);
-    return;
-  }
-  if (status !== 'current') {
-    request.log.warn({ method: request.method, url: request.url }, 'Token for inactive or unknown user');
-    sendUnauthorized(reply);
+  const accepted = status === 'current' || (status === 'company_suspended' && allowSuspendedCompany);
+  if (!accepted) {
+    if (status === 'company_suspended') {
+      request.log.warn({ method: request.method, url: request.url }, 'Token of a suspended company');
+      sendCompanySuspended(reply);
+    } else {
+      request.log.warn({ method: request.method, url: request.url }, 'Token for inactive or unknown user');
+      sendUnauthorized(reply);
+    }
     return;
   }
 

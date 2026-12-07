@@ -81,10 +81,13 @@ export function emitToUser(companyId: string, userId: string, event: SSEEvent): 
 }
 
 /**
- * Close and unregister every open stream of a company: called when the
- * company is suspended, so no further event reaches it. Streams held by
- * another server process close at their next heartbeat, which re-checks the
- * session. Returns how many streams were closed here.
+ * Close and unregister every open stream of a company that this process
+ * holds: called when the company is suspended, so no further event reaches
+ * it from here. It reaches only this process's streams. The operator command
+ * runs in a process of its own, so a suspension made with it reaches none of
+ * the API's streams: those close at their next heartbeat, which re-checks the
+ * session (within 25 s, events.routes.ts). Returns how many streams were
+ * closed here.
  */
 export function closeCompanyClients(companyId: string): number {
   const clients = registry.get(companyId);

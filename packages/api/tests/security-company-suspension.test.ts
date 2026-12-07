@@ -2,9 +2,15 @@
  * A suspended company keeps no access: every authenticated request of its
  * users is refused with 403 COMPANY_SUSPENDED and no data, token refresh and
  * sign-in are refused, password reset and setup links are not issued or
- * used, its devices get no notifications and its live-update streams are
- * refused and closed. Nothing is deleted, reactivating restores access with
- * the same sessions, and other companies are not affected.
+ * used, its devices get no notifications, a new live-update stream is
+ * refused and an open one closes at its next session check. Signing out and
+ * removing a push device still work, and what they end stays ended after
+ * reactivation. Nothing is deleted, reactivating restores access with the
+ * same sessions, and other companies are not affected. No API route lets a
+ * company user change the company's status.
+ *
+ * Every route is walked with a suspended company's token in
+ * security-route-walk.test.ts.
  *
  * The company is suspended here by setting companies.isActive directly; the
  * operator function that does it with an audit row is covered in
@@ -152,6 +158,26 @@ describe('existing access tokens', () => {
     expect(company.isActive).toBe(false);
   });
 
+  it('an active company\'s admin cannot change isActive through the API: refused, nothing written', async () => {
+    const before = await prisma.company.findUniqueOrThrow({ where: { id: cid } });
+    const auditRows = await prisma.auditLog.count({ where: { companyId: cid } });
+    const bodies = [{ isActive: false }, { isActive: true }, { name: 'Renamed with a status', isActive: false }];
+    for (const payload of bodies) {
+      const res = await app.inject({
+        method: 'PATCH', url: '/api/v1/companies/me',
+        headers: { authorization: `Bearer ${admin.accessToken}` },
+        payload,
+      });
+      expect(res.statusCode).toBe(422);
+      expect(res.json()).toMatchObject({ code: 'VALIDATION_ERROR', details: { isActive: ['cannot be changed here'] } });
+    }
+    const after = await prisma.company.findUniqueOrThrow({ where: { id: cid } });
+    expect(after.isActive).toBe(true);
+    expect(after.name).toBe(before.name);
+    expect(after.updatedAt).toEqual(before.updatedAt);
+    expect(await prisma.auditLog.count({ where: { companyId: cid } })).toBe(auditRows);
+  });
+
   it('every role of the company is refused, not only the admin', async () => {
     await suspend();
     expectSuspended(await get('/api/v1/auth/me', supervisor));
@@ -228,6 +254,75 @@ describe('sign-in and refresh', () => {
     expectSuspended(await login(supervisor.email));
     await reactivate();
     expect((await login(supervisor.email)).statusCode).toBe(200);
+  });
+});
+
+describe('signing out and removing a device while suspended', () => {
+  function bearer(token: string) {
+    return { authorization: `Bearer ${token}` };
+  }
+
+  it('signing out works and ends the session: its refresh token is refused after reactivation', async () => {
+    const signedIn = await login(supervisor.email);
+    expect(signedIn.statusCode).toBe(200);
+    const { accessToken, refreshToken } = signedIn.json() as { accessToken: string; refreshToken: string };
+
+    await suspend();
+    const out = await app.inject({
+      method: 'POST', url: '/api/v1/auth/logout', headers: bearer(accessToken), payload: { refreshToken },
+    });
+    expect(out.statusCode).toBe(200);
+    const row = await prisma.refreshToken.findFirstOrThrow({ where: { tokenHash: hashToken(refreshToken) } });
+    expect(row.revokedAt).not.toBeNull();
+
+    await reactivate();
+    const again = await app.inject({ method: 'POST', url: '/api/v1/auth/refresh', payload: { refreshToken } });
+    expect(again.statusCode).toBe(401);
+    expect(again.body).not.toContain('accessToken');
+  });
+
+  it('removing a push device works, and the device stays removed after reactivation', async () => {
+    const token = 'ExponentPushToken[susp-remove]';
+    await prisma.pushToken.deleteMany({ where: { token } });
+    await prisma.pushToken.create({ data: { userId: supervisor.id, companyId: cid, token, platform: 'expo' } });
+
+    await suspend();
+    const res = await app.inject({
+      method: 'DELETE', url: `/api/v1/notifications/push-token/${encodeURIComponent(token)}`,
+      headers: bearer(supervisor.accessToken),
+    });
+    expect(res.statusCode).toBe(204);
+    expect(await prisma.pushToken.count({ where: { token } })).toBe(0);
+
+    await reactivate();
+    expect(await prisma.pushToken.count({ where: { token } })).toBe(0);
+  });
+
+  it('registering a push device is refused and stores nothing', async () => {
+    const token = 'ExponentPushToken[susp-register]';
+    await prisma.pushToken.deleteMany({ where: { token } });
+    await suspend();
+    const res = await app.inject({
+      method: 'POST', url: '/api/v1/notifications/push-token',
+      headers: bearer(supervisor.accessToken), payload: { token, platform: 'expo' },
+    });
+    expectSuspended(res);
+    expect(await prisma.pushToken.count({ where: { token } })).toBe(0);
+  });
+
+  it('a session that has ended for another reason is still refused there with 401', async () => {
+    await suspend();
+    await prisma.user.update({ where: { id: supervisor.id }, data: { isActive: false } });
+    try {
+      const out = await app.inject({ method: 'POST', url: '/api/v1/auth/logout', headers: bearer(supervisor.accessToken) });
+      expect(out.statusCode).toBe(401);
+      const del = await app.inject({
+        method: 'DELETE', url: '/api/v1/notifications/push-token/any', headers: bearer(supervisor.accessToken),
+      });
+      expect(del.statusCode).toBe(401);
+    } finally {
+      await prisma.user.update({ where: { id: supervisor.id }, data: { isActive: true } });
+    }
   });
 });
 
