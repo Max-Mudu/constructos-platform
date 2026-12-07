@@ -15,10 +15,10 @@ import { projectsApi } from '../../src/api/projects';
 import { workersApi } from '../../src/api/workers';
 import { enqueueOutcome, offlineQueue, shouldQueueAfterError } from '../../src/utils/offlineQueue';
 import { bookableWorkers } from '../../src/utils/workers';
-import { formCache, offlineListNote } from '../../src/utils/formCache';
+import { formCache, offlineListNote, type ProjectOption, type SiteOption, type WorkerOption } from '../../src/utils/formCache';
 import { useOfflineQueue } from '../../src/hooks/useOfflineQueue';
 import { OfflineSyncPanel } from '../../src/components/OfflineSyncPanel';
-import { AttendanceRecord, AttendanceStatus, Project, JobSite, Worker } from '../../src/types';
+import { AttendanceRecord, AttendanceStatus, Project, JobSite } from '../../src/types';
 import { useAppBarInset, useModalTopInset } from '../../src/hooks/useAppBarInset';
 
 // ─── Status config ────────────────────────────────────────────────────────────
@@ -303,7 +303,7 @@ function MarkAttendanceModal({
   onSaved:   () => void;
 }) {
   const modalInset = useModalTopInset();
-  const [workers,        setWorkers]        = useState<Worker[]>([]);
+  const [workers,        setWorkers]        = useState<WorkerOption[]>([]);
   const [workerId,       setWorkerId]       = useState('');
   const [workerSearch,   setWorkerSearch]   = useState('');
   const [status,         setStatus]         = useState<AttendanceStatus>('present');
@@ -324,7 +324,7 @@ function MarkAttendanceModal({
     setListNote(null);
     // Attendance cannot be recorded for an inactive worker, so only active ones
     // are offered (and only those are kept for offline use).
-    formCache.load(`siteWorkers:${projectId}:${siteId}`, async () => bookableWorkers(await workersApi.listBySite(projectId, siteId)))
+    formCache.load(`siteWorkers:${projectId}:${siteId}`, 'worker', async () => bookableWorkers(await workersApi.listBySite(projectId, siteId)))
       .then((r) => { setWorkers(r.value); setListNote(r.fromCache ? offlineListNote(r.savedAt) : null); })
       .catch(() => {})
       .finally(() => setLoadingWorkers(false));
@@ -594,10 +594,10 @@ function SupervisorAttendance({
   const [loading,       setLoading]       = useState(true);
   const [refreshing,    setRefreshing]    = useState(false);
   const [showModal,     setShowModal]     = useState(false);
-  const [projects,      setProjects]      = useState<Project[]>([]);
-  const [sites,         setSites]         = useState<JobSite[]>([]);
-  const [selProj,       setSelProj]       = useState<Project | null>(null);
-  const [selSite,       setSelSite]       = useState<JobSite | null>(null);
+  const [projects,      setProjects]      = useState<ProjectOption[]>([]);
+  const [sites,         setSites]         = useState<SiteOption[]>([]);
+  const [selProj,       setSelProj]       = useState<ProjectOption | null>(null);
+  const [selSite,       setSelSite]       = useState<SiteOption | null>(null);
   const [checkingOutId, setCheckingOutId] = useState<string | null>(null);
 
   const now   = new Date();
@@ -609,8 +609,8 @@ function SupervisorAttendance({
       // Project and site also come from this phone without a connection, so
       // attendance can still be marked offline after a restart.
       Promise.all([
-        formCache.load(`project:${defProjId}`, () => projectsApi.get(defProjId!)),
-        formCache.load(`site:${defProjId}:${defSiteId}`, () => projectsApi.getSite(defProjId!, defSiteId!)),
+        formCache.load(`project:${defProjId}`, 'project', () => projectsApi.get(defProjId!)),
+        formCache.load(`site:${defProjId}:${defSiteId}`, 'site', () => projectsApi.getSite(defProjId!, defSiteId!)),
       ]).then(([proj, site]) => {
         setSelProj(proj.value);
         setSelSite(site.value);
@@ -618,7 +618,7 @@ function SupervisorAttendance({
       void loadRecords(defProjId!, defSiteId!);
     } else {
       // Legacy path: list all projects, auto-select first
-      formCache.load('projects', () => projectsApi.list()).then(({ value: p }) => {
+      formCache.load('projects', 'project', () => projectsApi.list()).then(({ value: p }) => {
         setProjects(p);
         if (p.length > 0) {
           setSelProj(p[0]!);
@@ -630,7 +630,7 @@ function SupervisorAttendance({
   }, []);
 
   async function loadSites(projectId: string) {
-    const { value: s } = await formCache.load(`sites:${projectId}`, () => projectsApi.listSites(projectId));
+    const { value: s } = await formCache.load(`sites:${projectId}`, 'site', () => projectsApi.listSites(projectId));
     setSites(s);
     if (s.length > 0) {
       setSelSite(s[0]!);

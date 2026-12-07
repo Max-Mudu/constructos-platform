@@ -320,6 +320,19 @@ export function shouldQueueAfterError(err: unknown): boolean {
   return k === 'offline' || k === 'timeout' || k === 'transient' || k === 'auth';
 }
 
+/**
+ * For a list a form could not load: true only when the server could not be
+ * reached or could not answer (no connection, a timeout, 408, 429 or 5xx), so
+ * the form may use the list kept on this phone. False after 401 (the session
+ * ended), any other refusal, and anything that is not a failed request (for
+ * example an answer the app could not read).
+ */
+export function storedListMayBeOffered(err: unknown): boolean {
+  const c = classifyError(err);
+  if (c.kind === 'offline' || c.kind === 'timeout') return true;
+  return c.kind === 'transient' && c.status !== undefined && (c.status === 408 || c.status === 429 || c.status >= 500);
+}
+
 /** What a screen tells the user after trying to keep an entry offline. saved=false → keep the form open. */
 export function enqueueOutcome(result: EnqueueResult, what: string): { saved: boolean; title: string; message: string } {
   if (result.status === 'blocked') return { saved: false, title: 'Not saved', message: result.message };

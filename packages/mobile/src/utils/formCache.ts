@@ -4,9 +4,15 @@
  */
 import * as FileSystem from 'expo-file-system/legacy';
 import { useAuthStore } from '../store/auth.store';
-import { createFileStorage, shouldQueueAfterError } from './offlineQueueCore';
-import { createFormCache, describeAge } from './formCacheCore';
+import type { JobSite, Project, Worker } from '../types';
+import { createFileStorage, storedListMayBeOffered } from './offlineQueueCore';
+import { createFormCache, describeAge, type Kept } from './formCacheCore';
 import { FORM_CACHE_FILE } from './localData';
+
+/** What the offline forms keep and show of a worker, a project and a site. */
+export type WorkerOption = Kept<Worker, 'worker'>;
+export type ProjectOption = Kept<Project, 'project'>;
+export type SiteOption = Kept<JobSite, 'site'>;
 
 export const formCache = createFormCache({
   storage: createFileStorage({
@@ -17,8 +23,8 @@ export const formCache = createFormCache({
   }, (FileSystem.documentDirectory ?? '') + FORM_CACHE_FILE, Date.now),
   now: Date.now,
   currentUserId: () => useAuthStore.getState().user?.id ?? null,
-  // The same answers after which a form keeps an entry offline.
-  offerStoredAfter: shouldQueueAfterError,
+  // Only when the server could not be reached or could not answer.
+  offerStoredAfter: storedListMayBeOffered,
 });
 
 // clearAuth deletes the file and then signs the user out. A list whose save

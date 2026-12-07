@@ -33,13 +33,10 @@ import { enqueueOutcome, offlineQueue, shouldQueueAfterError } from '../../src/u
 import { OfflineSyncPanel } from '../../src/components/OfflineSyncPanel';
 import { formatLabourCost, labourCostTotals } from '../../src/utils/labourCost';
 import { bookableWorkers } from '../../src/utils/workers';
-import { formCache, offlineListNote } from '../../src/utils/formCache';
+import { formCache, offlineListNote, type ProjectOption, type SiteOption, type WorkerOption } from '../../src/utils/formCache';
 import { useOfflineQueue } from '../../src/hooks/useOfflineQueue';
 import {
   LabourEntry,
-  Worker,
-  Project,
-  JobSite,
   AttendanceRecord,
   AttendanceStatus,
 } from '../../src/types';
@@ -128,9 +125,9 @@ function CreateLabourModal({
     ['super_admin', 'company_admin', 'finance_officer'].includes(authUser.role)
     || (authUser.role === 'project_manager' && authUser.canViewFinance === true)
   );
-  const [projects, setProjects] = useState<Project[]>([]);
-  const [sites, setSites] = useState<JobSite[]>([]);
-  const [workers, setWorkers] = useState<Worker[]>([]);
+  const [projects, setProjects] = useState<ProjectOption[]>([]);
+  const [sites, setSites] = useState<SiteOption[]>([]);
+  const [workers, setWorkers] = useState<WorkerOption[]>([]);
   const [projectId, setProjectId] = useState(defProjId ?? '');
   const [siteId, setSiteId] = useState(defSiteId ?? '');
   const [workerId, setWorkerId] = useState('');
@@ -148,11 +145,11 @@ function CreateLabourModal({
     setDate(new Date().toISOString().split('T')[0] ?? '');
     // Labour cannot be recorded for an inactive worker, so only active ones are offered.
     // Only those are kept for offline use.
-    formCache.load('workers', async () => bookableWorkers(await workersApi.list()))
+    formCache.load('workers', 'worker', async () => bookableWorkers(await workersApi.list()))
       .then((r) => { setWorkers(r.value); if (r.fromCache) setListNote(offlineListNote(r.savedAt)); })
       .catch(() => {});
     if (!hasDefaultContext) {
-      formCache.load('projects', () => projectsApi.list())
+      formCache.load('projects', 'project', () => projectsApi.list())
         .then((r) => { setProjects(r.value); if (r.fromCache) setListNote(offlineListNote(r.savedAt)); })
         .catch(() => {});
     }
@@ -163,7 +160,7 @@ function CreateLabourModal({
     setSiteId('');
 
     try {
-      setSites((await formCache.load(`sites:${pid}`, () => projectsApi.listSites(pid))).value);
+      setSites((await formCache.load(`sites:${pid}`, 'site', () => projectsApi.listSites(pid))).value);
     } catch {
       setSites([]);
     }
