@@ -6,6 +6,7 @@ import Link from 'next/link';
 import { authApi, ApiError } from '@/lib/api';
 import { useAuthStore } from '@/store/auth.store';
 import { safeNextPath } from '@/lib/safe-next-path';
+import { ADMIN_CREATES_ACCOUNTS, publicRegistrationEnabled } from '@/lib/public-registration';
 import { Button } from '@/components/ui/Button';
 import { Input } from '@/components/ui/Input';
 import { Alert, AlertDescription } from '@/components/ui/Alert';
@@ -101,10 +102,16 @@ function LoginContent() {
       </form>
 
       <p className="mt-6 text-center text-sm text-muted-foreground">
-        Don&apos;t have an account?{' '}
-        <Link href="/register" className="font-medium text-primary hover:underline underline-offset-4">
-          Register
-        </Link>
+        {publicRegistrationEnabled() ? (
+          <>
+            Don&apos;t have an account?{' '}
+            <Link href="/register" className="font-medium text-primary hover:underline underline-offset-4">
+              Register
+            </Link>
+          </>
+        ) : (
+          ADMIN_CREATES_ACCOUNTS
+        )}
       </p>
     </div>
   );
