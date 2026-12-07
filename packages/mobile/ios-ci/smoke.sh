@@ -631,6 +631,12 @@ offline_owner_flows() {
     skip_flow 20c-second-user "no offline entry was kept"
     skip_flow 20d-owner-returns "no offline entry was kept"
   fi
+  # Flow 20b's second tap on the three-button dialog (see the flow file).
+  if [ -n "$(find "$OUT" -name 'users-03b-first-tap-behind-dialog*.png' 2>/dev/null | head -n 1)" ]; then
+    echo "DIALOG RETRY 20b: NEEDED - the first tap matched the Log Out button behind the dialog; the second tapped the dialog's button"
+  else
+    echo "DIALOG RETRY 20b: not needed (or flow 20b did not reach the dialog)"
+  fi
 }
 
 # 21: an entry saved offline for a pay period closed meanwhile is refused with
