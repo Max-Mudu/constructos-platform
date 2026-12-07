@@ -9,8 +9,9 @@
  *  - deletion: refused without both confirmations, for an active company and
  *    without a backup reference; exports first; deletes only this company's
  *    rows (another company is byte-for-byte unchanged); leaves a tombstone;
- *    deletes only this company's stored files; keeps audit or financial
- *    records only when asked, anonymising the users in that case.
+ *    deletes only this company's stored files; always keeps the audit log
+ *    (the API's database role may not remove audit rows); keeps financial
+ *    records only when asked, anonymising the users, until a second run.
  */
 import { mkdtempSync, readdirSync, readFileSync, rmSync } from 'fs';
 import os from 'os';
@@ -191,18 +192,26 @@ describe('delete', () => {
     const b = await world('del-b');
     await prisma.company.update({ where: { id: a.company.id }, data: { isActive: false } });
     const bBefore = await snapshot(b.company.id);
+    const auditBefore = (await prisma.auditLog.findMany({ where: { companyId: a.company.id }, select: { id: true } })).map((r) => r.id);
+    expect(auditBefore.length).toBeGreaterThan(0);
     const removed: string[] = [];
 
     const res = await cli(['delete', '--company', a.slug, '--out', out, '--backup-reference', 'pg-dump-2026-12-04', '--confirm-delete', a.slug], deps(removed));
     expect(res.code).toBe(EXIT.OK);
     expect(res.text).not.toMatch(/not-shown|hash-del-a-secret/);
+    expect(res.text).toContain(`A tombstone remains: company ${a.company.id}, slug deleted-${a.company.id}.`);
     expect(readdirSync(out)).toHaveLength(1);                                       // the export
 
     for (const spec of [...COMPANY_TABLES, ...CREDENTIAL_TABLES]) {
       const left = JSON.parse((await snapshot(a.company.id))[spec.table]!);
       if (spec.table === 'audit_logs') {
-        expect(left.map((r: { changesAfter: { event: string } }) => r.changesAfter.event).sort())
+        // Kept, every row; the deletion adds its own two. The foreign key
+        // clears the link to the deleted users.
+        type Row = { id: string; userId: string | null; changesAfter: { event?: string } };
+        expect(left.filter((r: Row) => auditBefore.includes(r.id))).toHaveLength(auditBefore.length);
+        expect(left.filter((r: Row) => !auditBefore.includes(r.id)).map((r: Row) => r.changesAfter.event).sort())
           .toEqual(['company_data_deleted', 'company_files_deleted']);
+        expect(left.filter((r: Row) => r.userId !== null)).toEqual([]);
       } else {
         expect([spec.table, left]).toEqual([spec.table, []]);
       }
@@ -216,12 +225,12 @@ describe('delete', () => {
     expect(await snapshot(b.company.id)).toEqual(bBefore);
   });
 
-  it('keeps invoices, budgets and the audit log when asked, and anonymises the users', async () => {
+  it('keeps invoices and budgets when asked, anonymising the users; a second run without it removes them', async () => {
     const a = await world('del-keep');
     await prisma.company.update({ where: { id: a.company.id }, data: { isActive: false } });
 
     const res = await cli(['delete', '--company', a.slug, '--out', out, '--backup-reference', 'snap-2',
-      '--confirm-delete', a.slug, '--retain', 'audit,financial']);
+      '--confirm-delete', a.slug, '--retain', 'financial']);
     expect(res.code).toBe(EXIT.OK);
 
     const invoice = await prisma.invoice.findUniqueOrThrow({ where: { id: a.invoice.id } });
@@ -240,11 +249,26 @@ describe('delete', () => {
     }
     expect(await prisma.passwordResetToken.count({ where: { userId: a.admin.id } })).toBe(0);
     expect((await prisma.company.findUniqueOrThrow({ where: { id: a.company.id } })).name).toBe(a.company.name);
+
+    // When the financial retention period ends: the same command on the tombstone's slug.
+    const tomb = `deleted-${a.company.id}`;
+    const second = await cli(['delete', '--company', tomb, '--out', out, '--backup-reference', 'snap-3', '--confirm-delete', tomb]);
+    expect(second.code).toBe(EXIT.OK);
+    expect(await prisma.invoice.count({ where: { companyId: a.company.id } })).toBe(0);
+    expect(await prisma.invoicePayment.count({ where: { companyId: a.company.id } })).toBe(0);
+    expect(await prisma.budget.count({ where: { companyId: a.company.id } })).toBe(0);
+    expect(await prisma.project.count({ where: { companyId: a.company.id } })).toBe(0);
+    expect(await prisma.user.count({ where: { companyId: a.company.id } })).toBe(0);
+    expect(await prisma.auditLog.count({ where: { companyId: a.company.id, entityType: 'test' } })).toBe(1);
+    expect(await prisma.company.findUniqueOrThrow({ where: { id: a.company.id } })).toMatchObject({ name: 'Deleted company', slug: tomb, isActive: false });
   });
 
-  it('refuses an unknown retention value', async () => {
+  it('refuses an unknown retention value, and "audit" (the audit log is always kept)', async () => {
     const a = await world('del-bad');
-    expect((await cli(['delete', '--company', a.slug, '--out', out, '--backup-reference', 's', '--confirm-delete', a.slug, '--retain', 'everything'])).code)
-      .toBe(EXIT.USAGE);
+    for (const value of ['everything', 'audit', 'audit,financial']) {
+      const res = await cli(['delete', '--company', a.slug, '--out', out, '--backup-reference', 's', '--confirm-delete', a.slug, '--retain', value]);
+      expect([value, res.code]).toEqual([value, EXIT.USAGE]);
+      expect(res.text).toContain('--retain can only be "financial" (the audit log is always kept)');
+    }
   });
 });

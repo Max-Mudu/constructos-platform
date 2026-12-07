@@ -14,14 +14,18 @@
  * exported: password and token hashes, refresh and reset tokens, push tokens.
  *
  * Deletion: one transaction, tables in COMPANY_TABLES order, each limited to
- * the company. What may be kept is a parameter:
- *  - nothing kept (default): only a tombstone remains: the company row with
- *    its name removed, inactive, and one audit row describing the deletion;
- *  - "audit": the company's audit log rows are kept;
+ * the company. The audit log is always kept: the API's database role may add
+ * audit rows but never change or remove them (deploy/db/grants.sql), and they
+ * record the deletion itself. The database owner removes them when their
+ * retention period ends (docs/COMPANY-DATA.md). What else is kept:
+ *  - by default nothing else: a tombstone remains, the company row with its
+ *    name removed and inactive, plus the audit rows (their link to a deleted
+ *    user is cleared by the foreign key);
  *  - "financial": invoices (with lines and payments), budgets (with lines,
  *    cost entries and variation orders) and finance inflows are kept, with
  *    the projects and sites they belong to; the company's users are then
- *    anonymised instead of deleted, because those records name them.
+ *    anonymised instead of deleted, because those records name them. Running
+ *    the deletion again without "financial" removes them later.
  * Stored files are deleted after the database transaction commits.
  */
 import { createWriteStream, WriteStream } from 'fs';
@@ -306,7 +310,8 @@ export async function exportCompanyData(companyId: string, outDir: string, meta:
 
 // ─── Deletion ────────────────────────────────────────────────────────────────
 
-export const RETENTION_OPTIONS = ['audit', 'financial'] as const;
+/** What a deletion may keep besides the audit log, which it always keeps. */
+export const RETENTION_OPTIONS = ['financial'] as const;
 export type Retention = (typeof RETENTION_OPTIONS)[number];
 
 export interface DeleteResult {
@@ -315,10 +320,10 @@ export interface DeleteResult {
   kept:        string[];
 }
 
-/** Which tables a retention policy keeps. */
+/** Which tables a deletion keeps: always the audit log, plus what `retain` names. */
 export function keptTables(retain: Retention[]): string[] {
   return COMPANY_TABLES.filter((s) =>
-    (s.group === 'audit' && retain.includes('audit')) ||
+    s.group === 'audit' ||
     ((s.group === 'financial' || s.group === 'financial-parent') && retain.includes('financial')) ||
     (s.model === 'User' && retain.includes('financial')),
   ).map((s) => s.table);

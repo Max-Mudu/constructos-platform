@@ -1,16 +1,17 @@
 /**
  * Operator commercial administration (scripts/company-admin.ts): list,
- * subscription, suspend / reactivate, invite another company admin.
+ * subscription (with per-active-site pricing, recorded only), suspend /
+ * reactivate, invite another company admin.
  * Same safety rules as create-first-company: the target database is shown
  * and must be confirmed, production needs --confirm-production, every change
  * writes an audit row naming the operator, and nothing secret is printed.
- * Needs the company_subscriptions migration (CI migrates its own database).
+ * Needs the company_subscriptions migrations (CI migrates its own database).
  */
 import { FastifyInstance } from 'fastify';
 import { buildApp } from '../src/server';
 import { prisma } from '../src/utils/prisma';
 import { EXIT, runCompanyAdmin } from '../src/scripts/company-admin';
-import { clearDatabase, createTestCompany } from './helpers/fixtures';
+import { clearDatabase, createTestCompany, createTestProject, createTestSite } from './helpers/fixtures';
 
 let app: FastifyInstance;
 const TARGET = 'db.ops.test:5432/ops_db';
@@ -80,6 +81,7 @@ describe('subscription and list', () => {
     expect(first.code).toBe(EXIT.OK);
     const second = await cli(['subscription', '--company', 'ops-sub', '--plan', 'Standard', '--status', 'past_due', '--period-ends', '2027-01-31']);
     expect(second.code).toBe(EXIT.OK);
+    expect(second.text).toContain('Cleared because left out: --trial-ends, --note.');
 
     const [row] = await prisma.$queryRaw<Array<{ plan: string; status: string; periodEndsOn: Date; trialEndsOn: Date | null }>>`
       SELECT "plan", "status"::text AS "status", "periodEndsOn", "trialEndsOn" FROM "company_subscriptions" WHERE "companyId" = ${company.id}`;
@@ -93,9 +95,63 @@ describe('subscription and list', () => {
 
     const list = await cli(['list'], {}, false);
     expect(list.code).toBe(EXIT.OK);
-    expect(list.text).toMatch(/ops-sub\tactive\tStandard\tpast_due\t2027-01-31\t1\t/);
-    expect(list.text).toMatch(/ops-other\tactive\t-\t-\t-\t1\t/);
+    // slug, status, plan, subscription, period ends, pricing, active sites, price per site, currency, active sites now, users
+    expect(list.text).toMatch(/ops-sub\tactive\tStandard\tpast_due\t2027-01-31\t-\t-\t-\t-\t0\t1\t/);
+    expect(list.text).toMatch(/ops-other\tactive\t-\t-\t-\t-\t-\t-\t-\t0\t1\t/);
     expect(list.text).toContain('2 companies.');
+  });
+
+  it('records per-active-site pricing as data, lists it next to the sites active now, and clears it when left out', async () => {
+    const { company } = await createTestCompany(app, 'ops-price');
+    const project = await createTestProject(company.id, 'Priced project');
+    await createTestSite(company.id, project.id, 'Open site');
+    const closed = await createTestSite(company.id, project.id, 'Closed site');
+    await prisma.jobSite.update({ where: { id: closed.id }, data: { isActive: false } });
+    const read = async () => (await prisma.$queryRaw<Array<Record<string, unknown>>>`
+      SELECT "pricingModel"::text AS "pricingModel", "activeSites", "pricePerSite"::text AS "pricePerSite", "currency"
+      FROM "company_subscriptions" WHERE "companyId" = ${company.id}`)[0];
+
+    const set = await cli(['subscription', '--company', 'ops-price', '--plan', 'Standard', '--status', 'active',
+      '--active-sites', '3', '--price-per-site', '2500.5', '--currency', 'KES']);
+    expect(set.code).toBe(EXIT.OK);
+    expect(set.text).toContain('3 active sites at 2500.50 KES per site');
+    expect(await read()).toEqual({ pricingModel: 'per_active_site', activeSites: 3, pricePerSite: '2500.50', currency: 'KES' });
+
+    const list = await cli(['list'], {}, false);
+    expect(list.text).toMatch(/ops-price\tactive\tStandard\tactive\t-\tper_active_site\t3\t2500\.50\tKES\t1\t1\t/);
+
+    const again = await cli(['subscription', '--company', 'ops-price', '--plan', 'Standard', '--status', 'past_due']);
+    expect(again.code).toBe(EXIT.OK);
+    expect(again.text).toContain('no pricing recorded');
+    expect(again.text).toContain('Cleared because left out: the pricing (--active-sites, --price-per-site, --currency).');
+    expect(await read()).toEqual({ pricingModel: null, activeSites: null, pricePerSite: null, currency: null });
+
+    const audits = await prisma.auditLog.findMany({ where: { companyId: company.id, entityType: 'company_subscription' }, orderBy: { createdAt: 'asc' } });
+    const pricing = { pricingModel: 'per_active_site', activeSites: 3, pricePerSite: '2500.50', currency: 'KES' };
+    expect(audits[0]!.changesAfter).toMatchObject({ ...pricing, operator: 'ops-test' });
+    expect(audits[1]!.changesBefore).toMatchObject(pricing);
+    expect(audits[1]!.changesAfter).toMatchObject({ pricingModel: null, activeSites: null, pricePerSite: null, currency: null });
+  });
+
+  it('refuses incomplete or malformed pricing, writing nothing', async () => {
+    await createTestCompany(app, 'ops-price-bad');
+    const base = ['subscription', '--company', 'ops-price-bad', '--plan', 'P', '--status', 'active'];
+    const cases: Array<[string[], RegExp]> = [
+      [['--active-sites', '3'], /--price-per-site is required for per-active-site pricing[\s\S]*--currency is required/],
+      [['--price-per-site', '100', '--currency', 'KES'], /--active-sites is required for per-active-site pricing/],
+      [['--active-sites', '3', '--price-per-site', '100', '--currency', 'KSH'], /--currency must be an ISO 4217 currency code/],
+      [['--active-sites', '3', '--price-per-site', '100', '--currency', 'kes'], /--currency must be an ISO 4217 currency code/],
+      [['--active-sites', '-1', '--price-per-site', '100', '--currency', 'KES'], /--active-sites must be a whole number/],
+      [['--active-sites', '2.5', '--price-per-site', '100', '--currency', 'KES'], /--active-sites must be a whole number/],
+      [['--active-sites', '3', '--price-per-site', '10.005', '--currency', 'KES'], /--price-per-site must be an amount with at most two decimals/],
+      [['--active-sites', '3', '--price-per-site', '1,000', '--currency', 'KES'], /--price-per-site must be an amount/],
+    ];
+    for (const [extra, message] of cases) {
+      const res = await cli([...base, ...extra]);
+      expect([extra.join(' '), res.code]).toEqual([extra.join(' '), EXIT.USAGE]);
+      expect(res.text).toMatch(message);
+    }
+    expect(await prisma.$queryRaw<unknown[]>`SELECT 1 FROM "company_subscriptions"`).toEqual([]);
   });
 
   it('refuses an unknown status, a bad date and an unknown company, changing nothing', async () => {

@@ -1,16 +1,21 @@
 /**
  * Operator command for commercial administration and data protection. There
  * are no screens for this: it runs in the API service's own environment, like
- * create-first-company, with the same safety rules.
+ * create-first-company, with the same safety rules. Export, deletion and
+ * retention procedure: docs/COMPANY-DATA.md.
  *
  *   node dist/scripts/company-admin.js <command> [options] --operator <name> \
  *     --confirm-database <host:port/name> [--confirm-production]
  *
  * Commands
- *   list                       Companies with status, plan and subscription (read-only).
- *   subscription               Set plan and subscription status:
+ *   list                       Companies with status, plan, subscription and pricing, and
+ *                              how many of their sites are active now (read-only).
+ *   subscription               Set plan, subscription status and pricing (options left out are cleared):
  *       --company <slug> --plan <text> --status trial|active|past_due|cancelled
  *       [--trial-ends YYYY-MM-DD] [--period-ends YYYY-MM-DD] [--cancelled-on YYYY-MM-DD] [--note <text>]
+ *       [--active-sites <n> --price-per-site <amount> --currency <ISO 4217 code>]
+ *                              Per-active-site pricing: the three go together. Recorded only;
+ *                              nothing is computed or charged.
  *   suspend | reactivate       --company <slug> --reason <text>
  *   invite-admin               --company <slug> --email <email> --first-name <n> --last-name <n>
  *                              (the new administrator chooses a password through the setup link)
@@ -18,19 +23,19 @@
  *                              One JSON and one CSV file per table, plus manifest.json listing
  *                              row counts and stored-file keys. Read-only.
  *   delete                     --company <slug> --out <directory> --backup-reference <text>
- *                              --confirm-delete <slug> [--retain audit,financial]
+ *                              --confirm-delete <slug> [--retain financial]
  *
  * Company deletion procedure (also enforced by the command):
  *   1. Suspend the company (`suspend`). Deletion refuses an active company.
  *   2. Take a database backup and keep its reference (file name or snapshot
  *      id); pass it as --backup-reference. It is written to the audit row.
- *   3. Run `delete`. It first exports the company to --out and checks the
- *      export was written, then deletes in one transaction, leaves a
- *      tombstone (the company row without its name, inactive, plus one audit
- *      row) and finally deletes the company's stored files.
- *      --retain keeps the audit log ("audit") and/or invoices, budgets and
- *      finance inflows with their projects and sites ("financial"; the users
- *      are then anonymised, not deleted). Default: keep nothing.
+ *   3. Run `delete`. It first exports the company to --out, then deletes in
+ *      one transaction, leaves a tombstone (the company row without its
+ *      name, inactive) and finally deletes the company's stored files. The
+ *      audit log is always kept: the API's database role cannot remove audit
+ *      rows. --retain financial keeps invoices, budgets and finance inflows
+ *      with their projects and sites (the users are then anonymised, not
+ *      deleted); `delete` run again on the tombstone's slug removes them.
  *   4. Store the export as the retention policy says, then delete it.
  *
  * Safety: every command shows the target database (host:port/name only).
@@ -83,6 +88,11 @@ const STATUSES = ['trial', 'active', 'past_due', 'cancelled'] as const;
 const DATE = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'must be YYYY-MM-DD')
   .refine((v) => !Number.isNaN(Date.parse(`${v}T00:00:00Z`)) && new Date(`${v}T00:00:00Z`).toISOString().startsWith(v), 'is not a real date');
 const text = (max: number) => z.string().trim().min(1, 'must not be empty').max(max, `must be at most ${max} characters`);
+// ISO 4217 codes this runtime knows (KES, USD, ...): refuses "KSH" or "kes".
+const ISO_CURRENCIES = new Set(Intl.supportedValuesOf('currency'));
+const CURRENCY = z.string().refine((v) => /^[A-Z]{3}$/.test(v) && ISO_CURRENCIES.has(v), 'must be an ISO 4217 currency code in capitals, e.g. KES');
+/** Per-active-site pricing: given together, or not at all. */
+const PRICING = ['activeSites', 'pricePerSite', 'currency'] as const;
 
 const COMMON = {
   values:   { '--operator': 'operator', '--confirm-database': 'confirmDatabase' },
@@ -95,11 +105,24 @@ const COMMANDS = {
     values: {
       '--company': 'company', '--plan': 'plan', '--status': 'status', '--trial-ends': 'trialEnds',
       '--period-ends': 'periodEnds', '--cancelled-on': 'cancelledOn', '--note': 'note',
+      '--active-sites': 'activeSites', '--price-per-site': 'pricePerSite', '--currency': 'currency',
     },
     required: ['--company', '--plan', '--status'],
     schema: z.object({
       company: text(255), plan: text(100), status: z.enum(STATUSES),
       trialEnds: DATE.optional(), periodEnds: DATE.optional(), cancelledOn: DATE.optional(), note: text(1000).optional(),
+      activeSites:  z.string().regex(/^\d{1,9}$/, 'must be a whole number, 0 or more').transform(Number).optional(),
+      pricePerSite: z.string().regex(/^\d{1,13}(\.\d{1,2})?$/, 'must be an amount with at most two decimals, e.g. 2500 or 2500.50').optional(),
+      currency:     CURRENCY.optional(),
+    }).superRefine((o, ctx) => {
+      const missing = PRICING.filter((k) => o[k] === undefined);
+      if (missing.length === 0 || missing.length === PRICING.length) return;
+      for (const k of missing) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom, path: [k],
+          message: 'is required for per-active-site pricing: give --active-sites, --price-per-site and --currency together',
+        });
+      }
     }),
   },
   suspend:      { values: { '--company': 'company', '--reason': 'reason' }, required: ['--company', '--reason'], schema: z.object({ company: text(255), reason: text(1000) }) },
@@ -123,7 +146,8 @@ const COMMANDS = {
     schema: z.object({
       company: text(255), out: text(1000), backupReference: text(500), confirmDelete: z.string(),
       retain: z.string().optional().transform((v) => (v ? v.split(',').map((s) => s.trim()) : []))
-        .refine((list) => list.every((r) => (RETENTION_OPTIONS as readonly string[]).includes(r)), `must be a comma list of ${RETENTION_OPTIONS.join(', ')}`),
+        .refine((list) => list.every((r) => (RETENTION_OPTIONS as readonly string[]).includes(r)),
+          `can only be ${RETENTION_OPTIONS.map((r) => `"${r}"`).join(', ')} (the audit log is always kept)`),
     }),
   },
 } as const;
@@ -183,22 +207,41 @@ async function findCompany(slug: string) {
 
 const day = (v: string | undefined) => (v === undefined ? null : v);
 
+interface Pricing { activeSites: number | null; pricePerSite: string | null; currency: string | null }
+const pricingText = (p: Pricing) => (p.activeSites === null
+  ? 'no pricing recorded'
+  : `${p.activeSites} active ${p.activeSites === 1 ? 'site' : 'sites'} at ${p.pricePerSite} ${p.currency} per site`);
+
+/** Fields of `subscription` that a run without their options clears, and those options. */
+const CLEARABLE: Array<[string, string]> = [
+  ['trialEndsOn', '--trial-ends'], ['periodEndsOn', '--period-ends'], ['cancelledOn', '--cancelled-on'], ['note', '--note'],
+  ['pricingModel', 'the pricing (--active-sites, --price-per-site, --currency)'],
+];
+
 async function listCompanies(io: CliIo): Promise<number> {
   const rows = await prisma.$queryRaw<Array<{
     id: string; slug: string; name: string; isActive: boolean; createdAt: Date;
-    plan: string | null; status: string | null; periodEndsOn: Date | null; users: bigint;
+    plan: string | null; status: string | null; periodEndsOn: Date | null;
+    pricingModel: string | null; activeSites: number | null; pricePerSite: string | null; currency: string | null;
+    sitesNow: bigint; users: bigint;
   }>>`
     SELECT c."id", c."slug", c."name", c."isActive", c."createdAt",
            s."plan", s."status"::text AS "status", s."periodEndsOn",
+           s."pricingModel"::text AS "pricingModel", s."activeSites", s."pricePerSite"::text AS "pricePerSite", s."currency",
+           (SELECT count(*) FROM "job_sites" j WHERE j."companyId" = c."id" AND j."isActive") AS "sitesNow",
            (SELECT count(*) FROM "users" u WHERE u."companyId" = c."id") AS "users"
     FROM "companies" c LEFT JOIN "company_subscriptions" s ON s."companyId" = c."id"
     ORDER BY c."createdAt"`;
-  io.out(['slug', 'status', 'plan', 'subscription', 'period ends', 'users', 'created', 'id'].join('\t'));
+  io.out([
+    'slug', 'status', 'plan', 'subscription', 'period ends', 'pricing', 'active sites', 'price per site', 'currency',
+    'active sites now', 'users', 'created', 'id',
+  ].join('\t'));
   for (const r of rows) {
     io.out([
       r.slug, r.isActive ? 'active' : 'suspended', r.plan ?? '-', r.status ?? '-',
-      r.periodEndsOn ? r.periodEndsOn.toISOString().slice(0, 10) : '-', String(r.users),
-      r.createdAt.toISOString().slice(0, 10), r.id,
+      r.periodEndsOn ? r.periodEndsOn.toISOString().slice(0, 10) : '-',
+      r.pricingModel ?? '-', r.activeSites === null ? '-' : String(r.activeSites), r.pricePerSite ?? '-', r.currency ?? '-',
+      String(r.sitesNow), String(r.users), r.createdAt.toISOString().slice(0, 10), r.id,
     ].join('\t'));
   }
   io.out(`${rows.length} ${rows.length === 1 ? 'company' : 'companies'}.`);
@@ -207,37 +250,53 @@ async function listCompanies(io: CliIo): Promise<number> {
 
 async function setSubscription(o: Record<string, unknown>, c: Common, io: CliIo): Promise<number> {
   const company = await findCompany(o.company as string);
+  const perSite = o.activeSites !== undefined;
   const next = {
     plan: o.plan as string, status: o.status as string,
     trialEndsOn: day(o.trialEnds as string | undefined), periodEndsOn: day(o.periodEnds as string | undefined),
     cancelledOn: day(o.cancelledOn as string | undefined), note: (o.note as string | undefined) ?? null,
+    pricingModel: perSite ? 'per_active_site' : null,
+    activeSites:  perSite ? (o.activeSites as number) : null,
+    pricePerSite: perSite ? new Prisma.Decimal(o.pricePerSite as string).toFixed(2) : null,
+    currency:     perSite ? (o.currency as string) : null,
   };
   if (c.dryRun) {
-    io.out(`Dry run: would set ${company.slug} to plan "${next.plan}", status ${next.status}. Nothing was written.`);
+    io.out(`Dry run: would set ${company.slug} to plan "${next.plan}", status ${next.status}, ${pricingText(next)}. Nothing was written.`);
     return EXIT.OK;
   }
-  await prisma.$transaction(async (tx) => {
+  const b = await prisma.$transaction(async (tx) => {
     const before = await tx.$queryRaw<Array<Record<string, unknown>>>`
-      SELECT "plan", "status"::text AS "status", "trialEndsOn", "periodEndsOn", "cancelledOn", "note"
+      SELECT "plan", "status"::text AS "status", "trialEndsOn", "periodEndsOn", "cancelledOn", "note",
+             "pricingModel"::text AS "pricingModel", "activeSites", "pricePerSite"::text AS "pricePerSite", "currency"
       FROM "company_subscriptions" WHERE "companyId" = ${company.id} FOR UPDATE`;
     await tx.$executeRaw`
-      INSERT INTO "company_subscriptions" ("companyId", "plan", "status", "trialEndsOn", "periodEndsOn", "cancelledOn", "note", "updatedAt")
+      INSERT INTO "company_subscriptions" ("companyId", "plan", "status", "trialEndsOn", "periodEndsOn", "cancelledOn", "note",
+                                           "pricingModel", "activeSites", "pricePerSite", "currency", "updatedAt")
       VALUES (${company.id}, ${next.plan}, ${next.status}::"CompanySubscriptionStatus", ${next.trialEndsOn}::date,
-              ${next.periodEndsOn}::date, ${next.cancelledOn}::date, ${next.note}, now() AT TIME ZONE 'UTC')
+              ${next.periodEndsOn}::date, ${next.cancelledOn}::date, ${next.note},
+              ${next.pricingModel}::"CompanyPricingModel", ${next.activeSites}::integer, ${next.pricePerSite}::numeric,
+              ${next.currency}, now() AT TIME ZONE 'UTC')
       ON CONFLICT ("companyId") DO UPDATE SET
         "plan" = EXCLUDED."plan", "status" = EXCLUDED."status", "trialEndsOn" = EXCLUDED."trialEndsOn",
         "periodEndsOn" = EXCLUDED."periodEndsOn", "cancelledOn" = EXCLUDED."cancelledOn", "note" = EXCLUDED."note",
+        "pricingModel" = EXCLUDED."pricingModel", "activeSites" = EXCLUDED."activeSites",
+        "pricePerSite" = EXCLUDED."pricePerSite", "currency" = EXCLUDED."currency",
         "updatedAt" = EXCLUDED."updatedAt"`;
-    const b = before[0];
+    const row = before[0];
     await tx.auditLog.create({
       data: {
-        companyId: company.id, action: b ? 'update' : 'create', entityType: 'company_subscription', entityId: company.id,
-        changesBefore: b ? JSON.parse(JSON.stringify(b)) : Prisma.JsonNull,
+        companyId: company.id, action: row ? 'update' : 'create', entityType: 'company_subscription', entityId: company.id,
+        changesBefore: row ? JSON.parse(JSON.stringify(row)) : Prisma.JsonNull,
         changesAfter:  { event: 'subscription_set', ...next, operator: c.operator, source: SOURCE },
       },
     });
+    return row;
   });
-  io.out(`Subscription of ${company.slug}: plan "${next.plan}", status ${next.status}.`);
+  io.out(`Subscription of ${company.slug}: plan "${next.plan}", status ${next.status}, ${pricingText(next)}.`);
+  const cleared = b ? CLEARABLE.filter(([k]) => b[k] !== null && (next as Record<string, unknown>)[k] === null).map(([, flag]) => flag) : [];
+  if (cleared.length > 0) {
+    io.out(`Cleared because left out: ${cleared.join(', ')}. The earlier values are in the audit log.`);
+  }
   if (next.status === 'cancelled' && company.isActive) {
     io.out('The company is still active. Suspend it when its access should end.');
   }
@@ -328,8 +387,8 @@ async function deleteCommand(o: Record<string, unknown>, c: Common, io: CliIo, d
   }
   const retain = o.retain as Retention[];
   if (c.dryRun) {
-    io.out(`Dry run: would export ${company.slug} to ${o.out as string}, then delete its data` +
-      `${retain.length ? ` keeping ${retain.join(' and ')}` : ''} and its stored files. Nothing was written.`);
+    io.out(`Dry run: would export ${company.slug} to ${o.out as string}, then delete its data (keeping the audit log` +
+      `${retain.includes('financial') ? ' and the financial records' : ''}) and its stored files. Nothing was written.`);
     return EXIT.OK;
   }
 
@@ -342,7 +401,7 @@ async function deleteCommand(o: Record<string, unknown>, c: Common, io: CliIo, d
   });
   const total = Object.values(result.deleted).reduce((n, x) => n + x, 0);
   io.out(`Deleted ${total} rows of ${company.slug}${result.kept.length ? `; kept: ${result.kept.join(', ')}` : ''}` +
-    `${result.anonymisedUsers ? `; ${result.anonymisedUsers} users anonymised` : ''}. A tombstone remains.`);
+    `${result.anonymisedUsers ? `; ${result.anonymisedUsers} users anonymised` : ''}. A tombstone remains: company ${company.id}, slug deleted-${company.id}.`);
 
   const failed: StoredFile[] = [];
   for (const f of exported.files) {

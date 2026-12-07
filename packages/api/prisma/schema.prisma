@@ -18,6 +18,11 @@ enum CompanySubscriptionStatus {
   cancelled
 }
 
+// How the agreed price is expressed. Recorded only: nothing is computed or charged.
+enum CompanyPricingModel {
+  per_active_site
+}
+
 model CompanySubscription {
   companyId    String                    @id
   plan         String
@@ -26,6 +31,12 @@ model CompanySubscription {
   periodEndsOn DateTime?                 @db.Date
   cancelledOn  DateTime?                 @db.Date
   note         String?
+  // per_active_site: the agreed number of active sites and the price per
+  // site, in an ISO 4217 currency. The four are set together, or none is.
+  pricingModel CompanyPricingModel?
+  activeSites  Int?
+  pricePerSite Decimal?                  @db.Decimal(15, 2)
+  currency     String?
   updatedAt    DateTime                  @default(now())
 
   company Company @relation(fields: [companyId], references: [id])
