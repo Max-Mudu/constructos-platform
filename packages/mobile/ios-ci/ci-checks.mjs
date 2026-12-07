@@ -582,7 +582,10 @@ const commands = {
         projectId: fx.projectId, invoiceNumber, vendorName: 'CI Vendor', vendorType: 'supplier',
         issueDate: fx.date, dueDate: due, subtotal: total, totalAmount: total, currency,
       }, `create ${invoiceNumber}`);
-      await post(`/${invoice.id}/approve`, {}, `approve ${invoiceNumber}`);
+      // An approval names the version the approver reviewed (PR 116): the
+      // invoice's updatedAt as GET returns it, as the web and app send it.
+      const { invoice: reviewed } = await get(`/invoices/${invoice.id}`, admin, `open ${invoiceNumber}`);
+      await post(`/${invoice.id}/approve`, { version: reviewed.updatedAt }, `approve ${invoiceNumber}`);
       if (paid) {
         await post(`/${invoice.id}/payments`, { amount: paid, paymentDate: fx.date, method: 'bank_transfer' }, `pay ${invoiceNumber}`);
         await post(`/${invoice.id}/dispute`, { notes: 'iOS CI flow 22' }, `dispute ${invoiceNumber}`);
