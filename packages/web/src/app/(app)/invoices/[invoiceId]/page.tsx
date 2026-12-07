@@ -223,6 +223,8 @@ export default function InvoiceDetailPage() {
       setInvoice(updated);
     } catch (e) {
       setActError(e instanceof ApiError ? e.message : 'Action failed');
+      // 409: the invoice changed meanwhile; show the current one with the message.
+      if (e instanceof ApiError && e.status === 409) load();
     } finally {
       setActing(false);
     }
@@ -304,7 +306,7 @@ export default function InvoiceDetailPage() {
               </Button>
             )}
             {canApprove && (
-              <Button onClick={() => doAction(() => invoiceApi.approve(invoiceId))} disabled={acting}>
+              <Button onClick={() => doAction(() => invoiceApi.approve(invoiceId, invoice.updatedAt))} disabled={acting}>
                 <CheckCircle2 className="h-4 w-4 mr-1" /> Approve
               </Button>
             )}

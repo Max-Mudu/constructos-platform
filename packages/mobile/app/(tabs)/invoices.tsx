@@ -183,10 +183,13 @@ function InvoiceDetail({
     setActionLoading(true);
     setActionError(null);
     try {
-      const updated = await invoicesApi.approve(invoiceId);
+      const updated = await invoicesApi.approve(invoiceId, invoice?.updatedAt ?? '');
       setInvoice(updated);
-    } catch {
-      setActionError('Failed to approve invoice');
+    } catch (err) {
+      const res = (err as { response?: { status?: number; data?: { error?: string } } }).response;
+      setActionError(res?.data?.error ?? 'Failed to approve invoice');
+      // 409: the invoice changed since it was opened; show the current one.
+      if (res?.status === 409) await load();
     } finally {
       setActionLoading(false);
     }

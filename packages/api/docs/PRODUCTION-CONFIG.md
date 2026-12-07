@@ -242,7 +242,7 @@ Work through this in order for each Railway environment (QA first, then producti
 ### 8.1 Service and build
 
 - [ ] The service builds `packages/api`: build command `npm run build` (`prisma generate && tsc`), start command `npm start`.
-- [ ] `npm start` runs `prisma migrate deploy && node dist/server.js`, so **migrations are applied before the server starts**, on every deploy. Do not also run `prisma migrate dev` or `prisma db push` against a hosted database.
+- [ ] `npm start` runs `node dist/server.js` only. **Migrations are a separate step before the new code starts**: a pre-deploy command `npx prisma migrate deploy`, or `deploy/deploy.sh` on a server of your own (`docs/VPS-DEPLOYMENT.md`). Do not also run `prisma migrate dev` or `prisma db push` against a hosted database.
 - [ ] `DATABASE_URL` comes from the linked Railway Postgres service, using the private (internal) URL. Enable database backups **before** the first deploy, because the first `migrate deploy` creates the whole schema.
 - [ ] Before each deploy that adds migrations, read the new files in `prisma/migrations/` and take a manual database backup if any of them drops or rewrites data.
 - [ ] Health check path: **`/health`** (at the root, not under `/api/v1`). It runs `SELECT 1` and returns `200 {"status":"ok"}`, or `503` when the database is unreachable. Set it as the Railway health check so a deploy that cannot reach the database is not promoted.

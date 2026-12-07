@@ -257,6 +257,26 @@ export const authApi = {
     }),
 };
 
+// ─── Pay-period lock ─────────────────────────────────────────────────────────
+// Close: company admin / finance officer. Reopen: company admin, reason required.
+
+export const payPeriodLockApi = {
+  get: () =>
+    request<{ lock: import('./pay-period-lock').PayPeriodLock }>('/pay-period-lock'),
+
+  close: (data: { lockedThrough: string; reason?: string }) =>
+    request<{ lock: import('./pay-period-lock').PayPeriodLock }>('/pay-period-lock/close', {
+      method: 'POST',
+      body: JSON.stringify(data),
+    }),
+
+  reopen: (data: { lockedThrough: string | null; reason: string }) =>
+    request<{ lock: import('./pay-period-lock').PayPeriodLock }>('/pay-period-lock/reopen', {
+      method: 'POST',
+      body: JSON.stringify(data),
+    }),
+};
+
 // ─── Company ─────────────────────────────────────────────────────────────────
 
 export const companyApi = {
@@ -1341,8 +1361,9 @@ export const invoiceApi = {
   submit: (invoiceId: string) =>
     request<{ invoice: import('./types').Invoice }>(`/invoices/${invoiceId}/submit`, { method: 'POST' }),
 
-  approve: (invoiceId: string) =>
-    request<{ invoice: import('./types').Invoice }>(`/invoices/${invoiceId}/approve`, { method: 'POST' }),
+  /** version: the invoice's updatedAt as shown to the approver. */
+  approve: (invoiceId: string, version: string) =>
+    request<{ invoice: import('./types').Invoice }>(`/invoices/${invoiceId}/approve`, { method: 'POST', body: JSON.stringify({ version }) }),
 
   dispute: (invoiceId: string, notes?: string) =>
     request<{ invoice: import('./types').Invoice }>(`/invoices/${invoiceId}/dispute`, {

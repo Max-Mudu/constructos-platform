@@ -5,6 +5,7 @@ import { useRouter } from 'next/navigation';
 import Link from 'next/link';
 import { authApi, ApiError } from '@/lib/api';
 import { useAuthStore } from '@/store/auth.store';
+import { ADMIN_CREATES_ACCOUNTS, publicRegistrationEnabled } from '@/lib/public-registration';
 import { Button } from '@/components/ui/Button';
 import { Input } from '@/components/ui/Input';
 import { Select } from '@/components/ui/Select';
@@ -21,7 +22,7 @@ const CURRENCIES = [
   { value: 'GHS', label: 'GHS — Ghanaian Cedi' },
 ];
 
-export default function RegisterPage() {
+function RegisterForm() {
   const router = useRouter();
   const { setAuth } = useAuthStore();
 
@@ -160,4 +161,23 @@ export default function RegisterPage() {
       </p>
     </div>
   );
+}
+
+/** Public sign-up is off (production): say who creates accounts and lead back to sign in. */
+function RegistrationClosed() {
+  return (
+    <div className="rounded-xl border border-border bg-card p-8 shadow-sm">
+      <h2 className="text-lg font-semibold tracking-tight text-foreground">New to ConstructOS?</h2>
+      <p className="text-sm text-muted-foreground mt-1">{ADMIN_CREATES_ACCOUNTS}</p>
+      <p className="mt-6 text-center text-sm">
+        <Link href="/login" className="font-medium text-primary hover:underline underline-offset-4">
+          Back to sign in
+        </Link>
+      </p>
+    </div>
+  );
+}
+
+export default function RegisterPage() {
+  return publicRegistrationEnabled() ? <RegisterForm /> : <RegistrationClosed />;
 }

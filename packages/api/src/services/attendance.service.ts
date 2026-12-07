@@ -1,9 +1,37 @@
 import { AttendanceStatus, Prisma } from '@prisma/client';
 import { prisma } from '../utils/prisma';
-import { NotFoundError, ForbiddenError, ValidationError } from '../utils/errors';
+import { AppError, NotFoundError, ForbiddenError, ValidationError } from '../utils/errors';
 import { RequestUser } from '../types';
 import { getAccessibleSiteIds } from '../middleware/requireProjectAccess';
+import { assertPayPeriodOpen, withPayPeriodOpen } from './pay-period-lock.service';
+import { companyToday } from '../utils/company-date';
 import { assertWorkerActive, lockBookableWorkerOnSite, lockWorkerForBooking } from './worker-booking';
+
+/**
+ * One attendance record per worker, site and day (unique index). A second
+ * create for the same day, including a replay of a create whose answer was
+ * lost, is a conflict the caller can act on: not a permission error and not a
+ * server error.
+ */
+export class AttendanceExistsError extends AppError {
+  constructor() {
+    super(409, 'Attendance record already exists for this worker on this date', 'ATTENDANCE_EXISTS');
+  }
+}
+
+function isUniqueViolation(err: unknown): boolean {
+  return err instanceof Prisma.PrismaClientKnownRequestError && err.code === 'P2002';
+}
+
+/**
+ * A create that commits in between the duplicate check and this insert is
+ * caught by the unique index. The transaction is already aborted then, so
+ * this only maps the error; nothing else runs on tx after it.
+ */
+function rethrowDuplicate(err: unknown): never {
+  if (isUniqueViolation(err)) throw new AttendanceExistsError();
+  throw err;
+}
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 
@@ -167,6 +195,8 @@ export async function createAttendanceRecord(
   // The worker's status is checked with the worker row locked, in the same
   // transaction as the new record and its audit row (see worker-booking.ts).
   return prisma.$transaction(async (tx) => {
+    // Refused when the record's date is in a closed pay period.
+    await assertPayPeriodOpen(tx, actor.companyId, [new Date(input.date)]);
     await lockBookableWorkerOnSite(tx, {
       workerId: input.workerId, siteId, projectId, companyId: actor.companyId,
     });
@@ -179,9 +209,7 @@ export async function createAttendanceRecord(
         date: new Date(input.date),
       },
     });
-    if (existing) {
-      throw new ForbiddenError('Attendance record already exists for this worker on this date');
-    }
+    if (existing) throw new AttendanceExistsError();
 
     const record = await tx.attendanceRecord.create({
       data: {
@@ -197,7 +225,7 @@ export async function createAttendanceRecord(
         notes:        input.notes        ?? null,
       },
       select: RECORD_SELECT,
-    });
+    }).catch(rethrowDuplicate);
 
     await tx.auditLog.create({
       data: {
@@ -239,6 +267,9 @@ export async function updateAttendanceRecord(
       where: { id: recordId },
       select: RECORD_SELECT,
     });
+
+    // A record in a closed pay period cannot be edited.
+    await assertPayPeriodOpen(tx, actor.companyId, [before.date]);
 
     // Only a request that changes a time is checked, so a status or notes
     // correction still works on an older record whose stored times are out
@@ -293,7 +324,8 @@ export async function deleteAttendanceRecord(
   });
   if (!record) throw new NotFoundError('Attendance record');
 
-  await prisma.attendanceRecord.delete({ where: { id: recordId } });
+  // A record in a closed pay period cannot be deleted.
+  await withPayPeriodOpen(actor.companyId, [record.date], (tx) => tx.attendanceRecord.delete({ where: { id: recordId } }));
 
   await prisma.auditLog.create({
     data: {
@@ -326,15 +358,17 @@ export async function selfAttendance(
   input: { checkInTime?: string; notes?: string },
   actor: RequestUser,
 ) {
-  // Date: today (server date)
-  const today = new Date();
-  today.setHours(0, 0, 0, 0);
+  // Date: today in the company's time zone, whatever the server's is.
+  const today = await companyToday(prisma, actor.companyId);
   const tomorrow = new Date(today);
-  tomorrow.setDate(tomorrow.getDate() + 1);
+  tomorrow.setUTCDate(tomorrow.getUTCDate() + 1);
 
   // The worker row is locked while its status is checked and today's record
   // is written; the write and its audit row commit together.
   return prisma.$transaction(async (tx) => {
+    // Checked like every other attendance write.
+    await assertPayPeriodOpen(tx, actor.companyId, [today]);
+
     // Find the worker record linked to this user account
     const worker = await lockWorkerForBooking(tx, { userId: actor.id, companyId: actor.companyId });
     if (!worker) {
@@ -409,7 +443,7 @@ export async function selfAttendance(
         notes:        input.notes       ?? null,
       },
       select: RECORD_SELECT,
-    });
+    }).catch(rethrowDuplicate);
 
     await tx.auditLog.create({
       data: {

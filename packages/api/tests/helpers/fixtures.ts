@@ -1,7 +1,7 @@
 import { FastifyInstance } from 'fastify';
 import { prisma } from '../../src/utils/prisma';
 import { hashPassword } from '../../src/utils/hash';
-import { UserRole } from '@prisma/client';
+import { PrismaClient, UserRole } from '@prisma/client';
 import { emptyContent } from '../../src/services/daily-report/content.schema';
 
 /** Unique suffix for fixture identifiers: Date.now() alone collides when fixtures are created within the same millisecond. */
@@ -558,9 +558,41 @@ export async function createTestScheduleTask(
  *   user              → company
  *   company           → (root)
  */
+/**
+ * Audit history is append-only for the application role in production
+ * (deploy/db/grants.sql): it may add audit rows but not remove them. To run the
+ * suite as that role, set TEST_CLEANUP_DATABASE_URL to the owner connection of
+ * the SAME test database; only the audit rows are then removed through it.
+ * Unset (the normal case), everything uses the test connection as before.
+ */
+let auditCleanupClient: PrismaClient | undefined;
+function auditCleanup(): PrismaClient {
+  const raw = process.env['TEST_CLEANUP_DATABASE_URL'];
+  if (!raw) return prisma;
+  if (!auditCleanupClient) {
+    const target = new URL(process.env['DATABASE_URL'] ?? '');
+    const cleanup = new URL(raw);
+    // DATABASE_URL was checked by tests/setup.ts; the cleanup connection must
+    // reach exactly the same server and database.
+    if (cleanup.hostname !== target.hostname || cleanup.port !== target.port || cleanup.pathname !== target.pathname) {
+      throw new Error('TEST_CLEANUP_DATABASE_URL must point at the same host, port and database as the test database');
+    }
+    auditCleanupClient = new PrismaClient({ datasources: { db: { url: raw } } });
+  }
+  return auditCleanupClient;
+}
+
 export async function clearDatabase(): Promise<void> {
   // Leaf-level dependents first
-  await prisma.auditLog.deleteMany();
+  const auditDb = auditCleanup();
+  await auditDb.auditLog.deleteMany();
+  // A separate client per test file would otherwise keep its connections open.
+  if (auditDb !== prisma) await auditDb.$disconnect();
+  // pay_period_locks references companies and users. Raw SQL (no generated
+  // model needed); skipped on a database the migration has not reached yet.
+  await prisma.$executeRawUnsafe(
+    `DO $$ BEGIN IF to_regclass('public.pay_period_locks') IS NOT NULL THEN DELETE FROM "pay_period_locks"; END IF; END $$;`,
+  );
   await prisma.notificationPreference.deleteMany();
   await prisma.notification.deleteMany();
   // Daily reports reference company, project, job site and users (RESTRICT);

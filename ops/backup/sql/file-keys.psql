@@ -1,0 +1,39 @@
+-- Every stored-file reference in the database, read-only:
+--   <table> <column> <key> <size in the row or empty> <sha256 in the row or empty>
+-- Columns are found by name, so a new table with a "fileKey" column is included without a change
+-- here. Link columns (…Url) count only when they point at /uploads/<key>. JSON columns are
+-- searched for "fileKey" at any depth, except in audit_logs, which also describes deleted files.
+\ir settings.psql
+BEGIN TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY;
+
+WITH cols AS (
+  SELECT n.nspname, c.relname, c.oid, a.attname, a.atttypid
+  FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+  JOIN pg_attribute a ON a.attrelid = c.oid AND a.attnum > 0 AND NOT a.attisdropped
+  WHERE n.nspname = :'schema' AND c.relkind IN ('r', 'p') AND NOT c.relispartition AND c.relname <> 'audit_logs'
+), extra AS (
+  SELECT oid,
+    coalesce(max(CASE WHEN attname = 'fileSizeBytes' THEN 't."fileSizeBytes"::text' END), '''''') AS size_expr,
+    coalesce(max(CASE WHEN attname = 'sha256' THEN 't.sha256' END), '''''') AS sha_expr
+  FROM cols GROUP BY oid
+)
+SELECT CASE
+  WHEN cols.atttypid IN ('json'::regtype, 'jsonb'::regtype) THEN format(
+    'SELECT DISTINCT %L, %L, j.v #>> ''{}'', '''', '''' FROM %I.%I AS t, LATERAL jsonb_path_query(t.%I::jsonb, ''strict $.**.fileKey'', ''{}'', true) AS j(v) WHERE jsonb_typeof(j.v) = ''string'' ORDER BY 3',
+    relname, attname, nspname, relname, attname)
+  WHEN attname ~* 'url$' THEN format(
+    'SELECT DISTINCT %L, %L, substr(t.%I, 10), %s, '''' FROM %I.%I AS t WHERE t.%I LIKE ''/uploads/_%%'' ORDER BY 3',
+    relname, attname, attname, size_expr, nspname, relname, attname)
+  ELSE format(
+    'SELECT DISTINCT %L, %L, t.%I, %s, %s FROM %I.%I AS t WHERE coalesce(t.%I, '''') <> '''' ORDER BY 3',
+    relname, attname, attname,
+    CASE WHEN attname = 'fileKey' THEN size_expr ELSE '''''' END,
+    CASE WHEN attname = 'fileKey' THEN sha_expr ELSE '''''' END,
+    nspname, relname, attname)
+  END
+FROM cols JOIN extra USING (oid)
+WHERE atttypid IN ('json'::regtype, 'jsonb'::regtype)
+   OR (atttypid IN ('text'::regtype, 'varchar'::regtype)
+       AND attname ~* '((file|logo|photo|image|picture|pdf|document|attachment|signature|storage|object)_?key|url)$')
+ORDER BY relname COLLATE "C", attname COLLATE "C" \gexec
+COMMIT;
