@@ -69,7 +69,7 @@ When a user reports a problem, run through this checklist in order:
 ### 2c. "I submitted something and it disappeared"
 
 1. The record may exist but be in a draft or inactive state. Check the list filters in the app, then the relevant table read-only.
-2. If on mobile and offline at the time: check whether the offline queue flushed (see §9).
+2. If on mobile and offline at the time: ask the user to open Labour or Attendance, where entries still waiting or not synced are shown (see §4, "Offline actions didn't sync").
 3. If a delivery/drawing/instruction upload was involved: see §15.
 
 ### 2d. "App is completely down"
@@ -136,9 +136,9 @@ When a user reports a web error, the `error.tsx` boundary shows a **digest** cod
 In the pilot, two actions work offline: **recording attendance (supervisor)** and **creating a labour entry**. Worker self check-in is not part of the pilot. All other actions require connectivity at the time of submission.
 
 Offline sync happens automatically when connectivity resumes. If it did not:
-1. Ask the user to open the Labour or Attendance screen and tap **Sync now**, or to close and reopen the app. Waiting and failed entries are listed there. An entry marked "Not synced" shows the reason, with **Retry** and **Dismiss**. Dismiss removes it for good.
+1. Ask the user to open the Labour or Attendance screen and tap **Sync now**, or to close and reopen the app. That screen shows how many entries are waiting and lists each one that failed. An entry marked "Not synced" shows the reason, with **Retry** and **Dismiss**. Dismiss asks for confirmation, then removes the entry for good.
 2. If still stuck: logging out does **not** delete unsynced entries. **Log Out** keeps them on that phone, and they are sent only when the same user signs in again on the same phone. Only **Delete them**, confirmed a second time, removes them. Ask the user not to uninstall the app or clear its data: that deletes everything waiting. If it is still stuck after signing in again, write the entries down (worker, date, times or hours) and ask the developer.
-   - To clean a shared phone, logging out is not enough. Entries of other accounts, entries saved by an old app version without a user, and files that could not be read stay on the phone and are only counted on screen. Make sure nobody has entries waiting, then uninstall the app.
+   - To clean a shared phone, logging out is not enough: entries of other accounts stay on the phone and are only counted on screen. Ask each user of the phone to sign in and sync, then uninstall the app. If the screen says entries were saved by a previous version of the app, or that some entries could not be read, do not uninstall: the app keeps those entries and never sends them or gives them to another user, and uninstalling would delete them. Report the phone to the developer instead.
 3. If the same record was submitted twice (once offline, once online), the API answers 409 and only one record is stored. The app marks the entry as synced if the stored record is the same user's with the same details. Otherwise it shows "Not synced" with the reason: compare it with the list, then dismiss it or correct the stored record.
 
 ---
@@ -242,7 +242,7 @@ Inventory quantities are computed from `inventory_transactions`. To investigate:
 
 ### Attendance record submitted twice
 
-If a supervisor or worker accidentally submits attendance twice for the same person/day, the API will return a `P2002` conflict error. Only one record is stored. Verify on the Attendance page for that date.
+If a supervisor or worker accidentally submits attendance twice for the same person, site and day, the API refuses the second one with a 409 conflict ("Attendance record already exists for this worker on this date", code `ATTENDANCE_EXISTS`), also when both arrive at the same moment. Only one record is stored. Verify on the Attendance page for that date. A second labour entry for the same worker, site and day is refused the same way (code `LABOUR_ENTRY_EXISTS`).
 
 To correct a wrong attendance record (e.g. wrong status):
 1. Open the Attendance page for the site and date, with an account that may correct records.
@@ -443,7 +443,7 @@ These are the error messages users will see and what they mean:
 | User can't log in, password needs reset | User uses "Forgot password" (§6) |
 | Wrong data in a record | Correct it in the app; otherwise ask the developer ("Data access rule") |
 | File/photo missing after redeploy | Not expected — check storage settings (§15) |
-| Offline action didn't sync | Ask user to restart app; check logs (§4) |
+| Offline action didn't sync | Ask the user to tap Sync now on Labour or Attendance, or to restart the app; do not let them log out with "Delete them" or uninstall (§4) |
 | Deploy failed, old version still running | Fix migration or code issue, redeploy |
 | Database unreachable (503) | Check Railway PostgreSQL service; Railway support if service is down |
 | All data lost / catastrophic failure | Restore from backup (§13); Railway support if database itself is gone |
