@@ -47,6 +47,7 @@ Leave `ALLOW_PUBLIC_REGISTRATION`, `SSE_ENABLED`, `CI` and `PORT` unset. The `AW
 | Variable | Required | Notes |
 |---|---|---|
 | `NEXT_PUBLIC_API_URL` | Yes | The API's public https URL, for example `https://api.example.com`: no trailing slash, no `/api/v1`. It is built into the web app, so set it **before** the build; changing it needs a redeploy. |
+| `NEXT_PUBLIC_ALLOW_PUBLIC_REGISTRATION` | No | Leave it unset in production. Only the exact value `true` shows the Register link on the sign-in page and the sign-up form on `/register`; otherwise both say "Contact your company administrator to create an account." Keep it in step with the API's `ALLOW_PUBLIC_REGISTRATION`. Built in at build time, like `NEXT_PUBLIC_API_URL`. |
 
 ### Android build (EAS)
 
@@ -106,7 +107,7 @@ Work through this in order.
 
 ## First company and administrator
 
-Production has no public sign-up: `ALLOW_PUBLIC_REGISTRATION` is off, so `POST /api/v1/auth/register` answers 403 and the web `/register` page cannot create an account. Do not turn it on. The company and its first administrator are created by an operator with a one-off command that ships with the API build (`packages/api/src/scripts/create-first-company.ts`, compiled to `dist/scripts/create-first-company.js`).
+Production has no public sign-up: `ALLOW_PUBLIC_REGISTRATION` is off, so `POST /api/v1/auth/register` answers 403, and the web app, built without `NEXT_PUBLIC_ALLOW_PUBLIC_REGISTRATION`, shows no Register link and no sign-up form. Do not turn either on. The company and its first administrator are created by an operator with a one-off command that ships with the API build (`packages/api/src/scripts/create-first-company.ts`, compiled to `dist/scripts/create-first-company.js`).
 
 Before running it:
 
