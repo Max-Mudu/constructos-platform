@@ -2,16 +2,25 @@
 # app's included. Before this flow smoke.sh reset the site supervisor's
 # password the way the web "Forgot password" page does (reset-password) to a
 # new generated one (NEW_PASSWORD, masked; never printed).
-# The app is open on Home from flow 16. Opening a tab it has not loaded yet
-# is refused and the app must return to the login screen. The old password is
-# then refused with the API's own message; the new one signs in. Last, the
-# supervisor logs out and the restarted app must stay on the login screen.
+# The app was left open on Home by flow 16. Its next request is refused and
+# the app must return to the login screen. As in flow 16, its 5-second
+# reconnect to the live updates (GET /events) usually makes that request
+# before this flow starts; if not, opening a tab it has not loaded yet does.
+# smoke.sh checks the API log for the app's refused refresh (refreshed
+# --refused yes). The old password is then refused with the API's own
+# message; the new one signs in. Last, the supervisor logs out and the
+# restarted app must stay on the login screen.
 # Also checked on the way: the login screen's "Forgot password?" link, which
 # in this build (no web address configured) explains whom to ask.
 appId: com.constructos.app
 ---
-- assertVisible: "Home, tab.*"
-- tapOn: "Schedule, tab.*"
+- runFlow:
+    when:
+      visible: "Schedule, tab.*"
+    commands:
+      - tapOn:
+          text: "Schedule, tab.*"
+          optional: true
 - extendedWaitUntil:
     visible: "Welcome back"
     timeout: 45000
