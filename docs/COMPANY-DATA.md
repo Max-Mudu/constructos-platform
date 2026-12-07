@@ -8,7 +8,7 @@ On the server it runs in the API container, like `create-first-company` ([VPS-DE
 docker exec constructos-api node dist/scripts/company-admin.js
 ```
 
-Every command prints the target database (`host:port/name`). Every command except `list` also needs `--operator <your name>` (written to the audit log), `--confirm-database <the target as printed>` and, in production, `--confirm-production`. They are left out of the examples. `--dry-run` checks the request and writes nothing. Find the company's slug and id with `company-admin list`.
+Every command prints the target database (`host:port/name`). Every command except `list` also needs `--operator <your name>` (written to the audit log) and `--confirm-database <the target as printed>`; in production every command needs `--confirm-production`. They are left out of the examples. `--dry-run` checks the request and writes nothing. Find the company's slug and id with `company-admin list`.
 
 The container's file system is read-only except `/tmp`, which is in memory and emptied when the container restarts. Write exports there, copy them out at once, then remove them:
 
