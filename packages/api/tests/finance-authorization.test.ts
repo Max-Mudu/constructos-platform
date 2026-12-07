@@ -350,7 +350,8 @@ describe('GET /dashboard — money fields', () => {
       expect(res.statusCode).toBe(200);
       const { stats } = res.json();
       expect(stats.invoices.totalValue).toBe(3000);
-      expect(stats.invoices.outstanding).toBe(3000);
+      // Both fixture invoices are drafts, which are not owed.
+      expect(stats.invoices.outstanding).toBe(0);
       expect(stats.invoices.total).toBe(2);
       expect(stats.budget.totalBudgeted).toBe(12000);
       expect(stats.budget.totalSpent).toBe(1500);
@@ -365,7 +366,7 @@ describe('GET /dashboard — money fields', () => {
     const { stats } = res.json();
     expect(stats.invoices.totalValue).toBe(1000);
     expect(stats.invoices.totalPaid).toBe(0);
-    expect(stats.invoices.outstanding).toBe(1000);
+    expect(stats.invoices.outstanding).toBe(0); // FA-INV-1 is a draft: not owed
     expect(stats.invoices.total).toBe(1);
     expect(stats.budget.totalBudgeted).toBe(5000);
     expect(stats.budget.totalSpent).toBe(1000);
@@ -392,6 +393,7 @@ describe('GET /dashboard — money fields', () => {
     expect(stats.invoices.totalValue).toBeNull();
     expect(stats.invoices.totalPaid).toBeNull();
     expect(stats.invoices.outstanding).toBeNull();
+    expect(stats.invoices.byCurrency).toBeNull();
     expect(stats.budget.totalBudgeted).toBeNull();
     expect(stats.budget.totalSpent).toBeNull();
     expect(stats.budget.totalRemaining).toBeNull();
@@ -540,7 +542,7 @@ describe('Invoice writes — update / submit / line items', () => {
 describe('Invoice writes — finance-only operations', () => {
   it('finance_officer / company_admin can approve, pay, remove payment, dispute, cancel and delete', async () => {
     const inv = await freshInvoice(w.p2, 'submitted');
-    expect((await send('POST', `/api/v1/invoices/${inv.id}/approve`, w.fo, {})).statusCode).toBe(200);
+    expect((await send('POST', `/api/v1/invoices/${inv.id}/approve`, w.fo, { version: (await prisma.invoice.findUniqueOrThrow({ where: { id: inv.id } })).updatedAt.toISOString() })).statusCode).toBe(200);
     const pay = await send('POST', `/api/v1/invoices/${inv.id}/payments`, w.fo, { amount: 100, paymentDate: '2026-11-02', method: 'bank_transfer' });
     expect(pay.statusCode).toBe(201);
     expect((await send('DELETE', `/api/v1/invoices/${inv.id}/payments/${pay.json().payment.id}`, w.fo)).statusCode).toBe(204);

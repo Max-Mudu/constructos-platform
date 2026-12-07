@@ -619,7 +619,7 @@ export default function BudgetEditPage() {
               <ExistingLineItemRow
                 key={li.id}
                 item={li}
-                currency={budget.currency}
+                currency={li.currency || budget.currency}
                 onDelete={handleDeleteLineItem}
                 locked={locked}
               />

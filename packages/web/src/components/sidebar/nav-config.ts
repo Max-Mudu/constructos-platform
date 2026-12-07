@@ -16,6 +16,11 @@ export interface NavItem {
   requiresFinancialPermission?: boolean;
   /** visual separator above this item */
   group?: string;
+  /**
+   * if true, the item is not shown to anyone (its page is not ready). The
+   * other fields keep the gate the item gets back when this is removed.
+   */
+  hidden?: boolean;
 }
 
 export const NAV_ITEMS: NavItem[] = [
@@ -115,6 +120,7 @@ export const NAV_ITEMS: NavItem[] = [
     icon: 'UserCheck',
     roles: ['company_admin', 'project_manager', 'consultant'],
     requiresFinance: false,
+    hidden: true, // the page is not built yet (Instructions has its own item)
   },
 
   // ── Documents ─────────────────────────────────────────────────────────────
@@ -162,13 +168,16 @@ export const NAV_ITEMS: NavItem[] = [
   },
 
   {
-    // PRIVATE — only company_admin and finance_officer with canViewFinance flag
+    // PRIVATE — only company_admin and finance_officer with canViewFinance flag.
+    // Hidden for now: the page is a placeholder and inflows are not recorded
+    // yet, so it has no real figures to show.
     label: 'Client Finance',
     href: '/finance',
     icon: 'Lock',
     roles: ['company_admin', 'finance_officer'],
     requiresFinance: true,
     group: 'Private',
+    hidden: true,
   },
 
   // ── Admin ─────────────────────────────────────────────────────────────────
@@ -179,6 +188,7 @@ export const NAV_ITEMS: NavItem[] = [
     roles: ['company_admin'],
     requiresFinance: false,
     group: 'Admin',
+    hidden: true, // the page is not built yet
   },
   {
     // Company user management (GET/POST /companies/me/users are
@@ -188,6 +198,7 @@ export const NAV_ITEMS: NavItem[] = [
     icon: 'Users',
     roles: ['company_admin'],
     requiresFinance: false,
+    group: 'Admin',
   },
   {
     label: 'Settings',
@@ -242,6 +253,8 @@ export function getVisibleNavItems(
   canViewFinance: boolean,
 ): NavItem[] {
   return NAV_ITEMS.filter((item) => {
+    if (item.hidden) return false;
+
     // Finance-gated items: role must be allowed AND canViewFinance must be true
     if (item.requiresFinance && !canViewFinance) return false;
 

@@ -1,0 +1,157 @@
+name: Deploy check
+
+# Tests the files in deploy/ on throwaway GitHub runners: builds the production
+# images, runs deploy.sh end to end against a local PostgreSQL and a local Git
+# remote, and applies bootstrap-vps.sh to the runner itself. It never connects
+# to a server, has no secrets and publishes nothing.
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - .github/workflows/deploy-*.yml
+      - deploy/**
+      - package-lock.json
+      - packages/web/next.config.js
+      - packages/api/prisma/migrations/**
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deploy-check-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  static:
+    name: Deploy files (static)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Shell scripts
+        run: shellcheck --severity=warning deploy/*.sh deploy/test/*.sh
+      - name: Node scripts
+        run: for f in deploy/*.js deploy/test/*.js; do node --check "$f"; done
+      - name: The production workflow only starts by hand and has no write permission
+        run: |
+          python3 - <<'PY'
+          import yaml
+          w = yaml.safe_load(open('.github/workflows/deploy-production.yml'))
+          assert list(w[True]) == ['workflow_dispatch'], w[True]   # YAML reads "on" as True
+          assert w['permissions'] == {}
+          assert all(j['environment'] == 'production' for j in w['jobs'].values())
+          print('ok')
+          PY
+      - name: Templates contain no values for secrets or addresses
+        run: |
+          if grep -nE '^(DATABASE_URL|MIGRATION_DATABASE_URL|JWT_[A-Z_]*|SMTP_(HOST|USER|PASS|FROM)|S3_[A-Z_]+|APP_[A-Z]+|API_DOMAIN|CORS_ORIGIN|ACME_EMAIL)=.' \
+            deploy/.env.production.example deploy/*.env.example; then exit 1; fi
+
+  stack:
+    name: Deploy, roll back and proxy (end to end)
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: End-to-end test
+        env:
+          # Address of this runner as the containers see it. The test starts a
+          # throwaway PostgreSQL with TLS and generates its passwords itself.
+          PG_HOST: 172.17.0.1
+        run: deploy/test/stack-test.sh
+
+  app-role:
+    name: API tests as the application role
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      # Throwaway CI database and test-only values, as in ci.yml. Not real secrets.
+      # dbowner stands for a managed service's admin role (doadmin on
+      # DigitalOcean): not a superuser, owner of the app's database.
+      OWNER_URL: postgresql://dbowner:dbowner-ci-only@localhost:5432/construction_platform_test?schema=public
+      NODE_ENV: test
+      TEST_DATABASE_CONFIRM: construction_platform_test
+      JWT_SECRET: ci-dummy-jwt-secret-not-a-real-secret-0000
+      JWT_REFRESH_SECRET: ci-dummy-refresh-secret-not-a-real-secret-00
+      STORAGE_DRIVER: local
+      DAILY_REPORT_AI_PROVIDER: fake
+    defaults:
+      run:
+        working-directory: packages/api
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+      - name: Install dependencies
+        working-directory: .
+        run: npm ci --no-audit --no-fund
+      - name: Prisma client
+        run: npx prisma generate
+      - name: An owner role without superuser rights, and two databases it owns
+        env:
+          PGPASSWORD: postgres
+        run: |
+          psql -v ON_ERROR_STOP=1 -h localhost -U postgres <<'SQL'
+          CREATE ROLE dbowner LOGIN PASSWORD 'dbowner-ci-only' CREATEDB CREATEROLE;
+          CREATE DATABASE construction_platform_test OWNER dbowner;
+          CREATE DATABASE schema_not_owned_test OWNER dbowner;
+          SQL
+          # Second database: schema public belongs to another role and everybody
+          # may create in it, so grants.sql must stop and say why.
+          psql -v ON_ERROR_STOP=1 -h localhost -U postgres -d schema_not_owned_test             -c 'ALTER SCHEMA public OWNER TO postgres' -c 'GRANT CREATE ON SCHEMA public TO PUBLIC'
+          psql -h localhost -U postgres -tAc "SELECT rolsuper FROM pg_roles WHERE rolname = 'dbowner'" | grep -qx f
+      - name: As the owner role (as deploy.sh does) - migrations, the application role, its privileges
+        env:
+          PGPASSWORD: dbowner-ci-only
+        run: |
+          DATABASE_URL="$OWNER_URL" npx prisma migrate deploy
+          psql -v ON_ERROR_STOP=1 -h localhost -U dbowner -d construction_platform_test -f ../../deploy/db/create-app-role.sql
+          # Run again: changes nothing and does not fail.
+          psql -v ON_ERROR_STOP=1 -h localhost -U dbowner -d construction_platform_test -f ../../deploy/db/create-app-role.sql
+          psql -v ON_ERROR_STOP=1 -h localhost -U dbowner -d construction_platform_test -c "ALTER ROLE cos_app PASSWORD 'app-role-ci-only'"
+          DATABASE_URL="$OWNER_URL" npx prisma db execute --schema prisma/schema.prisma --file ../../deploy/db/grants.sql
+          psql -h localhost -U dbowner -d construction_platform_test -tAc "SELECT has_schema_privilege('public', 'public', 'CREATE')" | grep -qx f
+      - name: grants.sql stops when the owner role does not own schema public
+        env:
+          PGPASSWORD: dbowner-ci-only
+        run: |
+          if psql -v ON_ERROR_STOP=1 -h localhost -U dbowner -d schema_not_owned_test -f ../../deploy/db/grants.sql > out.txt 2>&1; then
+            cat out.txt; echo "grants.sql did not stop"; exit 1
+          fi
+          cat out.txt
+          grep -q 'does not own it' out.txt
+      - name: The whole API suite, connected as the application role
+        env:
+          DATABASE_URL: postgresql://cos_app:app-role-ci-only@localhost:5432/construction_platform_test?schema=public
+          TEST_DATABASE_URL: postgresql://cos_app:app-role-ci-only@localhost:5432/construction_platform_test?schema=public
+          # Owner connection, used only to remove audit rows between tests
+          # (tests/helpers/fixtures.ts). Everything else runs as cos_app.
+          TEST_CLEANUP_DATABASE_URL: postgresql://dbowner:dbowner-ci-only@localhost:5432/construction_platform_test?schema=public&connection_limit=1
+        run: npx jest --ci --runInBand --forceExit
+
+  bootstrap:
+    name: Server bootstrap (plan, apply, apply again)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Plan, apply and re-apply on this runner
+        run: deploy/test/bootstrap-test.sh

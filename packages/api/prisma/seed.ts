@@ -2,6 +2,14 @@ import { PrismaClient } from '@prisma/client';
 import bcrypt from 'bcryptjs';
 import { createHash } from 'crypto';
 
+// Demo data is for development and test databases only. A hosted environment
+// runs with NODE_ENV=production; its first company is created with the
+// operator command described in docs/DEPLOYMENT.md.
+if (process.env['NODE_ENV'] === 'production') {
+  console.error('Refusing to seed: NODE_ENV is production. The demo seed is for development and test databases only.');
+  process.exit(1);
+}
+
 const prisma = new PrismaClient();
 
 // Demo records have fixed ids so the seed can be run again without duplicating
@@ -1203,13 +1211,14 @@ async function main() {
   console.log(`Seeded ${invoiceSeed.length} invoices with payments and line items`);
 
   console.log('Seed complete.');
-  console.log('\nDemo login credentials:');
-  console.log('  Owner:      owner@demo.com      / Demo@1234');
-  console.log('  Finance:    finance@demo.com     / Demo@1234');
-  console.log('  PM:         pm@demo.com          / Demo@1234');
-  console.log('  Supervisor: supervisor@demo.com  / Demo@1234');
-  console.log('  Contractor: contractor@demo.com  / Demo@1234');
-  console.log('  Consultant: engineer@demo.com    / Demo@1234');
+  // The demo password is not printed: seed output ends up in logs.
+  console.log('\nDemo accounts (password: the value passed to bcrypt.hash above):');
+  console.log('  Owner:      owner@demo.com');
+  console.log('  Finance:    finance@demo.com');
+  console.log('  PM:         pm@demo.com');
+  console.log('  Supervisor: supervisor@demo.com');
+  console.log('  Contractor: contractor@demo.com');
+  console.log('  Consultant: engineer@demo.com');
 }
 
 main()

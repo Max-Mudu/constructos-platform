@@ -596,6 +596,8 @@ export interface BudgetListItem {
     budgetedAmount:  string;
     committedAmount: string;
     actualSpend:     string;
+    /** The line item's own currency (may differ from the budget's). */
+    currency?:       string;
   }>;
 }
 
@@ -609,6 +611,8 @@ export interface BudgetSummary {
   variationImpact: number;
   adjustedBudget:  number;
   categories: Record<string, { budgeted: number; committed: number; spent: number }>;
+  /** One entry per line-item currency, budget currency first. The figures above are the budget currency's only. */
+  byCurrency?: Array<{ currency: string; totalBudgeted: number; totalCommitted: number; totalSpent: number; totalRemaining: number }>;
 }
 
 // ─── Invoicing & Payments ──────────────────────────────────────────────────────
@@ -730,13 +734,20 @@ export interface InvoiceListItem {
   _count:        { lineItems: number };
 }
 
+// Money: company currency only (named in `currency`); byCurrency has one
+// entry per currency. Outstanding = unpaid balance of owed invoices (not
+// draft, cancelled or disputed); totalInDispute = disputed invoices' unpaid
+// balance; see lib/invoice-figures.ts.
 export interface InvoiceSummary {
+  currency:         string;
   totalCount:       number;
   totalValue:       number;
   totalPaid:        number;
   totalOutstanding: number;
+  totalInDispute:   number;
   overdueCount:     number;
   overdueValue:     number;
+  byCurrency:       Array<{ currency: string; totalValue: number; totalPaid: number; outstanding: number; inDispute: number; overdueValue: number }>;
   byStatus:         Record<string, { count: number; value: number }>;
   byVendorType:     Record<string, { count: number; value: number }>;
 }
@@ -819,6 +830,11 @@ export interface DashboardStats {
     outstanding:     number | null;
     overdueCount:    number | null;
     pendingApproval: number | null;
+    // Unpaid balance of disputed invoices (not part of outstanding).
+    inDispute?:      number | null;
+    // One entry per currency (outstanding = owed invoices only). The single
+    // figures above are the company currency's. Absent from older API builds.
+    byCurrency?: Array<{ currency: string; totalValue: number; totalPaid: number; outstanding: number; inDispute: number }> | null;
   };
   budget: {
     totalBudgeted:  number | null;
@@ -826,6 +842,8 @@ export interface DashboardStats {
     totalRemaining: number | null;
     budgetsCount:   number | null;
     overspendCount: number | null;
+    /** One entry per line-item currency, company currency first; the totals above are the company currency's only. */
+    byCurrency?: Array<{ currency: string; totalBudgeted: number; totalSpent: number; totalRemaining: number }> | null;
   };
   deliveries: {
     thisMonthCount:         number;
@@ -842,11 +860,6 @@ export interface DashboardStats {
   };
   notifications: {
     unread: number;
-  };
-  finance?: {
-    totalInflows:     number;
-    inflowsThisMonth: number;
-    netPosition:      number;
   };
   lowStockInventory?: {
     count: number;

@@ -1,5 +1,6 @@
 import { FastifyInstance } from 'fastify';
 import { z } from 'zod';
+import { isValidTimeZone } from '../utils/time-zone';
 import { authenticate } from '../middleware/authenticate';
 import { requireRole } from '../middleware/requireRole';
 import * as companyService from '../services/company.service';
@@ -10,6 +11,7 @@ import {
   LIST_USERS_MAX_LIMIT,
 } from '../services/user.service';
 import { AppError } from '../utils/errors';
+import { BY_ADDRESS } from '../utils/rate-limit';
 
 // companyId, canViewFinance, password and isActive are intentionally absent:
 // Zod strips unknown keys, so a client cannot supply them. The company comes
@@ -57,7 +59,8 @@ const updateCompanySchema = z.object({
   name: z.string().min(2).max(255).optional(),
   country: z.string().max(100).optional(),
   currency: z.string().length(3).optional(),
-  timezone: z.string().max(100).optional(),
+  // Business dates follow this zone: only a real IANA zone (as for the first company).
+  timezone: z.string().max(100).refine(isValidTimeZone, 'must be an IANA time zone, e.g. Africa/Nairobi').optional(),
 });
 
 export async function companyRoutes(fastify: FastifyInstance): Promise<void> {
@@ -158,11 +161,12 @@ export async function companyRoutes(fastify: FastifyInstance): Promise<void> {
 
   // POST /api/v1/companies/me/users/:id/setup-link — company_admin only.
   // Re-issues a one-time setup link for a member who has never signed in.
+  // Its own limit is counted per client address (BY_ADDRESS).
   fastify.post(
     '/me/users/:id/setup-link',
     {
       preHandler: [authenticate, requireRole('company_admin')],
-      config: { rateLimit: { max: 10, timeWindow: 15 * 60 * 1000 } },
+      config: { ...BY_ADDRESS, rateLimit: { max: 10, timeWindow: 15 * 60 * 1000 } },
     },
     async (request, reply) => {
       const params = userIdParamsSchema.safeParse(request.params);
