@@ -257,6 +257,26 @@ export const authApi = {
     }),
 };
 
+// ─── Pay-period lock ─────────────────────────────────────────────────────────
+// Close: company admin / finance officer. Reopen: company admin, reason required.
+
+export const payPeriodLockApi = {
+  get: () =>
+    request<{ lock: import('./pay-period-lock').PayPeriodLock }>('/pay-period-lock'),
+
+  close: (data: { lockedThrough: string; reason?: string }) =>
+    request<{ lock: import('./pay-period-lock').PayPeriodLock }>('/pay-period-lock/close', {
+      method: 'POST',
+      body: JSON.stringify(data),
+    }),
+
+  reopen: (data: { lockedThrough: string | null; reason: string }) =>
+    request<{ lock: import('./pay-period-lock').PayPeriodLock }>('/pay-period-lock/reopen', {
+      method: 'POST',
+      body: JSON.stringify(data),
+    }),
+};
+
 // ─── Company ─────────────────────────────────────────────────────────────────
 
 export const companyApi = {
