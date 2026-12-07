@@ -225,7 +225,6 @@ export interface DashboardStats {
       siteName:          string;
     }>;
   };
-  finance?:    { totalInflows: number; inflowsThisMonth: number; netPosition: number };
 }
 
 // ─── Invoices ─────────────────────────────────────────────────────────────────
@@ -257,6 +256,8 @@ export interface Invoice {
   status:        InvoiceStatus;
   notes:         string | null;
   lineItems:     InvoiceLineItem[];
+  /** Version of the invoice; an approval sends the one on screen. */
+  updatedAt?:     string;
 }
 
 // ─── Drawings ─────────────────────────────────────────────────────────────────
