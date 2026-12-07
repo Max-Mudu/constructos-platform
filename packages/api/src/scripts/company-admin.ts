@@ -33,9 +33,10 @@
  *      one transaction, leaves a tombstone (the company row without its
  *      name, inactive) and finally deletes the company's stored files. The
  *      audit log is always kept: the API's database role cannot remove audit
- *      rows. --retain financial keeps invoices, budgets and finance inflows
- *      with their projects and sites (the users are then anonymised, not
- *      deleted); `delete` run again on the tombstone's slug removes them.
+ *      rows. --retain financial keeps invoices, budgets, finance inflows and
+ *      pay-period locks with their projects and sites (the users are then
+ *      anonymised, not deleted, and the company keeps its name); `delete`
+ *      run again on the tombstone's slug removes them.
  *   4. Store the export as the retention policy says, then delete it.
  *
  * Safety: every command shows the target database (host:port/name only).

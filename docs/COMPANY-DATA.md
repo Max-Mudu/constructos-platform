@@ -53,10 +53,10 @@ Who may ask for a deletion, and how the request is checked: **OWNER DECISION**. 
 
 | | |
 |---|---|
-| Deleted | Every row of the company: users with their sessions, devices and reset links; projects, sites, workers, attendance, labour, deliveries, inventory, daily reports, drawings, instructions, schedules, budgets, invoices and payments, notifications, suppliers and contractors; the subscription record. Then the stored files. |
+| Deleted | Every row of the company: users with their sessions, devices and reset links; projects, sites, workers, attendance, labour, deliveries, inventory, daily reports, drawings, instructions, schedules, budgets, invoices and payments, pay-period locks, notifications, suppliers and contractors; the subscription record. Then the stored files. |
 | Kept: tombstone | The company row: name replaced by "Deleted company", slug `deleted-<id>`, inactive, no country or logo. |
 | Kept: audit log | Every audit row of the company, including the two that record the deletion. They contain names, email addresses, IP addresses, device descriptions and the changes made. Their link to a deleted user is cleared. `cos_app` can add audit rows but never change or remove them; the database owner removes them at the end of their retention period (§3). |
-| Kept with `--retain financial` | Invoices with lines and payments, budgets with lines, cost entries and variations, finance inflows, and the projects and sites they belong to. The users are anonymised ("Deleted user", an address at `deleted.invalid`, no phone, cannot sign in), not deleted. The company keeps its name. |
+| Kept with `--retain financial` | Invoices with lines and payments, budgets with lines, cost entries and variations, finance inflows, pay-period locks (which pay periods were closed or reopened, by whom and why), and the projects and sites they belong to. The users are anonymised ("Deleted user", an address at `deleted.invalid`, no phone, cannot sign in), not deleted. The company keeps its name. |
 | Not touched | Backups (§4), the export, and copies outside the system (the customer's own, sent emails). |
 
 ## 3. Retention

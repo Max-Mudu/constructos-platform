@@ -11,7 +11,10 @@
  *    rows (another company is byte-for-byte unchanged); leaves a tombstone;
  *    deletes only this company's stored files; always keeps the audit log
  *    (the API's database role may not remove audit rows); keeps financial
- *    records only when asked, anonymising the users, until a second run.
+ *    records (pay-period locks included) only when asked, anonymising the
+ *    users, until a second run.
+ *  - pay_period_locks and company_subscriptions are SQL tables (no generated
+ *    model): checked through SQL where the database has them.
  */
 import { mkdtempSync, readdirSync, readFileSync, rmSync } from 'fs';
 import os from 'os';
@@ -21,7 +24,7 @@ import { Prisma } from '@prisma/client';
 import { buildApp } from '../src/server';
 import { prisma } from '../src/utils/prisma';
 import {
-  COMPANY_TABLES, CREDENTIAL_TABLES, NOT_COMPANY_TABLES, SQL_MODELS,
+  COMPANY_TABLES, CREDENTIAL_TABLES, NOT_COMPANY_TABLES, SQL_MODELS, SQL_TABLES, keptTables,
 } from '../src/services/company-data.service';
 import { EXIT, runCompanyAdmin } from '../src/scripts/company-admin';
 import {
@@ -103,8 +106,24 @@ async function world(slug: string) {
   await prisma.company.update({ where: { id: company.id }, data: { logoKey: `logos/${slug}.png` } });
   await prisma.auditLog.create({ data: { companyId: company.id, userId: admin.id, action: 'update', entityType: 'test' } });
   await prisma.passwordResetToken.create({ data: { userId: admin.id, tokenHash: `hash-${slug}-secret`, expiresAt: new Date(Date.now() + 60_000) } });
+  // A closed pay period (pay-period lock), written with SQL like the service that owns it.
+  await prisma.$executeRaw`INSERT INTO "pay_period_locks" ("companyId", "action", "lockedThrough", "reason", "createdById")
+    VALUES (${company.id}, 'close'::"PayPeriodLockAction", ${'2026-11-30'}::date, ${`${slug} November closed`}, ${admin.id})`;
   const revisionRow = await prisma.drawingRevision.findUniqueOrThrow({ where: { id: revision.id }, select: { fileKey: true } });
   return { company, admin, pm, project, invoice, slug, revisionKey: revisionRow.fileKey };
+}
+
+const payPeriodLocks = async (companyId: string) => (await prisma.$queryRaw<Array<{ n: number }>>`
+  SELECT count(*)::int AS n FROM "pay_period_locks" WHERE "companyId" = ${companyId}`)[0]!.n;
+
+/** SQL tables this database has (company_subscriptions only where its migration ran). */
+async function sqlTablesPresent(): Promise<string[]> {
+  const present: string[] = [];
+  for (const { table } of SQL_TABLES) {
+    const [row] = await prisma.$queryRaw<Array<{ ok: boolean }>>`SELECT to_regclass(${`public.${table}`}) IS NOT NULL AS ok`;
+    if (row?.ok) present.push(table);
+  }
+  return present;
 }
 
 /** Rows per company table, for one company. */
@@ -115,6 +134,9 @@ async function snapshot(companyId: string): Promise<Record<string, string>> {
     const rows = await (prisma as unknown as Record<string, { findMany(a: object): Promise<unknown[]> }>)[name]!
       .findMany({ where: spec.where(companyId), orderBy: { id: 'asc' } });
     snap[spec.table] = JSON.stringify(rows);
+  }
+  for (const table of await sqlTablesPresent()) {
+    snap[table] = JSON.stringify(await prisma.$queryRawUnsafe(`SELECT * FROM "${table}" WHERE "companyId" = $1 ORDER BY 1`, companyId));
   }
   snap.companies = JSON.stringify(await prisma.company.findUnique({ where: { id: companyId } }));
   return snap;
@@ -138,8 +160,8 @@ describe('export', () => {
     expect(res.code).toBe(EXIT.OK);
     const [dir] = readdirSync(out);
     const files = readdirSync(path.join(out, dir!));
-    for (const spec of COMPANY_TABLES) {
-      expect(files).toEqual(expect.arrayContaining([`${spec.table}.json`, `${spec.table}.csv`]));
+    for (const table of [...COMPANY_TABLES.map((s) => s.table), ...await sqlTablesPresent()]) {
+      expect(files).toEqual(expect.arrayContaining([`${table}.json`, `${table}.csv`]));
     }
     expect(files).not.toEqual(expect.arrayContaining(['password_reset_tokens.json']));
 
@@ -156,6 +178,10 @@ describe('export', () => {
     expect(rows('users')).toBe(2);
     expect(rows('invoices')).toBe(1);
     expect(rows('invoice_payments')).toBe(1);
+    expect(rows('pay_period_locks')).toBe(1);
+    const lock = JSON.parse(readFileSync(path.join(out, dir!, 'pay_period_locks.json'), 'utf8'))[0];
+    expect(lock).toMatchObject({ companyId: a.company.id, action: 'close', reason: 'exp-a November closed', createdById: a.admin.id });
+    expect(String(lock.lockedThrough)).toMatch(/^2026-11-30/);
     expect(rows('companies')).toBe(1);
     expect(JSON.parse(readFileSync(path.join(out, dir!, 'invoices.json'), 'utf8'))[0].id).toBe(a.invoice.id);
     expect(readFileSync(path.join(out, dir!, 'users.csv'), 'utf8').split('\n')[0]).toContain('email');
@@ -202,8 +228,11 @@ describe('delete', () => {
     expect(res.text).toContain(`A tombstone remains: company ${a.company.id}, slug deleted-${a.company.id}.`);
     expect(readdirSync(out)).toHaveLength(1);                                       // the export
 
+    const after = await snapshot(a.company.id);
+    expect(JSON.parse(after.pay_period_locks!)).toEqual([]);
+    for (const table of await sqlTablesPresent()) expect([table, JSON.parse(after[table]!)]).toEqual([table, []]);
     for (const spec of [...COMPANY_TABLES, ...CREDENTIAL_TABLES]) {
-      const left = JSON.parse((await snapshot(a.company.id))[spec.table]!);
+      const left = JSON.parse(after[spec.table]!);
       if (spec.table === 'audit_logs') {
         // Kept, every row; the deletion adds its own two. The foreign key
         // clears the link to the deleted users.
@@ -219,19 +248,25 @@ describe('delete', () => {
     const tomb = await prisma.company.findUniqueOrThrow({ where: { id: a.company.id } });
     expect(tomb).toMatchObject({ name: 'Deleted company', slug: `deleted-${a.company.id}`, isActive: false, logoKey: null });
     const deletion = await prisma.auditLog.findFirstOrThrow({ where: { companyId: a.company.id, entityType: 'company', action: 'delete' }, orderBy: { createdAt: 'asc' } });
-    expect(deletion.changesAfter).toMatchObject({ backupReference: 'pg-dump-2026-12-04', operator: 'ops-test', retained: [] });
+    expect(deletion.changesAfter).toMatchObject({ backupReference: 'pg-dump-2026-12-04', operator: 'ops-test', retained: [],
+      kept: ['audit_logs'], deleted: { pay_period_locks: 1 } });
 
     expect([...removed].sort()).toEqual([a.revisionKey, 'daily/del-a-report.pdf', 'logos/del-a.png'].sort());
     expect(await snapshot(b.company.id)).toEqual(bBefore);
   });
 
-  it('keeps invoices and budgets when asked, anonymising the users; a second run without it removes them', async () => {
+  it('keeps invoices, budgets and pay-period locks when asked, anonymising the users; a second run without it removes them', async () => {
+    expect(keptTables([])).toEqual(['audit_logs']);
+    expect(keptTables(['financial'])).toEqual(expect.arrayContaining(['audit_logs', 'pay_period_locks', 'invoices', 'budgets', 'users']));
+    expect(keptTables(['financial'])).not.toEqual(expect.arrayContaining(['company_subscriptions']));
     const a = await world('del-keep');
     await prisma.company.update({ where: { id: a.company.id }, data: { isActive: false } });
 
     const res = await cli(['delete', '--company', a.slug, '--out', out, '--backup-reference', 'snap-2',
       '--confirm-delete', a.slug, '--retain', 'financial']);
     expect(res.code).toBe(EXIT.OK);
+    expect(res.text).toMatch(/kept: [^\n]*pay_period_locks/);
+    expect(await payPeriodLocks(a.company.id)).toBe(1);
 
     const invoice = await prisma.invoice.findUniqueOrThrow({ where: { id: a.invoice.id } });
     expect(Number(invoice.totalAmount)).toBe(1500);
@@ -259,6 +294,7 @@ describe('delete', () => {
     expect(await prisma.budget.count({ where: { companyId: a.company.id } })).toBe(0);
     expect(await prisma.project.count({ where: { companyId: a.company.id } })).toBe(0);
     expect(await prisma.user.count({ where: { companyId: a.company.id } })).toBe(0);
+    expect(await payPeriodLocks(a.company.id)).toBe(0);
     expect(await prisma.auditLog.count({ where: { companyId: a.company.id, entityType: 'test' } })).toBe(1);
     expect(await prisma.company.findUniqueOrThrow({ where: { id: a.company.id } })).toMatchObject({ name: 'Deleted company', slug: tomb, isActive: false });
   });

@@ -22,10 +22,10 @@
  *    name removed and inactive, plus the audit rows (their link to a deleted
  *    user is cleared by the foreign key);
  *  - "financial": invoices (with lines and payments), budgets (with lines,
- *    cost entries and variation orders) and finance inflows are kept, with
- *    the projects and sites they belong to; the company's users are then
- *    anonymised instead of deleted, because those records name them. Running
- *    the deletion again without "financial" removes them later.
+ *    cost entries and variation orders), finance inflows and pay-period locks
+ *    are kept, with the projects and sites they belong to; the company's
+ *    users are then anonymised instead of deleted, because those records name
+ *    them. Running the deletion again without "financial" removes them later.
  * Stored files are deleted after the database transaction commits.
  */
 import { createWriteStream, WriteStream } from 'fs';
@@ -121,13 +121,20 @@ export const CREDENTIAL_TABLES: CompanyTable[] = [
 export const NOT_COMPANY_TABLES: string[] = ['Company'];
 
 /** Company models read and written with SQL (see SQL_TABLES). */
-export const SQL_MODELS: string[] = ['CompanySubscription'];
+export const SQL_MODELS: string[] = ['CompanySubscription', 'PayPeriodLock'];
 
 /**
- * Company tables written with SQL rather than through a generated model (they
- * may not exist yet on a database that is behind): skipped when absent.
+ * Company tables read and written with SQL rather than through a generated
+ * model, like the code that owns them (they may not exist yet on a database
+ * that is behind): skipped when absent. Exported after the tables above, and
+ * deleted before them, so before the users that pay_period_locks names.
  */
-export const SQL_TABLES = ['company_subscriptions', 'pay_period_locks'] as const;
+export const SQL_TABLES: { table: string; group: Group }[] = [
+  { table: 'company_subscriptions', group: 'operational' },
+  // Which pay periods were closed or reopened, by whom and why: kept with the
+  // financial records.
+  { table: 'pay_period_locks',      group: 'financial' },
+];
 
 /** Never exported. */
 export const EXCLUDED_FIELDS: Partial<Record<Prisma.ModelName, string[]>> = {
@@ -277,7 +284,7 @@ export async function exportCompanyData(companyId: string, outDir: string, meta:
       tables.push({ table: spec.table, rows });
     }
 
-    for (const table of SQL_TABLES) {
+    for (const { table } of SQL_TABLES) {
       if (!(await tableExists(tx, table))) continue;
       const rows = await tx.$queryRawUnsafe<Record<string, unknown>[]>(
         `SELECT * FROM "${table}" WHERE "companyId" = $1 ORDER BY 1`, companyId);
@@ -322,11 +329,13 @@ export interface DeleteResult {
 
 /** Which tables a deletion keeps: always the audit log, plus what `retain` names. */
 export function keptTables(retain: Retention[]): string[] {
-  return COMPANY_TABLES.filter((s) =>
-    s.group === 'audit' ||
-    ((s.group === 'financial' || s.group === 'financial-parent') && retain.includes('financial')) ||
-    (s.model === 'User' && retain.includes('financial')),
-  ).map((s) => s.table);
+  const financial = retain.includes('financial');
+  const keep = (group: Group) =>
+    group === 'audit' || ((group === 'financial' || group === 'financial-parent') && financial);
+  return [
+    ...COMPANY_TABLES.filter((s) => keep(s.group) || (s.model === 'User' && financial)).map((s) => s.table),
+    ...SQL_TABLES.filter((s) => keep(s.group)).map((s) => s.table),
+  ];
 }
 
 /**
@@ -338,15 +347,16 @@ export async function deleteCompanyData(
   retain: Retention[],
   audit: Record<string, unknown>,
 ): Promise<DeleteResult> {
-  const kept = keptTables(retain);
   return prisma.$transaction(async (tx) => {
     const deleted: Record<string, number> = {};
     let anonymisedUsers = 0;
 
-    for (const table of SQL_TABLES) {
-      if (await tableExists(tx, table)) {
-        deleted[table] = await tx.$executeRawUnsafe(`DELETE FROM "${table}" WHERE "companyId" = $1`, companyId);
-      }
+    const absent: string[] = [];
+    for (const { table } of SQL_TABLES) if (!(await tableExists(tx, table))) absent.push(table);
+    const kept = keptTables(retain).filter((table) => !absent.includes(table));
+    for (const { table } of SQL_TABLES) {
+      if (absent.includes(table) || kept.includes(table)) continue;
+      deleted[table] = await tx.$executeRawUnsafe(`DELETE FROM "${table}" WHERE "companyId" = $1`, companyId);
     }
     for (const spec of [...COMPANY_TABLES.slice(0, COMPANY_TABLES.findIndex((s) => s.model === 'User')), ...CREDENTIAL_TABLES]) {
       if (kept.includes(spec.table)) continue;
