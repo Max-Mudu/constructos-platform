@@ -1,11 +1,13 @@
 /**
  * Operator commercial administration (scripts/company-admin.ts): list,
  * subscription (with per-active-site pricing, recorded only), suspend /
- * reactivate, invite another company admin.
+ * reactivate, invite another company admin and send them a new setup link.
  * Same safety rules as create-first-company: the target database is shown
  * and must be confirmed, production needs --confirm-production, every change
  * writes an audit row naming the operator, and nothing secret is printed.
- * Needs the company_subscriptions migrations (CI migrates its own database).
+ * A deleted company (its tombstone) takes no subscription, reactivation or
+ * administrator. Needs the company_subscriptions migrations (CI migrates its
+ * own database).
  */
 import { FastifyInstance } from 'fastify';
 import { buildApp } from '../src/server';
@@ -20,7 +22,6 @@ const deps = (o: object = {}) => ({
   isProduction: false, smtpConfigured: true, appUrl: 'https://app.example.test',
   databaseUrl: 'postgresql://u:not-shown@db.ops.test:5432/ops_db',
   sendSetupEmail: async (to: string, link: string) => { sent.push({ to, link }); return true; },
-  deleteFile: async () => undefined,
   ...o,
 });
 
@@ -51,15 +52,21 @@ beforeEach(async () => {
 describe('safety', () => {
   it('shows the target, needs it confirmed, and needs --confirm-production in production', async () => {
     const { company } = await createTestCompany(app, 'ops-safe');
+    const written = async () => ({
+      subscriptions: (await prisma.$queryRaw<Array<{ plan: string }>>`
+        SELECT "plan" FROM "company_subscriptions" WHERE "companyId" = ${company.id}`).map((r) => r.plan),
+      audits: await prisma.auditLog.count({ where: { companyId: company.id } }),
+    });
     const args = ['subscription', '--company', 'ops-safe', '--plan', 'Standard', '--status', 'active'];
     const unconfirmed = await cli(args, {}, false);
     expect(unconfirmed.code).toBe(EXIT.USAGE);
     expect(unconfirmed.text).toContain(`Target database: ${TARGET}`);
     expect(unconfirmed.text).not.toContain('not-shown');
     expect((await cli(args, { isProduction: true })).code).toBe(EXIT.USAGE);
-    expect((await cli([...args, '--confirm-production'], { isProduction: true })).code).toBe(EXIT.OK);
     expect((await cli(['subscription', '--company', 'ops-safe', '--plan', 'x', '--status', 'active'].slice(0, 5))).code).toBe(EXIT.USAGE);
-    expect(company.id).toBeTruthy();
+    expect(await written()).toEqual({ subscriptions: [], audits: 0 });
+    expect((await cli([...args, '--confirm-production'], { isProduction: true })).code).toBe(EXIT.OK);
+    expect(await written()).toEqual({ subscriptions: ['Standard'], audits: 1 });
   });
 
   it('requires --operator for changes', async () => {
@@ -69,6 +76,11 @@ describe('safety', () => {
       { out: (l) => lines.push(l), err: (l) => lines.push(l) }, deps());
     expect(code).toBe(EXIT.USAGE);
     expect(lines.join('\n')).toContain('--operator is required');
+    const long = await runCompanyAdmin(['suspend', '--company', 'ops-op', '--reason', 'x', '--confirm-database', TARGET, '--operator', 'o'.repeat(201)],
+      { out: (l) => lines.push(l), err: (l) => lines.push(l) }, deps());
+    expect(long).toBe(EXIT.USAGE);
+    expect(lines.join('\n')).toContain('--operator must be at most 200 characters');
+    expect((await prisma.company.findUniqueOrThrow({ where: { slug: 'ops-op' } })).isActive).toBe(true);
   });
 });
 
@@ -172,6 +184,8 @@ describe('suspend and reactivate', () => {
     const { company } = await createTestCompany(app, 'ops-susp');
     const s = await cli(['suspend', '--company', 'ops-susp', '--reason', 'Unpaid since November']);
     expect(s.code).toBe(EXIT.OK);
+    expect(s.text).toContain('ops-susp is now suspended.');
+    expect(s.text).toContain('Warning: this build records the status only; signing in and API access are not yet blocked for a suspended company.');
     expect((await prisma.company.findUniqueOrThrow({ where: { id: company.id } })).isActive).toBe(false);
     expect((await cli(['suspend', '--company', 'ops-susp', '--reason', 'again'])).text).toContain('already suspended');
     expect((await cli(['reactivate', '--company', 'ops-susp', '--reason', 'Paid'])).code).toBe(EXIT.OK);
@@ -198,6 +212,88 @@ describe('invite-admin', () => {
 
     const again = await cli(['invite-admin', '--company', 'ops-inv', '--email', 'second@ops.test', '--first-name', 'S', '--last-name', 'S']);
     expect(again.code).toBe(EXIT.REFUSED);
+    expect(again.text).toContain('To email a new setup link, run the same command with --resend-setup-email.');
     expect(await prisma.user.count({ where: { companyId: company.id } })).toBe(2);
+  });
+
+  it('when the email fails, the advised --resend-setup-email sends a new link and the earlier one stops working', async () => {
+    const { company } = await createTestCompany(app, 'ops-resend');
+    const args = ['invite-admin', '--company', 'ops-resend', '--email', 'late@ops.test', '--first-name', 'Lee', '--last-name', 'Late'];
+    const failedLinks: string[] = [];
+    const smtpDown = { sendSetupEmail: async (_to: string, link: string) => { failedLinks.push(link); throw new Error('Email could not be sent (code: ECONNECTION)'); } };
+
+    const first = await cli(args, smtpDown);
+    expect(first.code).toBe(EXIT.EMAIL_FAILED);
+    expect(first.text).toContain('Fix SMTP, then run this command again with --resend-setup-email.');
+    const user = await prisma.user.findUniqueOrThrow({ where: { email: 'late@ops.test' } });
+    expect(user).toMatchObject({ companyId: company.id, role: 'company_admin' });
+
+    const resent = await cli([...args, '--resend-setup-email']);
+    expect(resent.code).toBe(EXIT.OK);
+    expect(resent.text).toContain('A new setup link was issued; earlier links no longer work.');
+    expect(resent.text).toContain('Setup email sent to late@ops.test.');
+    expect(sent).toHaveLength(1);
+    expect(resent.text).not.toContain(sent[0]!.link);
+    expect(resent.text).not.toMatch(/token=/);
+    const tokens = await prisma.passwordResetToken.findMany({ where: { userId: user.id }, orderBy: { createdAt: 'asc' } });
+    expect(tokens.map((t) => t.usedAt === null)).toEqual([false, true]);
+    expect(await prisma.auditLog.findFirst({
+      where: { entityId: user.id, changesAfter: { path: ['event'], equals: 'setup_link_reissued' } },
+    })).toMatchObject({ companyId: company.id, changesAfter: { operator: 'ops-test', source: 'company-admin', setupTokensInvalidated: 1 } });
+
+    // Through the API: the earlier link is refused, the new one sets the password.
+    const reset = (link: string) => app.inject({
+      method: 'POST', url: '/api/v1/auth/reset-password',
+      payload: { token: new URL(link).searchParams.get('token'), password: 'NewPass1!' },
+    });
+    expect((await reset(failedLinks[0]!)).statusCode).toBe(401);
+    expect((await reset(sent[0]!.link)).statusCode).toBe(200);
+
+    // Once the password is set, no new link.
+    const late = await cli([...args, '--resend-setup-email']);
+    expect(late.code).toBe(EXIT.REFUSED);
+    expect(late.text).toContain('already set a password');
+    expect(sent).toHaveLength(1);
+  });
+
+  it('--resend-setup-email refuses someone who is not an administrator of the company, and without SMTP', async () => {
+    const { company } = await createTestCompany(app, 'ops-rs');
+    await createTestCompany(app, 'ops-rs-other');
+    const resend = (email: string, o: object = {}) =>
+      cli(['invite-admin', '--company', 'ops-rs', '--email', email, '--first-name', 'A', '--last-name', 'B', '--resend-setup-email'], o);
+    for (const email of ['nobody@ops.test', 'admin-ops-rs-other@test.com']) {
+      const res = await resend(email);
+      expect([email, res.code]).toEqual([email, EXIT.REFUSED]);
+      expect(res.text).toContain('has no administrator with this email');
+    }
+    const noSmtp = await resend('admin-ops-rs@test.com', { smtpConfigured: false });
+    expect(noSmtp.code).toBe(EXIT.REFUSED);
+    expect(noSmtp.text).toContain('SMTP is not configured');
+    expect(await prisma.passwordResetToken.count()).toBe(0);
+    expect(sent).toHaveLength(0);
+    expect(await prisma.user.count({ where: { companyId: company.id } })).toBe(1);
+  });
+});
+
+describe('a deleted company (tombstone)', () => {
+  it('takes no subscription, reactivation or administrator', async () => {
+    const { company } = await createTestCompany(app, 'ops-tomb');
+    const tomb = `deleted-${company.id}`;
+    await prisma.company.update({ where: { id: company.id }, data: { slug: tomb, name: 'Deleted company', isActive: false } });
+    const before = await prisma.auditLog.count({ where: { companyId: company.id } });
+    for (const args of [
+      ['subscription', '--company', tomb, '--plan', 'Standard', '--status', 'active'],
+      ['reactivate', '--company', tomb, '--reason', 'Paid again'],
+      ['invite-admin', '--company', tomb, '--email', 'back@ops.test', '--first-name', 'B', '--last-name', 'B'],
+      ['invite-admin', '--company', tomb, '--email', 'admin-ops-tomb@test.com', '--first-name', 'B', '--last-name', 'B', '--resend-setup-email'],
+    ]) {
+      const res = await cli(args);
+      expect([args[0], res.code]).toEqual([args[0], EXIT.REFUSED]);
+      expect(res.text).toContain(`${tomb} is a deleted company`);
+    }
+    expect(await prisma.company.findUniqueOrThrow({ where: { id: company.id } })).toMatchObject({ isActive: false, slug: tomb });
+    expect(await prisma.auditLog.count({ where: { companyId: company.id } })).toBe(before);
+    expect(await prisma.user.count({ where: { email: 'back@ops.test' } })).toBe(0);
+    expect(sent).toHaveLength(0);
   });
 });

@@ -18,40 +18,52 @@
  *                              nothing is computed or charged.
  *   suspend | reactivate       --company <slug> --reason <text>
  *   invite-admin               --company <slug> --email <email> --first-name <n> --last-name <n>
- *                              (the new administrator chooses a password through the setup link)
+ *                              [--resend-setup-email]
+ *                              The new administrator chooses a password through the emailed
+ *                              setup link. The same command with --resend-setup-email sends a
+ *                              new link while they have not used one; earlier links stop working.
  *   export                     --company <slug> --out <directory>
  *                              One JSON and one CSV file per table, plus manifest.json listing
  *                              row counts and stored-file keys. Read-only.
  *   delete                     --company <slug> --out <directory> --backup-reference <text>
  *                              --confirm-delete <slug> [--retain financial]
+ *   delete-files               --company deleted-<id> --manifest <the deletion's manifest.json>
+ *                              --confirm-delete deleted-<id>
+ *                              Repeats the stored-file step of a deletion.
  *
  * Company deletion procedure (also enforced by the command):
  *   1. Suspend the company (`suspend`). Deletion refuses an active company.
  *   2. Take a database backup and keep its reference (file name or snapshot
  *      id); pass it as --backup-reference. It is written to the audit row.
- *   3. Run `delete`. It first exports the company to --out, then deletes in
- *      one transaction, leaves a tombstone (the company row without its
- *      name, inactive) and finally deletes the company's stored files. The
- *      audit log is always kept: the API's database role cannot remove audit
- *      rows. --retain financial keeps invoices, budgets, finance inflows and
- *      pay-period locks with their projects and sites (the users are then
- *      anonymised, not deleted, and the company keeps its name); `delete`
- *      run again on the tombstone's slug removes them.
- *   4. Store the export as the retention policy says, then delete it.
+ *   3. Run `delete`. In one transaction it exports the company to --out,
+ *      deletes its rows and leaves a tombstone (the company row without its
+ *      name, inactive); then it deletes the company's stored files: every key
+ *      the export lists and everything under the company's own storage
+ *      prefixes. The audit log is always kept: the API's database role cannot
+ *      remove audit rows. --retain financial keeps invoices, budgets, finance
+ *      inflows and pay-period locks with every project and site (the users
+ *      are then anonymised, not deleted, and the company keeps its name);
+ *      `delete` run again on the tombstone's slug removes them.
+ *   4. Exit code 4, or a run that stopped after the rows were deleted: run
+ *      `delete-files` with the export's manifest until nothing is left.
+ *   5. Store the export as the retention policy says, then delete it.
  *
  * Safety: every command shows the target database (host:port/name only).
  * Every command but `list` needs --confirm-database repeating it, and
  * --operator (written to the audit row). With NODE_ENV=production, every
- * command needs --confirm-production. `delete` also needs --confirm-delete
- * repeating the company's slug. --dry-run checks and writes nothing.
- * Nothing secret is printed: no password, token, setup link or connection
- * credentials.
+ * command needs --confirm-production. `delete` and `delete-files` also need
+ * --confirm-delete repeating the company's slug. --dry-run checks and writes
+ * nothing. subscription, reactivate and invite-admin refuse a deleted
+ * company (slug deleted-<id>). Nothing secret is printed: no password,
+ * token, setup link or connection credentials.
  *
  * Exit codes: 0 done or nothing to do; 1 refused or failed; 2 invalid
  * arguments or unconfirmed; 3 the account exists but the setup email failed;
- * 4 data deleted but some stored files could not be deleted (listed).
+ * 4 data deleted but some stored files are left (listed).
  */
 import 'dotenv/config';
+import { readFile } from 'fs/promises';
+import { createHash } from 'crypto';
 import { z } from 'zod';
 import { Prisma } from '@prisma/client';
 import { prisma } from '../utils/prisma';
@@ -59,29 +71,32 @@ import { generateToken, hashPassword } from '../utils/hash';
 import { env } from '../utils/env';
 import {
   CliDeps, CliIo, defaultDeps, deliverSetupLink, describeDatabase, issueSetupLink, Refusal, refuseUnusableSetupLink,
+  resendSetupLink,
 } from './create-first-company';
 import { COMPANY_SUSPENSION_ENFORCED, setCompanyActive } from '../services/company.service';
 import {
-  deleteCompanyData, exportCompanyData, FileStore, RETENTION_OPTIONS, Retention, StoredFile,
+  CompanyActiveError, companyPrefixes, deleteCompanyData, DeleteResult, deleteStoredFiles, distinctFileCount,
+  exportCompanyData, FileStore, FileStores, newExportDir, RETENTION_OPTIONS, Retention,
 } from '../services/company-data.service';
 import { getStorageDriver } from '../services/storage';
-import { legacyLocalUploadDriver, removeFile } from '../services/upload.service';
+import { legacyLocalUploadDriver } from '../services/upload.service';
 
 export const EXIT = { OK: 0, REFUSED: 1, USAGE: 2, EMAIL_FAILED: 3, FILES_LEFT: 4 } as const;
 const SOURCE = 'company-admin';
 
 export interface AdminDeps extends CliDeps {
-  /** Deletes one stored file; idempotent. */
-  deleteFile: (store: FileStore, key: string) => Promise<void>;
+  /** The stores that hold the company's files; asked for only by the file step. */
+  stores: () => FileStores;
 }
 
 function defaultAdminDeps(): AdminDeps {
   return {
     ...defaultDeps(),
-    deleteFile: async (store, key) => {
-      if (store === 'storage') return getStorageDriver().delete(key);
-      return removeFile(key, env.STORAGE_DRIVER === 's3' ? getStorageDriver() : legacyLocalUploadDriver());
-    },
+    stores: () => ({
+      storage: getStorageDriver(),
+      // The same choice as the API's uploadStorage (server.ts).
+      uploads: env.STORAGE_DRIVER === 's3' ? getStorageDriver() : legacyLocalUploadDriver(),
+    }),
   };
 }
 
@@ -135,6 +150,7 @@ const COMMANDS = {
       company: text(255),
       email: z.string().trim().email('must be an email address').refine((v) => v === v.toLowerCase(), 'must be written in lower case'),
       firstName: text(100), lastName: text(100),
+      resendSetupEmail: z.boolean().optional(),
     }),
   },
   export:       { values: { '--company': 'company', '--out': 'out' }, required: ['--company', '--out'], schema: z.object({ company: text(255), out: text(1000) }) },
@@ -146,14 +162,25 @@ const COMMANDS = {
     required: ['--company', '--out', '--backup-reference', '--confirm-delete'],
     schema: z.object({
       company: text(255), out: text(1000), backupReference: text(500), confirmDelete: z.string(),
-      retain: z.string().optional().transform((v) => (v ? v.split(',').map((s) => s.trim()) : []))
+      // Given means given: an empty value is an error, not "keep nothing".
+      retain: z.string().optional().transform((v) => (v === undefined ? [] : v.split(',').map((s) => s.trim())))
         .refine((list) => list.every((r) => (RETENTION_OPTIONS as readonly string[]).includes(r)),
           `can only be ${RETENTION_OPTIONS.map((r) => `"${r}"`).join(', ')} (the audit log is always kept)`),
     }),
   },
+  'delete-files': {
+    values: { '--company': 'company', '--manifest': 'manifest', '--confirm-delete': 'confirmDelete' },
+    required: ['--company', '--manifest', '--confirm-delete'],
+    schema: z.object({ company: text(255), manifest: text(1000), confirmDelete: z.string() }),
+  },
 } as const;
 
 type Command = keyof typeof COMMANDS;
+
+/** Switches of one command (flags without a value). */
+const SWITCHES: Partial<Record<Command, Record<string, string>>> = {
+  'invite-admin': { '--resend-setup-email': 'resendSetupEmail' },
+};
 
 export const USAGE = [
   'Usage: company-admin <command> [options] --operator <name> --confirm-database <host:port/name> [--confirm-production] [--dry-run]',
@@ -168,6 +195,7 @@ export function parseCommand(argv: string[]):
   if (!command || !Object.hasOwn(COMMANDS, command)) return { errors: [`unknown or missing command: ${command ?? '(none)'}`] };
   const spec = COMMANDS[command as Command];
   const values: Record<string, string> = { ...COMMON.values, ...spec.values };
+  const switches: Record<string, string> = SWITCHES[command as Command] ?? {};
   const raw: Record<string, unknown> = {};
   const common: Record<string, unknown> = { dryRun: false, confirmProduction: false };
   const errors: string[] = [];
@@ -178,6 +206,8 @@ export function parseCommand(argv: string[]):
     seen.add(arg);
     if (Object.hasOwn(COMMON.switches, arg)) {
       common[COMMON.switches[arg as keyof typeof COMMON.switches]] = true;
+    } else if (Object.hasOwn(switches, arg)) {
+      raw[switches[arg]!] = true;
     } else if (Object.hasOwn(values, arg)) {
       const value = rest[i + 1];
       if (value === undefined || value.startsWith('--')) { errors.push(`${arg} needs a value`); continue; }
@@ -196,14 +226,30 @@ export function parseCommand(argv: string[]):
     const flagFor = (key: string) => Object.entries(values).find(([, k]) => k === key)?.[0] ?? key;
     return { errors: parsed.error.issues.map((i) => `${flagFor(String(i.path[0]))} ${i.message}`) };
   }
-  if (typeof common.operator === 'string' && !common.operator.trim()) return { errors: ['--operator must not be empty'] };
+  if (typeof common.operator === 'string') {
+    // Written to audit rows: a name, at most 200 characters.
+    if (!common.operator.trim()) return { errors: ['--operator must not be empty'] };
+    if (common.operator.trim().length > 200) return { errors: ['--operator must be at most 200 characters'] };
+    common.operator = common.operator.trim();
+  }
   return { command: command as Command, common: common as unknown as Common, options: parsed.data as Record<string, unknown> };
 }
 
-async function findCompany(slug: string) {
+interface CompanyRow { id: string; slug: string; name: string; isActive: boolean }
+
+async function findCompany(slug: string): Promise<CompanyRow> {
   const company = await prisma.company.findUnique({ where: { slug }, select: { id: true, slug: true, name: true, isActive: true } });
   if (!company) throw new Refusal(`No company with slug "${slug}". Nothing was changed.`);
   return company;
+}
+
+/** What a deletion leaves of a company: its row, renamed deleted-<id>. */
+const isDeleted = (company: { id: string; slug: string }) => company.slug === `deleted-${company.id}`;
+
+function refuseIfDeleted(company: CompanyRow, what: string): void {
+  if (isDeleted(company)) {
+    throw new Refusal(`${company.slug} is a deleted company: ${what} does not apply to it. Nothing was changed.`);
+  }
 }
 
 const day = (v: string | undefined) => (v === undefined ? null : v);
@@ -251,6 +297,7 @@ async function listCompanies(io: CliIo): Promise<number> {
 
 async function setSubscription(o: Record<string, unknown>, c: Common, io: CliIo): Promise<number> {
   const company = await findCompany(o.company as string);
+  refuseIfDeleted(company, 'a subscription');
   const perSite = o.activeSites !== undefined;
   const next = {
     plan: o.plan as string, status: o.status as string,
@@ -306,6 +353,7 @@ async function setSubscription(o: Record<string, unknown>, c: Common, io: CliIo)
 
 async function setActive(isActive: boolean, o: Record<string, unknown>, c: Common, io: CliIo): Promise<number> {
   const company = await findCompany(o.company as string);
+  if (isActive) refuseIfDeleted(company, 'reactivation');
   if (company.isActive === isActive) {
     io.out(`${company.slug} is already ${isActive ? 'active' : 'suspended'}. Nothing was changed.`);
     return EXIT.OK;
@@ -324,9 +372,33 @@ async function setActive(isActive: boolean, o: Record<string, unknown>, c: Commo
 
 async function inviteAdmin(o: Record<string, unknown>, c: Common, io: CliIo, deps: AdminDeps): Promise<number> {
   const company = await findCompany(o.company as string);
+  refuseIfDeleted(company, 'inviting an administrator');
   const email = o.email as string;
-  if (await prisma.user.findUnique({ where: { email }, select: { id: true } })) {
-    throw new Refusal('An account with this email already exists. Nothing was changed.');
+  const existing = await prisma.user.findUnique({ where: { email }, select: { id: true, companyId: true, role: true } });
+  const adminHere = existing !== null && existing.companyId === company.id && existing.role === 'company_admin';
+
+  if (o.resendSetupEmail === true) {
+    if (!existing || !adminHere) {
+      throw new Refusal(`--resend-setup-email: ${company.slug} has no administrator with this email. Nothing was changed.`);
+    }
+    if (!deps.smtpConfigured) {
+      throw new Refusal('--resend-setup-email: SMTP is not configured, so no link could be delivered. Nothing was changed.');
+    }
+    refuseUnusableSetupLink(deps);
+    if (c.dryRun) {
+      io.out(`Dry run: would email ${email} a new setup link; earlier links would stop working. Nothing was written.`);
+      return EXIT.OK;
+    }
+    // Refuses once the administrator has set a password or signed in.
+    const setup = await resendSetupLink(existing.id, company.id, email, deps.appUrl, { source: SOURCE, operator: c.operator! });
+    io.out('A new setup link was issued; earlier links no longer work.');
+    return deliverSetupLink(setup, io, deps);
+  }
+
+  if (existing) {
+    throw new Refusal(adminHere
+      ? `${email} is already an administrator of ${company.slug}. To email a new setup link, run the same command with --resend-setup-email. Nothing was changed.`
+      : 'An account with this email already exists. Nothing was changed.');
   }
   refuseUnusableSetupLink(deps);
   if (c.dryRun) {
@@ -361,19 +433,65 @@ async function exportCommand(o: Record<string, unknown>, c: Common, io: CliIo): 
     io.out(`Dry run: would export ${company.slug} to ${o.out as string}. Nothing was written.`);
     return EXIT.OK;
   }
-  const result = await exportCompanyData(company.id, o.out as string, { operator: c.operator! });
+  const dir = await newExportDir(o.out as string, company.slug);
+  const result = await exportCompanyData(company.id, dir, { operator: c.operator! });
+  const rows = result.tables.reduce((n, x) => n + x.rows, 0);
+  const files = distinctFileCount(result.files);
   await prisma.auditLog.create({
     data: {
       companyId: company.id, action: 'export', entityType: 'company', entityId: company.id,
       changesAfter: {
-        event: 'company_data_exported', operator: c.operator, source: SOURCE, manifestSha256: result.manifestSha256,
-        rows: result.tables.reduce((n, x) => n + x.rows, 0), files: result.files.length,
+        event: 'company_data_exported', operator: c.operator, source: SOURCE, manifestSha256: result.manifestSha256, rows, files,
       },
     },
   });
-  io.out(`Exported ${company.slug}: ${result.tables.reduce((n, x) => n + x.rows, 0)} rows in ${result.tables.length} tables, ${result.files.length} stored files listed.`);
+  io.out(`Exported ${company.slug}: ${rows} rows in ${result.tables.length} tables, ${files} stored files listed.`);
   io.out(`Directory: ${result.dir}`);
   io.out(`Manifest SHA-256: ${result.manifestSha256}`);
+  return EXIT.OK;
+}
+
+const deleteFilesHint = (companyId: string, manifestPath: string) =>
+  `company-admin delete-files --company deleted-${companyId} --manifest ${manifestPath} --confirm-delete deleted-${companyId}`;
+
+/**
+ * The stored-file step of a deletion: deletes what `files` lists and what is
+ * under the company's prefixes, records the outcome in the audit log and
+ * reports every file left. Exit 4 unless nothing is left.
+ */
+async function fileStep(
+  companyId: string, files: Array<{ store: FileStore; key: string }>, manifestPath: string,
+  c: Common, io: CliIo, deps: AdminDeps, retry: boolean,
+): Promise<number> {
+  let stores: FileStores;
+  try {
+    stores = deps.stores();
+  } catch (err) {
+    // Storage configuration errors name settings, never their values.
+    io.err(`Stored files were not deleted: ${err instanceof Error ? err.message : 'the storage settings are not usable'}.`);
+    io.err(`Fix the storage settings, then run: ${deleteFilesHint(companyId, manifestPath)}`);
+    return EXIT.FILES_LEFT;
+  }
+  const report = await deleteStoredFiles(companyId, files, stores);
+  await prisma.auditLog.create({
+    data: {
+      companyId, action: 'delete', entityType: 'company', entityId: companyId,
+      changesAfter: {
+        event: 'company_files_deleted', deleted: report.deleted, failed: report.failed.length,
+        listed: report.listed, foundUnderPrefixes: report.found,
+        failedKeys: report.failed.slice(0, 100).map((f) => f.key), unlistedPrefixes: report.unlisted.map((u) => u.prefix),
+        retry, operator: c.operator, source: SOURCE,
+      },
+    },
+  });
+  io.out(`Stored files deleted: ${report.deleted} of ${report.listed + report.found} (${report.listed} listed in the export, ` +
+    `${report.found} more found under ${companyPrefixes(companyId).map((p) => p.prefix).join(' and ')}).`);
+  for (const f of report.failed) io.err(`Could not delete stored file ${f.key} (${f.store}: ${f.cause}).`);
+  for (const u of report.unlisted) io.err(`Could not list ${u.prefix} (${u.cause}): what is under it is not deleted.`);
+  if (report.failed.length > 0 || report.unlisted.length > 0) {
+    io.err(`Stored files are left. Run again when the cause is fixed: ${deleteFilesHint(companyId, manifestPath)}`);
+    return EXIT.FILES_LEFT;
+  }
   return EXIT.OK;
 }
 
@@ -388,41 +506,75 @@ async function deleteCommand(o: Record<string, unknown>, c: Common, io: CliIo, d
   }
   const retain = o.retain as Retention[];
   if (c.dryRun) {
-    io.out(`Dry run: would export ${company.slug} to ${o.out as string}, then delete its data (keeping the audit log` +
-      `${retain.includes('financial') ? ' and the financial records' : ''}) and its stored files. Nothing was written.`);
+    io.out(`Dry run: would export ${company.slug} to ${o.out as string} and delete its data in the same transaction (keeping the audit log` +
+      `${retain.includes('financial') ? ' and the financial records' : ''}), then its stored files. Nothing was written.`);
     return EXIT.OK;
   }
 
-  const exported = await exportCompanyData(company.id, o.out as string, { operator: c.operator! });
-  io.out(`Exported first: ${exported.dir} (manifest SHA-256 ${exported.manifestSha256}).`);
-
-  const result = await deleteCompanyData(company.id, retain, {
-    operator: c.operator, source: SOURCE, backupReference: o.backupReference,
-    exportManifestSha256: exported.manifestSha256, storedFiles: exported.files.length,
-  });
+  const dir = await newExportDir(o.out as string, company.slug);
+  let result: DeleteResult;
+  try {
+    result = await deleteCompanyData(company.id, retain, dir, {
+      operator: c.operator!, source: SOURCE, backupReference: o.backupReference,
+    });
+  } catch (err) {
+    if (err instanceof CompanyActiveError) {
+      throw new Refusal(`${company.slug} was reactivated meanwhile. Nothing was deleted; remove the unfinished export ${dir}.`);
+    }
+    io.err(`The deletion did not complete. If company-admin list still shows ${company.slug}, nothing was deleted: ` +
+      `remove the unfinished export ${dir} and run delete again.`);
+    throw err;
+  }
+  const { exported } = result;
+  io.out(`Exported in the same transaction: ${exported.dir} (manifest SHA-256 ${exported.manifestSha256}).`);
   const total = Object.values(result.deleted).reduce((n, x) => n + x, 0);
   io.out(`Deleted ${total} rows of ${company.slug}${result.kept.length ? `; kept: ${result.kept.join(', ')}` : ''}` +
     `${result.anonymisedUsers ? `; ${result.anonymisedUsers} users anonymised` : ''}. A tombstone remains: company ${company.id}, slug deleted-${company.id}.`);
+  return fileStep(company.id, exported.files, exported.manifestPath, c, io, deps, false);
+}
 
-  const failed: StoredFile[] = [];
-  for (const f of exported.files) {
-    try { await deps.deleteFile(f.store, f.key); } catch { failed.push(f); }
+/** Repeats the file step of a deletion, from the manifest that deletion recorded. */
+async function deleteFilesCommand(o: Record<string, unknown>, c: Common, io: CliIo, deps: AdminDeps): Promise<number> {
+  const company = await findCompany(o.company as string);
+  if (o.confirmDelete !== company.slug) {
+    io.err(`Refused: --confirm-delete must repeat the company's slug "${company.slug}". Nothing was changed.`);
+    return EXIT.USAGE;
   }
-  await prisma.auditLog.create({
-    data: {
-      companyId: company.id, action: 'delete', entityType: 'company', entityId: company.id,
-      changesAfter: {
-        event: 'company_files_deleted', deleted: exported.files.length - failed.length, failed: failed.length,
-        operator: c.operator, source: SOURCE,
-      },
+  if (!isDeleted(company) || company.isActive) {
+    throw new Refusal(`${company.slug} is not a deleted company: delete-files only repeats the file step of a deletion. Nothing was changed.`);
+  }
+  const manifestPath = o.manifest as string;
+  let raw: Buffer;
+  try {
+    raw = await readFile(manifestPath);
+  } catch {
+    throw new Refusal(`Cannot read ${manifestPath}. Nothing was changed.`);
+  }
+  const sha256 = createHash('sha256').update(raw).digest('hex');
+  const recorded = await prisma.auditLog.findFirst({
+    where: {
+      companyId: company.id, entityType: 'company', action: 'delete',
+      changesAfter: { path: ['exportManifestSha256'], equals: sha256 },
     },
+    select: { id: true },
   });
-  io.out(`Stored files deleted: ${exported.files.length - failed.length} of ${exported.files.length}.`);
-  if (failed.length > 0) {
-    for (const f of failed) io.err(`Could not delete stored file ${f.key} (${f.table}.${f.field}); delete it from storage by hand.`);
-    return EXIT.FILES_LEFT;
+  if (!recorded) {
+    throw new Refusal(`${manifestPath} is not the manifest that a deletion of ${company.slug} recorded (SHA-256 ${sha256}). Nothing was changed.`);
   }
-  return EXIT.OK;
+  // The deletion's own audit row vouches for these bytes.
+  const manifest = JSON.parse(raw.toString('utf8')) as { company?: { id?: string }; files?: Array<{ store?: unknown; key?: unknown }> };
+  const listed = manifest.files ?? [];
+  const files = listed.filter((f): f is { store: FileStore; key: string } =>
+    (f.store === 'uploads' || f.store === 'storage') && typeof f.key === 'string' && f.key !== '');
+  if (manifest.company?.id !== company.id || files.length !== listed.length) {
+    throw new Refusal(`${manifestPath} does not describe the stored files of ${company.slug}. Nothing was changed.`);
+  }
+  if (c.dryRun) {
+    io.out(`Dry run: would delete the ${distinctFileCount(files)} stored files the manifest lists and everything under ` +
+      `${companyPrefixes(company.id).map((p) => p.prefix).join(' and ')}. Nothing was written.`);
+    return EXIT.OK;
+  }
+  return fileStep(company.id, files, manifestPath, c, io, deps, true);
 }
 
 export async function runCompanyAdmin(argv: string[], io: CliIo, overrides: Partial<AdminDeps> = {}): Promise<number> {
@@ -466,6 +618,7 @@ export async function runCompanyAdmin(argv: string[], io: CliIo, overrides: Part
       case 'invite-admin':  return await inviteAdmin(options, common, io, deps);
       case 'export':        return await exportCommand(options, common, io);
       case 'delete':        return await deleteCommand(options, common, io, deps);
+      case 'delete-files':  return await deleteFilesCommand(options, common, io, deps);
     }
   } catch (err) {
     if (err instanceof Refusal) {
@@ -474,6 +627,10 @@ export async function runCompanyAdmin(argv: string[], io: CliIo, overrides: Part
     }
     if (err instanceof Prisma.PrismaClientKnownRequestError && err.code === 'P2002') {
       io.err('Refused: the record was created by another run at the same time. Run again to check.');
+      return EXIT.REFUSED;
+    }
+    if (err instanceof Prisma.PrismaClientKnownRequestError && err.code === 'P2034') {
+      io.err('Refused: the data changed while this command ran (a write conflict), so its transaction was rolled back. Run it again.');
       return EXIT.REFUSED;
     }
     throw err;

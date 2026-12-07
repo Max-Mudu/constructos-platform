@@ -2,48 +2,77 @@
  * Company export and deletion (operator command scripts/company-admin.ts,
  * services/company-data.service.ts).
  *
- *  - every Prisma model is either a company table, a credential table or the
- *    company itself, so a new table cannot be left out of export or deletion;
- *  - export: one JSON and one CSV file per table plus a manifest; only this
- *    company's rows; no password or token hashes; stored-file keys listed;
+ *  - every Prisma model is a company table, a credential table, an SQL table
+ *    or the company itself; every column that the backup tool's rule treats
+ *    as a file reference is a file field or explained;
+ *  - export: one JSON and one CSV file per table plus a manifest; exactly this
+ *    company's rows, compared with SQL written here rather than the code's own
+ *    scopes; no credential and no column named like a secret; CSV text that a
+ *    spreadsheet would run as a formula is neutralised; every stored-file key
+ *    listed, a finalised revision's photos included;
  *  - deletion: refused without both confirmations, for an active company and
- *    without a backup reference; exports first; deletes only this company's
- *    rows (another company is byte-for-byte unchanged); leaves a tombstone;
- *    deletes only this company's stored files; always keeps the audit log
- *    (the API's database role may not remove audit rows); keeps financial
- *    records (pay-period locks included) only when asked, anonymising the
- *    users, until a second run.
+ *    without a backup reference; the export is written in the deletion's own
+ *    transaction (its manifest SHA-256 is in the deletion's audit row); every
+ *    table holds rows of both companies beforehand; afterwards this company's
+ *    tables are empty but for the audit log, the other company's rows are
+ *    unchanged (read with SQL written here) and a tombstone remains; stored
+ *    files go through the storage drivers: every listed key and everything
+ *    under the company's own prefixes, the other company's objects stay; a
+ *    driver failure is reported with exit code 4 and delete-files repeats the
+ *    step from the manifest; financial records are kept only when asked, with
+ *    exactly the links stated in docs/COMPANY-DATA.md, until a second run.
  *  - pay_period_locks and company_subscriptions are SQL tables (no generated
  *    model): checked through SQL where the database has them.
  */
-import { mkdtempSync, readdirSync, readFileSync, rmSync } from 'fs';
+import { copyFileSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'fs';
 import os from 'os';
 import path from 'path';
+import { createHash, randomUUID } from 'crypto';
 import { FastifyInstance } from 'fastify';
 import { Prisma } from '@prisma/client';
 import { buildApp } from '../src/server';
 import { prisma } from '../src/utils/prisma';
 import {
-  COMPANY_TABLES, CREDENTIAL_TABLES, NOT_COMPANY_TABLES, SQL_MODELS, SQL_TABLES, keptTables,
+  COMPANY_TABLES, CREDENTIAL_TABLES, csvCell, FILE_FIELDS, NOT_COMPANY_TABLES, NOT_FILE_FIELDS, SQL_MODELS, SQL_TABLES,
+  keptTables,
 } from '../src/services/company-data.service';
+import { MemoryStorageDriver } from '../src/services/storage/memory';
+import { LocalStorageDriver } from '../src/services/storage/local';
 import { EXIT, runCompanyAdmin } from '../src/scripts/company-admin';
 import {
   clearDatabase, createTestCompany, createTestUser, createTestProject, createTestSite, createTestWorker,
   assignWorkerToSite, assignUserToProject, createTestLabourEntry, createTestAttendanceRecord, createTestInvoice,
   createTestBudget, createTestLineItem, createTestDelivery, createTestContractor, createTestSupplier,
   createTestNotification, createTestInstruction, createTestDrawing, createTestRevision, createTestDailyReport,
-  createTestWorkPackage, createTestScheduleTask,
+  createTestWorkPackage, createTestScheduleTask, createTestTarget,
 } from './helpers/fixtures';
 
 let app: FastifyInstance;
 let out: string;
 
 const TARGET = 'db.ops.test:5432/ops_db';
-const deps = (deleted: string[] = []) => ({
-  isProduction: false,
-  databaseUrl:  `postgresql://u:not-shown@db.ops.test:5432/ops_db`,
-  deleteFile:   async (_store: string, key: string) => { deleted.push(key); },
-});
+const DATABASE_URL = 'postgresql://u:not-shown@db.ops.test:5432/ops_db';
+
+/** A store whose delete or list can be made to fail, like a bucket that refuses. */
+class FakeStore extends MemoryStorageDriver {
+  readonly failing = new Set<string>();
+  listFails = false;
+
+  async delete(key: string): Promise<void> {
+    if (this.failing.has(key)) throw Object.assign(new Error('refused'), { name: 'AccessDenied' });
+    return super.delete(key);
+  }
+
+  async list(prefix: string): Promise<string[]> {
+    if (this.listFails) throw Object.assign(new Error('refused'), { name: 'AccessDenied' });
+    return super.list(prefix);
+  }
+}
+const fakeStores = () => ({ uploads: new FakeStore(), storage: new FakeStore() });
+type Stores = ReturnType<typeof fakeStores>;
+
+/** Without `s`, the command uses the configured storage (the local driver under test). */
+const deps = (s?: Stores) => ({ isProduction: false, databaseUrl: DATABASE_URL, ...(s && { stores: () => s }) });
 
 function cli(argv: string[], d = deps()) {
   const lines: string[] = [];
@@ -70,52 +99,6 @@ beforeEach(async () => {
 
 afterEach(() => rmSync(out, { recursive: true, force: true }));
 
-/** A company with a row in most tables; returns ids to look for. */
-async function world(slug: string) {
-  const { company, admin } = await createTestCompany(app, slug);
-  const pm = await createTestUser(app, company.id, 'project_manager', `${slug}-pm`);
-  const project = await createTestProject(company.id, `${slug} project`);
-  const site = await createTestSite(company.id, project.id, `${slug} site`);
-  await assignUserToProject(company.id, project.id, pm.id);
-  const worker = await createTestWorker(company.id, { firstName: `${slug}-worker` });
-  await assignWorkerToSite(company.id, project.id, site.id, worker.id, admin.id);
-  const labour = await createTestLabourEntry(company.id, project.id, site.id, worker.id, admin.id);
-  await createTestAttendanceRecord(company.id, project.id, site.id, worker.id, admin.id);
-  const contractor = await createTestContractor(company.id, `${slug} contractor`);
-  const supplier = await createTestSupplier(company.id, { name: `${slug} supplier` });
-  const delivery = await createTestDelivery(company.id, project.id, site.id, admin.id);
-  const budget = await createTestBudget(company.id, project.id);
-  const line = await createTestLineItem(budget.id, company.id, project.id, { budgetedAmount: 1000 });
-  const invoice = await createTestInvoice(company.id, project.id, {
-    invoiceNumber: `${slug}-INV-1`, status: 'approved', totalAmount: 1500, budgetLineItemId: line.id,
-    contractorId: contractor.id, supplierId: supplier.id,
-  });
-  await prisma.invoice.update({ where: { id: invoice.id }, data: { labourEntryId: labour.id, deliveryRecordId: delivery.id } });
-  await prisma.invoicePayment.create({ data: {
-    invoiceId: invoice.id, companyId: company.id, amount: 500, currency: 'USD', paymentDate: new Date('2026-11-01'),
-    method: 'bank', recordedById: admin.id,
-  } });
-  await createTestNotification(company.id, admin.id);
-  await createTestInstruction(company.id, project.id, admin.id);
-  const drawing = await createTestDrawing(company.id, project.id, admin.id);
-  const revision = await createTestRevision(drawing.id, company.id, admin.id);
-  const report = await createTestDailyReport(company.id, project.id, site.id, admin.id);
-  await prisma.dailyReport.update({ where: { id: report.id }, data: { pdfFileKey: `daily/${slug}-report.pdf` } });
-  const wp = await createTestWorkPackage(company.id, project.id, site.id, contractor.id, admin.id);
-  await createTestScheduleTask(company.id, project.id, site.id, contractor.id, admin.id, wp.id);
-  await prisma.company.update({ where: { id: company.id }, data: { logoKey: `logos/${slug}.png` } });
-  await prisma.auditLog.create({ data: { companyId: company.id, userId: admin.id, action: 'update', entityType: 'test' } });
-  await prisma.passwordResetToken.create({ data: { userId: admin.id, tokenHash: `hash-${slug}-secret`, expiresAt: new Date(Date.now() + 60_000) } });
-  // A closed pay period (pay-period lock), written with SQL like the service that owns it.
-  await prisma.$executeRaw`INSERT INTO "pay_period_locks" ("companyId", "action", "lockedThrough", "reason", "createdById")
-    VALUES (${company.id}, 'close'::"PayPeriodLockAction", ${'2026-11-30'}::date, ${`${slug} November closed`}, ${admin.id})`;
-  const revisionRow = await prisma.drawingRevision.findUniqueOrThrow({ where: { id: revision.id }, select: { fileKey: true } });
-  return { company, admin, pm, project, invoice, slug, revisionKey: revisionRow.fileKey };
-}
-
-const payPeriodLocks = async (companyId: string) => (await prisma.$queryRaw<Array<{ n: number }>>`
-  SELECT count(*)::int AS n FROM "pay_period_locks" WHERE "companyId" = ${companyId}`)[0]!.n;
-
 /** SQL tables this database has (company_subscriptions only where its migration ran). */
 async function sqlTablesPresent(): Promise<string[]> {
   const present: string[] = [];
@@ -126,21 +109,209 @@ async function sqlTablesPresent(): Promise<string[]> {
   return present;
 }
 
-/** Rows per company table, for one company. */
+/**
+ * A company with rows in every company and credential table (SQL tables
+ * where present) and stored-file keys in the application's key layout.
+ * Returns ids to look for and the keys its rows name, per store.
+ */
+async function world(slug: string) {
+  const { company, admin } = await createTestCompany(app, slug);
+  const pm = await createTestUser(app, company.id, 'project_manager', `${slug}-pm`);
+  const project = await createTestProject(company.id, `${slug} project`);
+  await prisma.project.update({ where: { id: project.id }, data: { location: `${slug} town` } });
+  const site = await createTestSite(company.id, project.id, `${slug} site`);
+  await prisma.jobSite.update({ where: { id: site.id }, data: { address: `${slug} road 12`, latitude: -1.2921, longitude: 36.8219 } });
+  await assignUserToProject(company.id, project.id, pm.id);
+  const worker = await createTestWorker(company.id, { firstName: `${slug}-worker` });
+  await assignWorkerToSite(company.id, project.id, site.id, worker.id, admin.id);
+  const labour = await createTestLabourEntry(company.id, project.id, site.id, worker.id, admin.id);
+  await createTestAttendanceRecord(company.id, project.id, site.id, worker.id, admin.id);
+  await createTestTarget(company.id, project.id, site.id, admin.id);
+  const contractor = await createTestContractor(company.id, `${slug} contractor`);
+  const supplier = await createTestSupplier(company.id, { name: `${slug} supplier` });
+  const delivery = await createTestDelivery(company.id, project.id, site.id, admin.id);
+  const inventory = await prisma.siteInventory.create({ data: { companyId: company.id, siteId: site.id, materialName: 'Cement', unitOfMeasure: 'bag' } });
+  await prisma.inventoryTransaction.create({ data: {
+    companyId: company.id, siteId: site.id, inventoryId: inventory.id, type: 'delivery_in', quantity: 5, unitOfMeasure: 'bag',
+  } });
+
+  // Finance.
+  const budget = await createTestBudget(company.id, project.id);
+  const line = await createTestLineItem(budget.id, company.id, project.id, { budgetedAmount: 1000 });
+  const invoice = await createTestInvoice(company.id, project.id, {
+    invoiceNumber: `${slug}-INV-1`, status: 'approved', totalAmount: 1500, budgetLineItemId: line.id,
+    contractorId: contractor.id, supplierId: supplier.id,
+  });
+  await prisma.invoice.update({ where: { id: invoice.id }, data: { labourEntryId: labour.id, deliveryRecordId: delivery.id, siteId: site.id } });
+  await prisma.invoicePayment.create({ data: {
+    invoiceId: invoice.id, companyId: company.id, amount: 500, currency: 'USD', paymentDate: new Date('2026-11-01'),
+    method: 'bank', recordedById: admin.id,
+  } });
+  await prisma.invoiceLineItem.create({ data: { invoiceId: invoice.id, companyId: company.id, description: 'Cement', quantity: 10, unitRate: 150, amount: 1500 } });
+  const marketingLine = await createTestLineItem(budget.id, company.id, project.id, { budgetedAmount: 200 });
+  await prisma.marketingBudgetEntry.create({ data: {
+    budgetLineItemId: marketingLine.id, companyId: company.id, projectId: project.id, campaignName: 'Launch', channel: 'radio', budgetedAmount: 200,
+  } });
+  const consultantLine = await createTestLineItem(budget.id, company.id, project.id, { budgetedAmount: 300 });
+  await prisma.consultantCostEntry.create({ data: {
+    budgetLineItemId: consultantLine.id, companyId: company.id, projectId: project.id, consultantType: 'engineer',
+    consultantName: `${slug} engineer`, feeAgreed: 300,
+  } });
+  await prisma.variationOrder.create({ data: {
+    budgetId: budget.id, companyId: company.id, projectId: project.id, referenceNumber: 'VO-1', description: 'Extra slab',
+    amount: 50, requestedById: admin.id,
+  } });
+  await prisma.financeInflow.create({ data: {
+    companyId: company.id, sourceType: 'loan', sourceName: `${slug} bank`, amount: 5000, transactionDate: new Date('2026-11-01'),
+    recordedById: admin.id,
+  } });
+
+  // People, documents and schedules.
+  await createTestNotification(company.id, admin.id);
+  await prisma.notificationPreference.create({ data: { companyId: company.id, userId: admin.id, type: 'invoice_approved' } });
+  const instruction = await createTestInstruction(company.id, project.id, admin.id);
+  const drawing = await createTestDrawing(company.id, project.id, admin.id);
+  const revision = await createTestRevision(drawing.id, company.id, admin.id);
+  await prisma.drawingComment.create({ data: { companyId: company.id, drawingId: drawing.id, revisionId: revision.id, userId: admin.id, text: 'Check the beam' } });
+  await prisma.consultantAssignment.create({ data: { companyId: company.id, projectId: project.id, userId: pm.id, consultantType: 'architect' } });
+  const wp = await createTestWorkPackage(company.id, project.id, site.id, contractor.id, admin.id);
+  const task = await createTestScheduleTask(company.id, project.id, site.id, contractor.id, admin.id, wp.id);
+  const next = await createTestScheduleTask(company.id, project.id, site.id, contractor.id, admin.id, wp.id, 'Second task');
+  await prisma.scheduleDependency.create({ data: { companyId: company.id, taskId: next.id, dependsOnTaskId: task.id } });
+  await prisma.scheduleMilestone.create({ data: {
+    companyId: company.id, projectId: project.id, siteId: site.id, taskId: task.id, name: 'Slab done', plannedDate: new Date('2026-12-01'),
+  } });
+  await prisma.scheduleActivity.create({ data: { scheduleTaskId: task.id, userId: admin.id, type: 'comment' } });
+  const plan = await prisma.weeklyPlan.create({ data: {
+    companyId: company.id, projectId: project.id, siteId: site.id, contractorId: contractor.id,
+    weekStartDate: new Date('2026-11-02'), createdById: admin.id,
+  } });
+  await prisma.weeklyPlanItem.create({ data: { weeklyPlanId: plan.id, taskId: task.id } });
+  const schedule = await prisma.contractorSchedule.create({ data: {
+    companyId: company.id, projectId: project.id, contractorId: contractor.id, scopeOfWork: 'Frame',
+    startDate: new Date('2026-11-01'), endDate: new Date('2026-12-31'),
+  } });
+  await prisma.contractorMilestone.create({ data: { scheduleId: schedule.id, name: 'Frame up', dueDate: new Date('2026-12-15') } });
+
+  // Credentials and devices.
+  await prisma.pushToken.create({ data: { userId: admin.id, companyId: company.id, token: `push-${slug}-secret`, platform: 'expo' } });
+  await prisma.refreshToken.create({ data: { userId: admin.id, tokenHash: `refresh-${slug}-secret`, expiresAt: new Date(Date.now() + 60_000) } });
+  await prisma.passwordResetToken.create({ data: { userId: admin.id, tokenHash: `hash-${slug}-secret`, expiresAt: new Date(Date.now() + 60_000) } });
+
+  // Stored files. Uploads carry no company in their key; daily reports and the logo do.
+  const uploadKey = (dir: string, ext: string) => `${dir}/${randomUUID()}.${ext}`;
+  const deliveryPhoto = uploadKey('photos', 'jpg');
+  const deliveryDocument = uploadKey('documents', 'pdf');
+  const attachment = uploadKey('instructions', 'pdf');
+  await prisma.deliveryPhoto.create({ data: {
+    deliveryRecordId: delivery.id, companyId: company.id, fileUrl: `/uploads/${deliveryPhoto}`, fileKey: deliveryPhoto,
+    fileName: 'gate.jpg', fileSizeBytes: 10, uploadedById: admin.id,
+  } });
+  await prisma.deliveryDocument.create({ data: {
+    deliveryRecordId: delivery.id, companyId: company.id, fileUrl: `/uploads/${deliveryDocument}`, fileKey: deliveryDocument,
+    fileName: 'note.pdf', fileSizeBytes: 10, fileType: 'application/pdf', uploadedById: admin.id,
+  } });
+  await prisma.instructionAttachment.create({ data: {
+    instructionId: instruction.id, companyId: company.id, fileUrl: `/uploads/${attachment}`, fileKey: attachment,
+    fileName: 'instruction.pdf', fileSizeBytes: 10, fileType: 'application/pdf', uploadedById: admin.id,
+  } });
+  const drawingFile = (await prisma.drawingRevision.findUniqueOrThrow({ where: { id: revision.id }, select: { fileKey: true } })).fileKey;
+  const report = await createTestDailyReport(company.id, project.id, site.id, admin.id);
+  const reportDir = `daily-reports/${company.id}/${report.id}`;
+  const reportPhoto = `${reportDir}/photos/${randomUUID()}.jpg`;
+  await prisma.dailyReportPhoto.create({ data: {
+    companyId: company.id, dailyReportId: report.id, fileKey: reportPhoto, fileName: 'slab.jpg', fileType: 'image/jpeg',
+    fileSizeBytes: 10, sha256: 'a'.repeat(64), uploadedById: admin.id,
+  } });
+  // A photo the reopened draft no longer has: only the finalised revision names it.
+  const revisionPhoto = `${reportDir}/photos/${randomUUID()}.jpg`;
+  const revisionPdf = `${reportDir}/rev-0-${randomUUID()}.pdf`;
+  await prisma.dailyReportRevision.create({ data: {
+    companyId: company.id, dailyReportId: report.id, revision: 0, content: {}, contentSchemaVersion: 1,
+    photos: [
+      { photoId: randomUUID(), fileKey: revisionPhoto, sha256: 'b'.repeat(64), caption: '', sortOrder: 0 },
+      { photoId: randomUUID(), fileKey: reportPhoto, sha256: 'a'.repeat(64), caption: '', sortOrder: 1 },
+    ],
+    pdfFileKey: revisionPdf, contentHash: 'c'.repeat(64), finalisedById: admin.id, finalisedAt: new Date('2026-11-03T10:00:00Z'),
+  } });
+  const reportPdf = `${reportDir}/rev-1-${randomUUID()}.pdf`;
+  await prisma.dailyReport.update({ where: { id: report.id }, data: { pdfFileKey: reportPdf } });
+  const logo = `companies/${company.id}/logo/${slug}.png`;
+  await prisma.company.update({ where: { id: company.id }, data: { logoKey: logo } });
+
+  await prisma.auditLog.create({ data: { companyId: company.id, userId: admin.id, action: 'update', entityType: 'test' } });
+  // A closed pay period (pay-period lock), written with SQL like the service that owns it.
+  await prisma.$executeRaw`INSERT INTO "pay_period_locks" ("companyId", "action", "lockedThrough", "reason", "createdById")
+    VALUES (${company.id}, 'close'::"PayPeriodLockAction", ${'2026-11-30'}::date, ${`${slug} November closed`}, ${admin.id})`;
+  if ((await sqlTablesPresent()).includes('company_subscriptions')) {
+    await prisma.$executeRaw`INSERT INTO "company_subscriptions" ("companyId", "plan", "status")
+      VALUES (${company.id}, ${'Standard'}, 'active'::"CompanySubscriptionStatus")`;
+  }
+  return {
+    company, admin, pm, project, site, invoice, contractor, supplier, delivery, labour, slug,
+    files: {
+      uploads: [deliveryPhoto, deliveryDocument, attachment, drawingFile],
+      storage: [reportPhoto, revisionPhoto, revisionPdf, reportPdf, logo],
+    },
+  };
+}
+type World = Awaited<ReturnType<typeof world>>;
+
+async function putFiles(s: { uploads: MemoryStorageDriver | LocalStorageDriver; storage: MemoryStorageDriver | LocalStorageDriver }, w: World) {
+  for (const key of w.files.uploads) await s.uploads.put(key, Buffer.from(key), { contentType: 'application/octet-stream' });
+  for (const key of w.files.storage) await s.storage.put(key, Buffer.from(key), { contentType: 'application/octet-stream' });
+}
+
+const suspend = (w: World) => prisma.company.update({ where: { id: w.company.id }, data: { isActive: false } });
+
+const payPeriodLocks = async (companyId: string) => (await prisma.$queryRaw<Array<{ n: number }>>`
+  SELECT count(*)::int AS n FROM "pay_period_locks" WHERE "companyId" = ${companyId}`)[0]!.n;
+
+// ─── Independent oracle: SQL written here, not the code's own scopes ──────────
+
+/** Tables without a companyId column: their company is their parent's. */
+const VIA_PARENT_SQL: Record<string, string> = {
+  weekly_plan_items:     'SELECT c.* FROM "weekly_plan_items" c JOIN "weekly_plans" p ON p."id" = c."weeklyPlanId" WHERE p."companyId" = $1 ORDER BY c."id"',
+  schedule_activities:   'SELECT c.* FROM "schedule_activities" c JOIN "schedule_tasks" p ON p."id" = c."scheduleTaskId" WHERE p."companyId" = $1 ORDER BY c."id"',
+  contractor_milestones: 'SELECT c.* FROM "contractor_milestones" c JOIN "contractor_schedules" p ON p."id" = c."scheduleId" WHERE p."companyId" = $1 ORDER BY c."id"',
+  password_reset_tokens: 'SELECT c.* FROM "password_reset_tokens" c JOIN "users" p ON p."id" = c."userId" WHERE p."companyId" = $1 ORDER BY c."id"',
+  refresh_tokens:        'SELECT c.* FROM "refresh_tokens" c JOIN "users" p ON p."id" = c."userId" WHERE p."companyId" = $1 ORDER BY c."id"',
+};
+
+async function rowsOf(table: string, companyId: string): Promise<Array<Record<string, unknown>>> {
+  let sql = VIA_PARENT_SQL[table];
+  if (sql === undefined) {
+    const [has] = await prisma.$queryRaw<Array<{ ok: boolean }>>`
+      SELECT EXISTS (SELECT 1 FROM information_schema.columns
+                     WHERE table_schema = 'public' AND table_name = ${table} AND column_name = 'companyId') AS ok`;
+    if (!has?.ok) throw new Error(`${table} has no companyId column: add its SQL to VIA_PARENT_SQL`);
+    sql = `SELECT * FROM "${table}" WHERE "companyId" = $1 ORDER BY 1`;
+  }
+  return prisma.$queryRawUnsafe(sql, companyId);
+}
+
+const stringify = (v: unknown) => JSON.stringify(v, (_k, x) => (typeof x === 'bigint' ? x.toString() : x));
+
+/** Every company and credential table (SQL tables where present) with this company's rows. */
 async function snapshot(companyId: string): Promise<Record<string, string>> {
   const snap: Record<string, string> = {};
-  for (const spec of [...COMPANY_TABLES, ...CREDENTIAL_TABLES]) {
-    const name = spec.model.charAt(0).toLowerCase() + spec.model.slice(1);
-    const rows = await (prisma as unknown as Record<string, { findMany(a: object): Promise<unknown[]> }>)[name]!
-      .findMany({ where: spec.where(companyId), orderBy: { id: 'asc' } });
-    snap[spec.table] = JSON.stringify(rows);
-  }
-  for (const table of await sqlTablesPresent()) {
-    snap[table] = JSON.stringify(await prisma.$queryRawUnsafe(`SELECT * FROM "${table}" WHERE "companyId" = $1 ORDER BY 1`, companyId));
-  }
-  snap.companies = JSON.stringify(await prisma.company.findUnique({ where: { id: companyId } }));
+  const tables = [...COMPANY_TABLES, ...CREDENTIAL_TABLES].map((s) => s.table).concat(await sqlTablesPresent());
+  for (const table of tables) snap[table] = stringify(await rowsOf(table, companyId));
+  snap.companies = stringify(await prisma.$queryRaw`SELECT * FROM "companies" WHERE "id" = ${companyId}`);
   return snap;
 }
+const emptyTables = (snap: Record<string, string>) => Object.entries(snap).filter(([, rows]) => rows === '[]').map(([t]) => t);
+
+/** The one export directory written under `out`. */
+function exportDir(): string {
+  const dirs = readdirSync(out);
+  expect(dirs).toHaveLength(1);
+  return path.join(out, dirs[0]!);
+}
+
+const sha256Of = (file: string) => createHash('sha256').update(readFileSync(file)).digest('hex');
+
+// ─── Coverage ────────────────────────────────────────────────────────────────
 
 it('every model is a company table, a credential table, an SQL table or the company itself', () => {
   const listed: string[] = [...COMPANY_TABLES, ...CREDENTIAL_TABLES].map((s) => s.model as string)
@@ -151,49 +322,120 @@ it('every model is a company table, a credential table, an SQL table or the comp
   expect(listed.filter((m) => !models.includes(m)).every((m) => SQL_MODELS.includes(m))).toBe(true);
 });
 
+it('every column the backup tool treats as a file reference is a file field or explained', () => {
+  // The rule of ops/backup/sql/file-keys.psql: text columns named like a file
+  // key or a link, and every JSON column (searched for "fileKey").
+  const FILE_COLUMN = /((file|logo|photo|image|picture|pdf|document|attachment|signature|storage|object)_?key|url)$/i;
+  const candidates = Prisma.dmmf.datamodel.models.flatMap((m) => m.fields
+    .filter((f) => f.kind === 'scalar' && ((f.type === 'String' && FILE_COLUMN.test(f.name)) || f.type === 'Json'))
+    .map((f) => `${m.name}.${f.name}`));
+  const listed = FILE_FIELDS.map((f) => `${f.model}.${f.field}`);
+  expect(candidates.filter((c) => !listed.includes(c) && !Object.hasOwn(NOT_FILE_FIELDS, c))).toEqual([]);
+  expect([...listed, ...Object.keys(NOT_FILE_FIELDS)].filter((c) => !candidates.includes(c))).toEqual([]);
+  expect(listed).toEqual(expect.arrayContaining(['DailyReportRevision.photos', 'DailyReportRevision.pdfFileKey', 'Company.logoKey']));
+});
+
+it('CSV cells: text a spreadsheet would run as a formula starts with an apostrophe; numbers keep their sign', () => {
+  expect(csvCell('=1+2')).toBe("'=1+2");
+  expect(csvCell('+254700000000')).toBe("'+254700000000");
+  expect(csvCell('-2+3')).toBe("'-2+3");
+  expect(csvCell('@SUM(A1)')).toBe("'@SUM(A1)");
+  expect(csvCell('\tcmd')).toBe("'\tcmd");
+  expect(csvCell('\rcmd')).toBe('"\'\rcmd"');
+  expect(csvCell('a=b, c')).toBe('"a=b, c"');
+  expect(csvCell(-5)).toBe('-5');
+  expect(csvCell(new Prisma.Decimal('-12.50'))).toBe('-12.5');
+  expect(csvCell({ note: '=1+2' })).toBe('"{""note"":""=1+2""}"');
+  expect(csvCell(null)).toBe('');
+});
+
+// ─── Export ──────────────────────────────────────────────────────────────────
+
 describe('export', () => {
-  it('writes this company only, per table as JSON and CSV, without credentials, and lists stored files', async () => {
+  it('writes exactly this company, per table as JSON and CSV, without credentials or secret columns, and lists its stored files', async () => {
     const a = await world('exp-a');
     const b = await world('exp-b');
+    await prisma.supplier.update({ where: { id: a.supplier.id }, data: { contactPerson: '=HYPERLINK("http://example.invalid")' } });
+    const tables = [...COMPANY_TABLES.map((s) => s.table), ...await sqlTablesPresent()];
+    const keyOf = (r: Record<string, unknown>) => String(r.id ?? r.companyId);
+    // This company's rows before the export (which adds its own audit row), read with SQL written here.
+    const expected: Record<string, string[]> = { companies: [a.company.id] };
+    for (const table of tables) expected[table] = (await rowsOf(table, a.company.id)).map(keyOf).sort();
 
     const res = await cli(['export', '--company', a.slug, '--out', out]);
     expect(res.code).toBe(EXIT.OK);
-    const [dir] = readdirSync(out);
-    const files = readdirSync(path.join(out, dir!));
-    for (const table of [...COMPANY_TABLES.map((s) => s.table), ...await sqlTablesPresent()]) {
-      expect(files).toEqual(expect.arrayContaining([`${table}.json`, `${table}.csv`]));
-    }
-    expect(files).not.toEqual(expect.arrayContaining(['password_reset_tokens.json']));
+    const dir = exportDir();
+    const files = readdirSync(dir);
+    for (const table of tables) expect(files).toEqual(expect.arrayContaining([`${table}.json`, `${table}.csv`]));
+    for (const table of CREDENTIAL_TABLES.map((s) => s.table)) expect(files).not.toContain(`${table}.json`);
 
-    // Data files (the manifest names the fields it left out).
-    const all = files.filter((f) => f !== 'manifest.json')
-      .map((f) => readFileSync(path.join(out, dir!, f), 'utf8')).join('\n');
-    expect(Object.keys(JSON.parse(readFileSync(path.join(out, dir!, 'users.json'), 'utf8'))[0])).not.toContain('passwordHash');
-    for (const leak of [b.company.id, b.admin.id, b.admin.email, b.slug, b.invoice.id, 'passwordHash', 'hash-exp-a-secret']) {
+    // Exactly this company's rows, table by table; none of them empty.
+    for (const [table, ids] of Object.entries(expected)) {
+      const exported = JSON.parse(readFileSync(path.join(dir, `${table}.json`), 'utf8')) as Array<Record<string, unknown>>;
+      expect([table, exported.map(keyOf).sort()]).toEqual([table, ids]);
+      expect([table, ids.length]).not.toEqual([table, 0]);
+    }
+
+    // No credential and no column named like a secret, in any file written.
+    // A new column that matches is reviewed: excluded (EXCLUDED_FIELDS) or, if harmless, added here.
+    const SECRET = /token|hash|secret|passw|pwd|otp/;
+    const REVIEWED = ['daily_reports.contentHash', 'daily_report_revisions.contentHash']; // hashes of report content
+    const secretLooking: string[] = [];
+    for (const file of files.filter((f) => f.endsWith('.csv'))) {
+      const header = readFileSync(path.join(dir, file), 'utf8').split('\n')[0]!.split(',');
+      for (const column of header) {
+        const name = `${file.replace(/\.csv$/, '')}.${column}`;
+        if (SECRET.test(column.toLowerCase()) && !REVIEWED.includes(name)) secretLooking.push(name);
+      }
+    }
+    expect(secretLooking).toEqual([]);
+    // The check can fail: the columns it lets through are there and match it.
+    for (const name of REVIEWED) {
+      const [table, column] = name.split('.') as [string, string];
+      expect(readFileSync(path.join(dir, `${table}.csv`), 'utf8').split('\n')[0]!.split(',')).toContain(column);
+      expect(SECRET.test(column.toLowerCase())).toBe(true);
+    }
+    const all = files.filter((f) => f !== 'manifest.json').map((f) => readFileSync(path.join(dir, f), 'utf8')).join('\n');
+    for (const leak of [b.company.id, b.admin.id, b.admin.email, b.slug, b.invoice.id, 'passwordHash',
+      'hash-exp-a-secret', 'refresh-exp-a-secret', 'push-exp-a-secret']) {
       expect(all).not.toContain(leak);
     }
 
-    const manifest = JSON.parse(readFileSync(path.join(out, dir!, 'manifest.json'), 'utf8'));
+    // CSV text is neutralised for spreadsheets; JSON keeps the value.
+    expect(readFileSync(path.join(dir, 'suppliers.csv'), 'utf8')).toContain(`"'=HYPERLINK(""http://example.invalid"")"`);
+    expect(JSON.parse(readFileSync(path.join(dir, 'suppliers.json'), 'utf8'))[0].contactPerson).toBe('=HYPERLINK("http://example.invalid")');
+
+    const manifest = JSON.parse(readFileSync(path.join(dir, 'manifest.json'), 'utf8'));
+    expect(manifest).toMatchObject({ purpose: 'export', company: { id: a.company.id, slug: a.slug } });
     const rows = (t: string) => manifest.tables.find((x: { table: string }) => x.table === t)?.rows;
     expect(rows('users')).toBe(2);
     expect(rows('invoices')).toBe(1);
-    expect(rows('invoice_payments')).toBe(1);
     expect(rows('pay_period_locks')).toBe(1);
-    const lock = JSON.parse(readFileSync(path.join(out, dir!, 'pay_period_locks.json'), 'utf8'))[0];
+    expect(rows('companies')).toBe(1);
+    const lock = JSON.parse(readFileSync(path.join(dir, 'pay_period_locks.json'), 'utf8'))[0];
     expect(lock).toMatchObject({ companyId: a.company.id, action: 'close', reason: 'exp-a November closed', createdById: a.admin.id });
     expect(String(lock.lockedThrough)).toMatch(/^2026-11-30/);
-    expect(rows('companies')).toBe(1);
-    expect(JSON.parse(readFileSync(path.join(out, dir!, 'invoices.json'), 'utf8'))[0].id).toBe(a.invoice.id);
-    expect(readFileSync(path.join(out, dir!, 'users.csv'), 'utf8').split('\n')[0]).toContain('email');
-    expect(manifest.files.map((f: { key: string }) => f.key)).toEqual(expect.arrayContaining([a.revisionKey, 'daily/exp-a-report.pdf', 'logos/exp-a.png']));
-    expect(JSON.stringify(manifest.files)).not.toContain('exp-b');
+    // Every key the rows name, a revision's photo included; none of the other company's.
+    const listed = (store: string) => [...new Set(manifest.files.filter((f: { store: string }) => f.store === store)
+      .map((f: { key: string }) => f.key))].sort();
+    expect(listed('uploads')).toEqual([...a.files.uploads].sort());
+    expect(listed('storage')).toEqual([...a.files.storage].sort());
+    expect(manifest.storagePrefixes).toEqual([`daily-reports/${a.company.id}/`, `companies/${a.company.id}/`]);
+    expect(res.text).toContain(`${a.files.uploads.length + a.files.storage.length} stored files listed`);
 
     // Read-only, apart from its own audit row.
     expect(await prisma.auditLog.count({ where: { companyId: a.company.id, action: 'export' } })).toBe(1);
+    const audit = await prisma.auditLog.findFirstOrThrow({ where: { companyId: a.company.id, action: 'export' } });
+    expect(audit.changesAfter).toMatchObject({ manifestSha256: sha256Of(path.join(dir, 'manifest.json')) });
   });
 });
 
+// ─── Deletion ────────────────────────────────────────────────────────────────
+
 describe('delete', () => {
+  const deleteArgs = (slug: string, extra: string[] = []) =>
+    ['delete', '--company', slug, '--out', out, '--backup-reference', 'pg-dump-2026-12-08', '--confirm-delete', slug, ...extra];
+
   it('refuses without both confirmations, while active, and without a backup reference', async () => {
     const a = await world('del-guard');
     const before = await snapshot(a.company.id);
@@ -213,98 +455,245 @@ describe('delete', () => {
     expect(readdirSync(out)).toEqual([]);
   });
 
-  it('exports first, deletes only this company, leaves a tombstone and deletes only its files', async () => {
+  it('exports in its own transaction, deletes exactly this company, leaves a tombstone and deletes only its stored files', async () => {
+    const s = fakeStores();
     const a = await world('del-a');
     const b = await world('del-b');
-    await prisma.company.update({ where: { id: a.company.id }, data: { isActive: false } });
+    await putFiles(s, a);
+    await putFiles(s, b);
+    // Objects no row names any more (a PDF attempt that failed), under each company's prefix.
+    const strayA = `daily-reports/${a.company.id}/${randomUUID()}/rev-1-${randomUUID()}.pdf`;
+    const strayB = `daily-reports/${b.company.id}/${randomUUID()}/rev-1-${randomUUID()}.pdf`;
+    for (const key of [strayA, strayB]) await s.storage.put(key, Buffer.from('pdf'), { contentType: 'application/pdf' });
+    await suspend(a);
+    const aBefore = await snapshot(a.company.id);
     const bBefore = await snapshot(b.company.id);
+    // Not vacuous: every table holds rows of both companies.
+    expect(emptyTables(aBefore)).toEqual([]);
+    expect(emptyTables(bBefore)).toEqual([]);
     const auditBefore = (await prisma.auditLog.findMany({ where: { companyId: a.company.id }, select: { id: true } })).map((r) => r.id);
-    expect(auditBefore.length).toBeGreaterThan(0);
-    const removed: string[] = [];
 
-    const res = await cli(['delete', '--company', a.slug, '--out', out, '--backup-reference', 'pg-dump-2026-12-04', '--confirm-delete', a.slug], deps(removed));
+    const res = await cli(deleteArgs(a.slug), deps(s));
     expect(res.code).toBe(EXIT.OK);
-    expect(res.text).not.toMatch(/not-shown|hash-del-a-secret/);
+    expect(res.text).not.toMatch(/not-shown|hash-del-a-secret|refresh-del-a-secret|push-del-a-secret/);
     expect(res.text).toContain(`A tombstone remains: company ${a.company.id}, slug deleted-${a.company.id}.`);
-    expect(readdirSync(out)).toHaveLength(1);                                       // the export
+    const listedCount = a.files.uploads.length + a.files.storage.length;
+    expect(res.text).toContain(`Stored files deleted: ${listedCount + 1} of ${listedCount + 1} (${listedCount} listed in the export, ` +
+      `1 more found under daily-reports/${a.company.id}/ and companies/${a.company.id}/).`);
 
-    const after = await snapshot(a.company.id);
-    expect(JSON.parse(after.pay_period_locks!)).toEqual([]);
-    for (const table of await sqlTablesPresent()) expect([table, JSON.parse(after[table]!)]).toEqual([table, []]);
-    for (const spec of [...COMPANY_TABLES, ...CREDENTIAL_TABLES]) {
-      const left = JSON.parse(after[spec.table]!);
-      if (spec.table === 'audit_logs') {
-        // Kept, every row; the deletion adds its own two. The foreign key
-        // clears the link to the deleted users.
-        type Row = { id: string; userId: string | null; changesAfter: { event?: string } };
-        expect(left.filter((r: Row) => auditBefore.includes(r.id))).toHaveLength(auditBefore.length);
-        expect(left.filter((r: Row) => !auditBefore.includes(r.id)).map((r: Row) => r.changesAfter.event).sort())
-          .toEqual(['company_data_deleted', 'company_files_deleted']);
-        expect(left.filter((r: Row) => r.userId !== null)).toEqual([]);
-      } else {
-        expect([spec.table, left]).toEqual([spec.table, []]);
-      }
+    // The export: written by the deletion's transaction, which recorded its SHA-256, and holding what was deleted.
+    const dir = exportDir();
+    const manifest = JSON.parse(readFileSync(path.join(dir, 'manifest.json'), 'utf8'));
+    expect(manifest).toMatchObject({ purpose: 'deletion', company: { id: a.company.id, slug: a.slug } });
+    for (const [table, rows] of Object.entries(aBefore)) {
+      const counted = manifest.tables.find((x: { table: string }) => x.table === table)?.rows;
+      if (CREDENTIAL_TABLES.some((c) => c.table === table)) expect(counted).toBeUndefined();
+      else expect([table, counted]).toEqual([table, JSON.parse(rows).length]);
     }
+    const deletion = await prisma.auditLog.findFirstOrThrow({
+      where: { companyId: a.company.id, entityType: 'company', changesAfter: { path: ['event'], equals: 'company_data_deleted' } },
+    });
+    expect(deletion.changesAfter).toMatchObject({
+      backupReference: 'pg-dump-2026-12-08', operator: 'ops-test', retained: [], kept: ['audit_logs'],
+      deleted: { pay_period_locks: 1, weekly_plan_items: 1, push_tokens: 1, daily_report_revisions: 1, delivery_photos: 1 },
+      exportManifestSha256: sha256Of(path.join(dir, 'manifest.json')), storedFiles: listedCount,
+    });
+    const filesAudit = await prisma.auditLog.findFirstOrThrow({
+      where: { companyId: a.company.id, changesAfter: { path: ['event'], equals: 'company_files_deleted' } },
+    });
+    expect(filesAudit.changesAfter).toMatchObject({ deleted: listedCount + 1, failed: 0, listed: listedCount, foundUnderPrefixes: 1, retry: false });
+
+    // This company: nothing left but the audit log and the tombstone (SQL written here).
+    const after = await snapshot(a.company.id);
+    for (const [table, rows] of Object.entries(after)) {
+      if (table === 'companies' || table === 'audit_logs') continue;
+      expect([table, JSON.parse(rows)]).toEqual([table, []]);
+    }
+    type AuditRow = { id: string; userId: string | null; changesAfter: { event?: string } };
+    const audit = JSON.parse(after.audit_logs!) as AuditRow[];
+    expect(audit.filter((r) => auditBefore.includes(r.id))).toHaveLength(auditBefore.length);
+    expect(audit.filter((r) => !auditBefore.includes(r.id)).map((r) => r.changesAfter.event).sort())
+      .toEqual(['company_data_deleted', 'company_files_deleted']);
+    expect(audit.filter((r) => r.userId !== null)).toEqual([]);
     const tomb = await prisma.company.findUniqueOrThrow({ where: { id: a.company.id } });
     expect(tomb).toMatchObject({ name: 'Deleted company', slug: `deleted-${a.company.id}`, isActive: false, logoKey: null });
-    const deletion = await prisma.auditLog.findFirstOrThrow({ where: { companyId: a.company.id, entityType: 'company', action: 'delete' }, orderBy: { createdAt: 'asc' } });
-    expect(deletion.changesAfter).toMatchObject({ backupReference: 'pg-dump-2026-12-04', operator: 'ops-test', retained: [],
-      kept: ['audit_logs'], deleted: { pay_period_locks: 1 } });
 
-    expect([...removed].sort()).toEqual([a.revisionKey, 'daily/del-a-report.pdf', 'logos/del-a.png'].sort());
+    // Stored files: this company's are gone, the other company's all stay.
+    expect([...s.uploads.objects.keys()].sort()).toEqual([...b.files.uploads].sort());
+    expect([...s.storage.objects.keys()].sort()).toEqual([...b.files.storage, strayB].sort());
+
+    // The other company: every row as it was (SQL written here).
     expect(await snapshot(b.company.id)).toEqual(bBefore);
   });
 
-  it('keeps invoices, budgets and pay-period locks when asked, anonymising the users; a second run without it removes them', async () => {
-    expect(keptTables([])).toEqual(['audit_logs']);
-    expect(keptTables(['financial'])).toEqual(expect.arrayContaining(['audit_logs', 'pay_period_locks', 'invoices', 'budgets', 'users']));
-    expect(keptTables(['financial'])).not.toEqual(expect.arrayContaining(['company_subscriptions']));
-    const a = await world('del-keep');
-    await prisma.company.update({ where: { id: a.company.id }, data: { isActive: false } });
+  it('counts a stored file the storage refuses (exit 4); delete-files repeats the step from the recorded manifest only', async () => {
+    const s = fakeStores();
+    const a = await world('del-fail');
+    await putFiles(s, a);
+    const stray = `daily-reports/${a.company.id}/${randomUUID()}/rev-2-${randomUUID()}.pdf`;
+    await s.storage.put(stray, Buffer.from('pdf'), { contentType: 'application/pdf' });
+    await suspend(a);
+    const stuck = a.files.storage[1]!;  // the photo only a finalised revision names
+    s.storage.failing.add(stuck);
+    s.storage.listFails = true;
 
-    const res = await cli(['delete', '--company', a.slug, '--out', out, '--backup-reference', 'snap-2',
-      '--confirm-delete', a.slug, '--retain', 'financial']);
+    const res = await cli(deleteArgs(a.slug), deps(s));
+    expect(res.code).toBe(EXIT.FILES_LEFT);
+    const listedCount = a.files.uploads.length + a.files.storage.length;
+    expect(res.text).toContain(`Stored files deleted: ${listedCount - 1} of ${listedCount} (${listedCount} listed in the export, 0 more found`);
+    expect(res.text).toContain(`ERR Could not delete stored file ${stuck} (storage: AccessDenied).`);
+    expect(res.text).toContain(`ERR Could not list daily-reports/${a.company.id}/ (AccessDenied): what is under it is not deleted.`);
+    expect(res.text).toMatch(/ERR Stored files are left\. Run again when the cause is fixed: company-admin delete-files /);
+    expect(s.storage.objects.has(stuck)).toBe(true);
+    expect(s.storage.objects.has(stray)).toBe(true);
+    const tomb = `deleted-${a.company.id}`;
+    const audit = await prisma.auditLog.findFirstOrThrow({
+      where: { companyId: a.company.id, changesAfter: { path: ['event'], equals: 'company_files_deleted' } },
+    });
+    expect(audit.changesAfter).toMatchObject({
+      deleted: listedCount - 1, failed: 1, failedKeys: [stuck],
+      unlistedPrefixes: [`daily-reports/${a.company.id}/`, `companies/${a.company.id}/`], retry: false,
+    });
+
+    const manifestPath = path.join(exportDir(), 'manifest.json');
+    // Only the manifest this deletion recorded, only for the tombstone, with --confirm-delete.
+    const tampered = path.join(out, 'tampered.json');
+    const forged = JSON.parse(readFileSync(manifestPath, 'utf8'));
+    forged.files.push({ table: 'x', field: 'fileKey', store: 'uploads', key: 'photos/someone-else.jpg' });
+    writeFileSync(tampered, JSON.stringify(forged, null, 2));
+    const refusedTampered = await cli(['delete-files', '--company', tomb, '--manifest', tampered, '--confirm-delete', tomb], deps(s));
+    expect(refusedTampered.code).toBe(EXIT.REFUSED);
+    expect(refusedTampered.text).toContain('is not the manifest that a deletion of');
+    expect((await cli(['delete-files', '--company', tomb, '--manifest', manifestPath, '--confirm-delete', 'x'], deps(s))).code).toBe(EXIT.USAGE);
+    const other = await world('del-live');
+    const copy = path.join(out, 'copy.json');
+    copyFileSync(manifestPath, copy);
+    const refusedLive = await cli(['delete-files', '--company', other.slug, '--manifest', copy, '--confirm-delete', other.slug], deps(s));
+    expect(refusedLive.code).toBe(EXIT.REFUSED);
+    expect(refusedLive.text).toContain('is not a deleted company');
+    expect(s.storage.objects.has(stuck)).toBe(true);
+
+    // Once the storage works again.
+    s.storage.failing.clear();
+    s.storage.listFails = false;
+    const again = await cli(['delete-files', '--company', tomb, '--manifest', manifestPath, '--confirm-delete', tomb], deps(s));
+    expect(again.code).toBe(EXIT.OK);
+    expect(again.text).toContain(`Stored files deleted: ${listedCount + 1} of ${listedCount + 1} (${listedCount} listed in the export, 1 more found`);
+    expect(s.uploads.objects.size).toBe(0);
+    expect(s.storage.objects.size).toBe(0);
+    expect(await prisma.auditLog.count({
+      where: { companyId: a.company.id, changesAfter: { path: ['retry'], equals: true } },
+    })).toBe(1);
+  });
+
+  it('when the storage settings are unusable, deletes the rows and leaves every file for delete-files (exit 4)', async () => {
+    const a = await world('del-nostore');
+    await suspend(a);
+    const res = await cli(deleteArgs(a.slug), {
+      ...deps(), stores: () => { throw new Error('STORAGE_DRIVER=s3 requires these environment variables: S3_BUCKET'); },
+    });
+    expect(res.code).toBe(EXIT.FILES_LEFT);
+    expect(res.text).toContain('ERR Stored files were not deleted: STORAGE_DRIVER=s3 requires these environment variables: S3_BUCKET.');
+    expect(res.text).toContain(`ERR Fix the storage settings, then run: company-admin delete-files --company deleted-${a.company.id} --manifest `);
+    expect(await prisma.user.count({ where: { companyId: a.company.id } })).toBe(0);
+    expect(await prisma.auditLog.count({ where: { companyId: a.company.id, changesAfter: { path: ['event'], equals: 'company_files_deleted' } } })).toBe(0);
+  });
+
+  it('deletes the files from the configured storage (the local driver here) when no store is given', async () => {
+    const a = await world('del-local');
+    const local = { uploads: new LocalStorageDriver(), storage: new LocalStorageDriver() };
+    await putFiles(local, a);
+    const stray = `daily-reports/${a.company.id}/${randomUUID()}/photos/${randomUUID()}.jpg`;
+    await local.storage.put(stray, Buffer.from('jpg'), { contentType: 'image/jpeg' });
+    await suspend(a);
+
+    const res = await cli(deleteArgs(a.slug));
+    expect(res.code).toBe(EXIT.OK);
+    for (const key of [...a.files.uploads, ...a.files.storage, stray]) expect([key, await local.storage.get(key)]).toEqual([key, null]);
+    expect(await local.storage.list(`daily-reports/${a.company.id}/`)).toEqual([]);
+  });
+
+  it('keeps the financial records with every project and site when asked, emptying the links to what it deletes; a second run removes them', async () => {
+    expect(keptTables([])).toEqual(['audit_logs']);
+    expect(keptTables(['financial'])).toEqual(expect.arrayContaining(['audit_logs', 'pay_period_locks', 'invoices', 'budgets', 'users', 'projects', 'job_sites']));
+    expect(keptTables(['financial'])).not.toEqual(expect.arrayContaining(['company_subscriptions']));
+    expect(keptTables(['financial'])).not.toEqual(expect.arrayContaining(['suppliers']));
+    const s = fakeStores();
+    const a = await world('del-keep');
+    await putFiles(s, a);
+    // A project and site that no financial record names: kept as well.
+    const idleProject = await createTestProject(a.company.id, 'Idle project');
+    const idleSite = await createTestSite(a.company.id, idleProject.id, 'Idle site');
+    await suspend(a);
+    const sitesBefore = await prisma.jobSite.findMany({ where: { companyId: a.company.id }, orderBy: { id: 'asc' } });
+    const projectsBefore = await prisma.project.findMany({ where: { companyId: a.company.id }, orderBy: { id: 'asc' } });
+
+    const res = await cli(deleteArgs(a.slug, ['--retain', 'financial']), deps(s));
     expect(res.code).toBe(EXIT.OK);
     expect(res.text).toMatch(/kept: [^\n]*pay_period_locks/);
     expect(await payPeriodLocks(a.company.id)).toBe(1);
 
     const invoice = await prisma.invoice.findUniqueOrThrow({ where: { id: a.invoice.id } });
     expect(Number(invoice.totalAmount)).toBe(1500);
+    // Suppliers, contractors, deliveries and labour entries are deleted: the kept invoice's links to them are empty.
+    expect(invoice).toMatchObject({ contractorId: null, supplierId: null, deliveryRecordId: null, labourEntryId: null, siteId: a.site.id, projectId: a.project.id });
+    expect(invoice.budgetLineItemId).not.toBeNull();
+    for (const [what, n] of [
+      ['contractors', await prisma.contractor.count({ where: { companyId: a.company.id } })],
+      ['suppliers', await prisma.supplier.count({ where: { companyId: a.company.id } })],
+      ['deliveries', await prisma.deliveryRecord.count({ where: { companyId: a.company.id } })],
+      ['labour entries', await prisma.labourEntry.count({ where: { companyId: a.company.id } })],
+      ['workers', await prisma.worker.count({ where: { companyId: a.company.id } })],
+    ] as const) expect([what, n]).toEqual([what, 0]);
+    // Every project and site, with its location, address and GPS position.
+    expect(await prisma.jobSite.findMany({ where: { companyId: a.company.id }, orderBy: { id: 'asc' } })).toEqual(sitesBefore);
+    expect(await prisma.project.findMany({ where: { companyId: a.company.id }, orderBy: { id: 'asc' } })).toEqual(projectsBefore);
+    expect(sitesBefore.map((x) => x.id)).toEqual(expect.arrayContaining([a.site.id, idleSite.id]));
+    expect(sitesBefore.find((x) => x.id === a.site.id)).toMatchObject({ address: 'del-keep road 12' });
+    expect(Number(sitesBefore.find((x) => x.id === a.site.id)!.latitude)).toBeCloseTo(-1.2921, 4);
     expect(await prisma.invoicePayment.count({ where: { invoiceId: a.invoice.id } })).toBe(1);
+    expect(await prisma.invoiceLineItem.count({ where: { invoiceId: a.invoice.id } })).toBe(1);
     expect(await prisma.budget.count({ where: { companyId: a.company.id } })).toBe(1);
-    expect(await prisma.project.count({ where: { companyId: a.company.id } })).toBe(1);
+    expect(await prisma.variationOrder.count({ where: { companyId: a.company.id } })).toBe(1);
+    expect(await prisma.financeInflow.count({ where: { companyId: a.company.id } })).toBe(1);
     expect(await prisma.auditLog.count({ where: { companyId: a.company.id, entityType: 'test' } })).toBe(1);
-    expect(await prisma.worker.count({ where: { companyId: a.company.id } })).toBe(0);
-    expect(await prisma.labourEntry.count({ where: { companyId: a.company.id } })).toBe(0);
     const users = await prisma.user.findMany({ where: { companyId: a.company.id } });
     expect(users).toHaveLength(2);
     for (const u of users) {
       expect(u.email).toMatch(/^deleted-.*@deleted\.invalid$/);
-      expect(u).toMatchObject({ firstName: 'Deleted', isActive: false });
+      expect(u).toMatchObject({ firstName: 'Deleted', lastName: 'user', phone: null, isActive: false });
     }
     expect(await prisma.passwordResetToken.count({ where: { userId: a.admin.id } })).toBe(0);
+    expect(await prisma.pushToken.count({ where: { companyId: a.company.id } })).toBe(0);
     expect((await prisma.company.findUniqueOrThrow({ where: { id: a.company.id } })).name).toBe(a.company.name);
+    // Stored files are never kept.
+    expect(s.uploads.objects.size + s.storage.objects.size).toBe(0);
 
     // When the financial retention period ends: the same command on the tombstone's slug.
     const tomb = `deleted-${a.company.id}`;
-    const second = await cli(['delete', '--company', tomb, '--out', out, '--backup-reference', 'snap-3', '--confirm-delete', tomb]);
+    rmSync(out, { recursive: true, force: true });
+    const second = await cli(['delete', '--company', tomb, '--out', out, '--backup-reference', 'snap-3', '--confirm-delete', tomb], deps(s));
     expect(second.code).toBe(EXIT.OK);
     expect(await prisma.invoice.count({ where: { companyId: a.company.id } })).toBe(0);
     expect(await prisma.invoicePayment.count({ where: { companyId: a.company.id } })).toBe(0);
     expect(await prisma.budget.count({ where: { companyId: a.company.id } })).toBe(0);
     expect(await prisma.project.count({ where: { companyId: a.company.id } })).toBe(0);
+    expect(await prisma.jobSite.count({ where: { companyId: a.company.id } })).toBe(0);
     expect(await prisma.user.count({ where: { companyId: a.company.id } })).toBe(0);
     expect(await payPeriodLocks(a.company.id)).toBe(0);
     expect(await prisma.auditLog.count({ where: { companyId: a.company.id, entityType: 'test' } })).toBe(1);
     expect(await prisma.company.findUniqueOrThrow({ where: { id: a.company.id } })).toMatchObject({ name: 'Deleted company', slug: tomb, isActive: false });
   });
 
-  it('refuses an unknown retention value, and "audit" (the audit log is always kept)', async () => {
+  it('refuses an unknown or empty retention value, and "audit" (the audit log is always kept)', async () => {
     const a = await world('del-bad');
-    for (const value of ['everything', 'audit', 'audit,financial']) {
-      const res = await cli(['delete', '--company', a.slug, '--out', out, '--backup-reference', 's', '--confirm-delete', a.slug, '--retain', value]);
+    await suspend(a);
+    for (const value of ['everything', 'audit', 'audit,financial', '', 'financial,']) {
+      const res = await cli(deleteArgs(a.slug, ['--retain', value]));
       expect([value, res.code]).toEqual([value, EXIT.USAGE]);
       expect(res.text).toContain('--retain can only be "financial" (the audit log is always kept)');
     }
+    expect(readdirSync(out)).toEqual([]);
+    expect((await prisma.company.findUniqueOrThrow({ where: { id: a.company.id } })).slug).toBe(a.slug);
   });
 });

@@ -61,6 +61,13 @@ export function assertValidStorageKey(key: unknown): asserts key is string {
   if (!isValidStorageKey(key)) throw new InvalidStorageKeyError();
 }
 
+/** A prefix to list under: a valid key followed by '/', e.g. `daily-reports/{companyId}/`. */
+export function assertValidStoragePrefix(prefix: unknown): asserts prefix is string {
+  if (typeof prefix !== 'string' || !prefix.endsWith('/') || !isValidStorageKey(prefix.slice(0, -1))) {
+    throw new InvalidStorageKeyError();
+  }
+}
+
 export function assertValidTtl(expiresInSec: number): void {
   if (!Number.isInteger(expiresInSec) || expiresInSec < 1 || expiresInSec > MAX_SIGNED_URL_TTL_SECONDS) {
     throw new RangeError(`expiresInSec must be an integer between 1 and ${MAX_SIGNED_URL_TTL_SECONDS}`);
