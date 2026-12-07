@@ -143,11 +143,11 @@ function CreateLabourModal({
   const [listNote, setListNote] = useState<string | null>(null);
 
   useEffect(() => {
+    setListNote(null);
     if (!visible) return;
     setDate(new Date().toISOString().split('T')[0] ?? '');
-    setListNote(null);
-    // Labour cannot be recorded for an inactive worker, so only active ones are
-    // offered (and only those are kept for offline use).
+    // Labour cannot be recorded for an inactive worker, so only active ones are offered.
+    // Only those are kept for offline use.
     formCache.load('workers', async () => bookableWorkers(await workersApi.list()))
       .then((r) => { setWorkers(r.value); if (r.fromCache) setListNote(offlineListNote(r.savedAt)); })
       .catch(() => {});
