@@ -5,6 +5,7 @@ import { RequestUser } from '../types';
 import { getAccessibleSiteIds } from '../middleware/requireProjectAccess';
 import { emitToCompany } from './event-emitter.service';
 import { canViewFinancialData } from './report.service';
+import { assertPayPeriodOpen, withPayPeriodOpen } from './pay-period-lock.service';
 import { lockBookableWorkerOnSite } from './worker-booking';
 
 // ─── Types ────────────────────────────────────────────────────────────────────
@@ -245,6 +246,8 @@ export async function createLabourEntry(
   // The worker's status and wage are read with the worker row locked, in the
   // same transaction as the new entry and its audit row (see worker-booking.ts).
   const entry = await prisma.$transaction(async (tx) => {
+    // Refused when the entry's date is in a closed pay period.
+    await assertPayPeriodOpen(tx, actor.companyId, [new Date(input.date)]);
     const worker = await lockBookableWorkerOnSite(tx, {
       workerId: input.workerId, siteId, projectId, companyId: actor.companyId,
     });
@@ -316,7 +319,8 @@ export async function updateLabourEntry(
     throw new ValidationError('The currency of an existing labour entry cannot be changed');
   }
 
-  const updated = await prisma.labourEntry.update({
+  // An entry in a closed pay period cannot be edited (its date cannot change).
+  const updated = await withPayPeriodOpen(actor.companyId, [before.date], (tx) => tx.labourEntry.update({
     where: { id: entryId },
     data: {
       ...(input.hoursWorked !== undefined && { hoursWorked: input.hoursWorked }),
@@ -324,7 +328,7 @@ export async function updateLabourEntry(
       ...(input.notes       !== undefined && { notes:       input.notes }),
     },
     select: ENTRY_SELECT,
-  });
+  }));
 
   await prisma.auditLog.create({
     data: {
@@ -357,10 +361,13 @@ export async function deleteLabourEntry(
   });
   if (!entry) throw new NotFoundError('Labour entry');
 
-  // The row lock conflicts with the key-share lock an invoice insert or update
+  // Both rules are checked in one transaction. An entry in a closed pay
+  // period cannot be deleted (checked first: such an entry cannot be
+  // corrected either). An entry an invoice references cannot be deleted: the
+  // row lock conflicts with the key-share lock an invoice insert or update
   // takes on a labour entry it links to, so an invoice cannot be linked
   // between the check and the delete.
-  await prisma.$transaction(async (tx) => {
+  await withPayPeriodOpen(actor.companyId, [entry.date], async (tx) => {
     await tx.$queryRaw`SELECT "id" FROM "labour_entries" WHERE "id" = ${entryId} FOR UPDATE`;
     const invoiced = await tx.invoice.count({ where: { labourEntryId: entryId } });
     if (invoiced > 0) throw new LabourEntryInvoicedError();
