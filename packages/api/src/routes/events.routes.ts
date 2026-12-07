@@ -7,7 +7,8 @@ import {
 } from '../services/event-emitter.service';
 import { JwtPayload } from '../types';
 import { env } from '../utils/env';
-import { isSessionCurrent } from '../middleware/authenticate';
+import { isSessionCurrent, sessionStatus } from '../middleware/authenticate';
+import { CompanySuspendedError } from '../utils/errors';
 
 // Heartbeat interval — keeps the connection alive through proxies and load balancers
 const HEARTBEAT_MS = 25_000;
@@ -15,7 +16,8 @@ const HEARTBEAT_MS = 25_000;
 /**
  * One heartbeat of an open stream. The session is checked again first: if it
  * has ended since the stream opened (all sessions ended after a refresh token
- * was reused, a password reset, a deactivation), the stream is closed instead
+ * was reused, a password reset, a deactivation, the company was suspended),
+ * the stream is closed instead
  * of staying open on an access token that every other route now refuses. A
  * failed check also closes it; the client reconnects and is checked again.
  * Returns false once the stream has been closed.
@@ -87,7 +89,12 @@ export async function eventsRoutes(fastify: FastifyInstance): Promise<void> {
 
       // A still-valid JWT can outlive a deactivation or a password reset;
       // the stream applies the same session check as every other route.
-      if (!(await isSessionCurrent(payload))) {
+      const status = await sessionStatus(payload);
+      if (status === 'company_suspended') {
+        const error = new CompanySuspendedError();
+        return reply.status(403).send({ error: error.message, code: error.code });
+      }
+      if (status !== 'current') {
         return reply.status(401).send({ error: 'Invalid or expired token', code: 'UNAUTHORIZED' });
       }
 
@@ -109,6 +116,11 @@ export async function eventsRoutes(fastify: FastifyInstance): Promise<void> {
         write: (data: string) => {
           try { reply.raw.write(data); } catch { /* stream gone */ }
         },
+        // Used by closeCompanyClients when a suspension is made in this
+        // process. A suspension made elsewhere (the operator command runs in
+        // its own process) closes the stream at its next heartbeat instead,
+        // which re-checks the session: within HEARTBEAT_MS (25 s).
+        close: () => endStream(),
       };
 
       registerClient(client);
