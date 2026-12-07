@@ -112,7 +112,7 @@ eas submit --profile production --platform ios
 | Profile | Where the value comes from |
 |---|---|
 | `development`, `preview`, `preview-simulator` | EAS environment variable (`eas env:create --environment preview --name EXPO_PUBLIC_API_URL ...`) |
-| `production` | `eas.json > build.production.env` (currently the offline Railway URL; the owner must update it) |
+| `production` | `eas.json > build.production.env` (a placeholder: a production build stops until the owner sets the real address) |
 | local `expo start` | `.env` or shell; the fallback `http://10.0.2.2:3001/api/v1` only works in the Android emulator |
 
 See `docs/IOS-READINESS.md` section 4 for the full API URL decision and the iOS build steps.

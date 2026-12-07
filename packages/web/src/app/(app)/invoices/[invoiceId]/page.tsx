@@ -5,7 +5,9 @@ import { useParams, useRouter } from 'next/navigation';
 import Link from 'next/link';
 import { invoiceApi, ApiError } from '@/lib/api';
 import { Invoice } from '@/lib/types';
+import { isOverdue, pastDueHint } from '@/lib/invoice-due';
 import { useAuthStore } from '@/store/auth.store';
+import { invoiceBalance } from '@/lib/invoice-figures';
 import { PageHeader } from '@/components/ui/PageHeader';
 import { Badge } from '@/components/ui/Badge';
 import { Button } from '@/components/ui/Button';
@@ -48,11 +50,6 @@ const STATUS_VARIANT: Record<string, 'pending' | 'active' | 'inactive' | 'warnin
 
 function fmt(val: string | number, currency = 'USD') {
   return Number(val).toLocaleString('en-US', { style: 'currency', currency, maximumFractionDigits: 2 });
-}
-
-function isOverdue(invoice: Invoice): boolean {
-  return invoice.status === 'overdue' ||
-    (['approved', 'submitted', 'partially_paid'].includes(invoice.status) && new Date(invoice.dueDate) < new Date());
 }
 
 // ─── Record payment form ──────────────────────────────────────────────────────
@@ -226,6 +223,8 @@ export default function InvoiceDetailPage() {
       setInvoice(updated);
     } catch (e) {
       setActError(e instanceof ApiError ? e.message : 'Action failed');
+      // 409: the invoice changed meanwhile; show the current one with the message.
+      if (e instanceof ApiError && e.status === 409) load();
     } finally {
       setActing(false);
     }
@@ -274,9 +273,10 @@ export default function InvoiceDetailPage() {
 
   const total       = Number(invoice.totalAmount);
   const paid        = Number(invoice.paidAmount);
-  const outstanding = total - paid;
+  const { label: balanceLabel, amount: balance } = invoiceBalance(invoice);
   const pct         = total > 0 ? Math.min((paid / total) * 100, 100) : 0;
   const overdue     = isOverdue(invoice);
+  const pastDue     = pastDueHint(invoice);
 
   const canSubmit   = canManage && invoice.status === 'draft';
   const canApprove  = canFinanceApprove && ['submitted', 'draft'].includes(invoice.status);
@@ -306,7 +306,7 @@ export default function InvoiceDetailPage() {
               </Button>
             )}
             {canApprove && (
-              <Button onClick={() => doAction(() => invoiceApi.approve(invoiceId))} disabled={acting}>
+              <Button onClick={() => doAction(() => invoiceApi.approve(invoiceId, invoice.updatedAt))} disabled={acting}>
                 <CheckCircle2 className="h-4 w-4 mr-1" /> Approve
               </Button>
             )}
@@ -372,6 +372,8 @@ export default function InvoiceDetailPage() {
         )}
       </div>
 
+      {pastDue && <p className="text-sm text-amber-600">{pastDue}</p>}
+
       {/* Overdue alert */}
       {overdue && invoice.status !== 'paid' && (
         <Alert variant="destructive">
@@ -396,10 +398,10 @@ export default function InvoiceDetailPage() {
           valueClassName="text-emerald-600"
         />
         <StatCard
-          label="Outstanding"
-          value={fmt(outstanding, invoice.currency)}
+          label={balanceLabel}
+          value={fmt(balance, invoice.currency)}
           icon={<TrendingUp className="h-5 w-5" />}
-          valueClassName={outstanding > 0 && overdue ? 'text-red-500' : outstanding > 0 ? 'text-amber-600' : undefined}
+          valueClassName={balance > 0 && overdue ? 'text-red-500' : balance > 0 ? 'text-amber-600' : undefined}
         />
       </div>
 

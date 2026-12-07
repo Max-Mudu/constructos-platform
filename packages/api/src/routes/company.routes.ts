@@ -1,5 +1,6 @@
 import { FastifyInstance } from 'fastify';
 import { z } from 'zod';
+import { isValidTimeZone } from '../utils/time-zone';
 import { authenticate } from '../middleware/authenticate';
 import { requireRole } from '../middleware/requireRole';
 import * as companyService from '../services/company.service';
@@ -58,7 +59,8 @@ const updateCompanySchema = z.object({
   name: z.string().min(2).max(255).optional(),
   country: z.string().max(100).optional(),
   currency: z.string().length(3).optional(),
-  timezone: z.string().max(100).optional(),
+  // Business dates follow this zone: only a real IANA zone (as for the first company).
+  timezone: z.string().max(100).refine(isValidTimeZone, 'must be an IANA time zone, e.g. Africa/Nairobi').optional(),
 });
 
 export async function companyRoutes(fastify: FastifyInstance): Promise<void> {

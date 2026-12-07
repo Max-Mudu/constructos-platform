@@ -183,10 +183,13 @@ function InvoiceDetail({
     setActionLoading(true);
     setActionError(null);
     try {
-      const updated = await invoicesApi.approve(invoiceId);
+      const updated = await invoicesApi.approve(invoiceId, invoice?.updatedAt ?? '');
       setInvoice(updated);
-    } catch {
-      setActionError('Failed to approve invoice');
+    } catch (err) {
+      const res = (err as { response?: { status?: number; data?: { error?: string } } }).response;
+      setActionError(res?.data?.error ?? 'Failed to approve invoice');
+      // 409: the invoice changed since it was opened; show the current one.
+      if (res?.status === 409) await load();
     } finally {
       setActionLoading(false);
     }
@@ -224,7 +227,11 @@ function InvoiceDetail({
     );
   }
 
-  const outstanding = invoice.totalAmount - invoice.paidAmount;
+  // Same rule as the API's totals: draft and cancelled invoices are not owed,
+  // and a disputed balance is "In Dispute", not Outstanding.
+  const notOwed      = invoice.status === 'draft' || invoice.status === 'cancelled';
+  const balance      = notOwed ? 0 : invoice.totalAmount - invoice.paidAmount;
+  const balanceLabel = invoice.status === 'disputed' ? 'In Dispute' : 'Outstanding';
   const canAct = canApprove && invoice.status === 'submitted';
 
   return (
@@ -267,9 +274,9 @@ function InvoiceDetail({
                 </Text>
               </View>
               <View style={styles.amountRow}>
-                <Text style={styles.amountLabel}>Outstanding</Text>
-                <Text style={[styles.amountValue, outstanding > 0 && styles.amountDue]}>
-                  {formatCurrency(outstanding, invoice.currency)}
+                <Text style={styles.amountLabel}>{balanceLabel}</Text>
+                <Text style={[styles.amountValue, balance > 0 && styles.amountDue]}>
+                  {formatCurrency(balance, invoice.currency)}
                 </Text>
               </View>
             </>

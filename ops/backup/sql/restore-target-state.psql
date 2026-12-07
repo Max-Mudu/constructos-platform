@@ -1,0 +1,22 @@
+-- What a restore target already contains, read-only. Objects that belong to an extension and the
+-- schemas named in the psql variable "ignore" (comma separated) are not counted.
+\ir settings.psql
+BEGIN TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY;
+\ir identity.psql
+SELECT 'meta', 'database_name', current_database();
+SELECT 'meta', 'host', lower(:'HOST');
+SELECT 'meta', 'port', :'PORT';
+WITH ns AS (
+  SELECT oid, nspname FROM pg_namespace
+  WHERE nspname !~ '^pg_' AND nspname <> 'information_schema'
+    AND (nspname = :'schema' OR NOT nspname = ANY (string_to_array(:'ignore', ',')))
+), found AS (
+  SELECT 'pg_class'::regclass AS classid, c.oid, ns.nspname, c.relname AS name FROM pg_class c JOIN ns ON ns.oid = c.relnamespace WHERE c.relkind IN ('r', 'p', 'v', 'm', 'S', 'f')
+  UNION ALL
+  SELECT 'pg_proc'::regclass, p.oid, ns.nspname, p.proname FROM pg_proc p JOIN ns ON ns.oid = p.pronamespace
+  UNION ALL
+  SELECT 'pg_type'::regclass, t.oid, ns.nspname, t.typname FROM pg_type t JOIN ns ON ns.oid = t.typnamespace WHERE t.typtype IN ('e', 'd')
+)
+SELECT 'meta', 'existing_objects', count(*) FROM found f
+WHERE NOT EXISTS (SELECT 1 FROM pg_depend d WHERE d.classid = f.classid AND d.objid = f.oid AND d.deptype = 'e');
+COMMIT;
