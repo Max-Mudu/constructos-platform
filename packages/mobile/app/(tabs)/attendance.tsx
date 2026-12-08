@@ -42,6 +42,12 @@ const STATUS_COLORS: Record<AttendanceStatus, { bg: string; border: string; text
 
 const STATUSES: AttendanceStatus[] = ['present', 'absent', 'late', 'half_day', 'excused'];
 
+/** What the check-in card says when the check-in was kept on this phone to be sent later. */
+const CHECK_IN_KEPT_OFFLINE = {
+  title:   'Saved Offline',
+  message: 'No internet connection. Your attendance has been queued and will sync automatically when you are back online.',
+};
+
 // ─── Worker self-attendance ───────────────────────────────────────────────────
 
 function WorkerAttendance({
@@ -70,7 +76,8 @@ function WorkerAttendance({
   const [submitting,  setSubmitting]  = useState(false);
   const [loading,     setLoading]     = useState(!hasDefaults);
   const [done,        setDone]        = useState(false);
-  const [doneOffline, setDoneOffline] = useState(false);
+  // Set when the check-in was kept on this phone: what the card then says.
+  const [doneOffline, setDoneOffline] = useState<{ title: string; message: string } | null>(null);
 
   const now   = new Date();
   const today = now.toLocaleDateString('en-GB', { weekday: 'long', day: 'numeric', month: 'long' });
@@ -111,10 +118,11 @@ function WorkerAttendance({
             projectId:   selected.project.id,
             siteId:      selected.site.id,
             checkInTime: checkInTime || null,
-          }, { userId: savedBy, label: `Check-in · ${new Date().toLocaleDateString('en-GB')}${checkInTime ? ` · ${checkInTime}` : ''}` }), 'Check-in');
+          }, { userId: savedBy, label: `Check-in · ${new Date().toLocaleDateString('en-GB')}${checkInTime ? ` · ${checkInTime}` : ''}` }), 'Check-in', err);
           // A different check-in for today already waiting is not replaced: say so.
-          if (outcome.saved) setDoneOffline(true);
-          else Alert.alert(outcome.title, outcome.message);
+          if (!outcome.saved) Alert.alert(outcome.title, outcome.message);
+          // A suspended company: say that, not that the connection is missing.
+          else setDoneOffline(outcome.companySuspended ? { title: outcome.title, message: outcome.message } : CHECK_IN_KEPT_OFFLINE);
         } catch {
           Alert.alert('Not saved', 'The server could not be reached and the check-in could not be saved on this phone. Try again.');
         }
@@ -153,11 +161,9 @@ function WorkerAttendance({
         <View style={W.center}>
           <View style={W.doneCard}>
             <Text style={W.doneIcon}>⏳</Text>
-            <Text style={[W.doneTitle, { color: '#f59e0b' }]}>Saved Offline</Text>
-            <Text style={W.doneSub}>
-              No internet connection. Your attendance has been queued and will sync automatically when you are back online.
-            </Text>
-            <TouchableOpacity style={W.doneBtn} onPress={() => setDoneOffline(false)} activeOpacity={0.8}>
+            <Text style={[W.doneTitle, { color: '#f59e0b' }]}>{doneOffline.title}</Text>
+            <Text style={W.doneSub}>{doneOffline.message}</Text>
+            <TouchableOpacity style={W.doneBtn} onPress={() => setDoneOffline(null)} activeOpacity={0.8}>
               <Text style={W.doneBtnText}>OK</Text>
             </TouchableOpacity>
           </View>
@@ -354,7 +360,7 @@ function MarkAttendanceModal({
       onClose();
     } catch (err: unknown) {
       if (shouldQueueAfterError(err)) {
-        await keepOffline(data, savedBy);
+        await keepOffline(data, savedBy, err);
       } else {
         const msg =
           (err as { response?: { data?: { error?: string } } })?.response?.data?.error ??
@@ -366,11 +372,12 @@ function MarkAttendanceModal({
     }
   }
 
-  async function keepOffline(data: Record<string, unknown>, savedBy: string | null) {
+  /** cause: why the save failed; a suspended company's answer is worded as such (enqueueOutcome). */
+  async function keepOffline(data: Record<string, unknown>, savedBy: string | null, cause: unknown) {
     const worker = workers.find((w) => w.id === data['workerId']);
     const label = `${worker ? `${worker.firstName} ${worker.lastName}` : 'Attendance'} · ${STATUS_LABELS[status]} · ${String(data['date'])}`;
     try {
-      const outcome = enqueueOutcome(await offlineQueue.enqueue('attendance_create', { projectId, siteId, data }, { userId: savedBy, label }), 'Attendance');
+      const outcome = enqueueOutcome(await offlineQueue.enqueue('attendance_create', { projectId, siteId, data }, { userId: savedBy, label }), 'Attendance', cause);
       Alert.alert(outcome.title, outcome.message);
       if (!outcome.saved) return; // the form stays open with what was entered
       onSaved();
