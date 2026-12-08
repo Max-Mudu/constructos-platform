@@ -29,13 +29,8 @@ every file.
 
 Preview: `python -m http.server 8080` in this folder, then open http://127.0.0.1:8080/.
 
-Production: Caddy serves `/srv/site` with the site block and headers in `Caddyfile.site`. Copy
-only the public files there, never this README or `Caddyfile.site`. From the repository root,
-with the commit to publish checked out:
-
-```sh
-mkdir -p /srv/site
-git archive HEAD:site -- '*.html' favicon.svg robots.txt assets | tar -x -C /srv/site
-```
-
-A page deleted from `site/` must also be deleted from `/srv/site`.
+Production: the deploy publishes this folder. `deploy/Caddyfile` serves it at `SITE_DOMAIN`
+(`stack.env`), with `www.` redirected there, and `deploy/compose.yml` mounts the deployed
+release's own `site/` folder read-only, so the website always matches the deployed commit and
+a rollback also returns the website. This README is in the folder but answers 404. Nothing is
+copied by hand.

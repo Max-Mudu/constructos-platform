@@ -44,7 +44,7 @@ jobs:
           PY
       - name: Templates contain no values for secrets or addresses
         run: |
-          if grep -nE '^(DATABASE_URL|MIGRATION_DATABASE_URL|JWT_[A-Z_]*|SMTP_(HOST|USER|PASS|FROM)|S3_[A-Z_]+|APP_[A-Z]+|API_DOMAIN|CORS_ORIGIN|ACME_EMAIL)=.' \
+          if grep -nE '^(DATABASE_URL|MIGRATION_DATABASE_URL|JWT_[A-Z_]*|SMTP_(HOST|USER|PASS|FROM)|S3_[A-Z_]+|APP_[A-Z]+|API_DOMAIN|SITE_DOMAIN|CORS_ORIGIN|ACME_EMAIL)=.' \
             deploy/.env.production.example deploy/*.env.example; then exit 1; fi
 
   stack:

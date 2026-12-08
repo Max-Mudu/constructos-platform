@@ -111,14 +111,14 @@ load_config() {
   check_private "$CONFIG_DIR/api.env"
   check_private "$CONFIG_DIR/migrate.env"
   [ -r "$CONFIG_DIR/stack.env" ] || die "$CONFIG_DIR/stack.env is missing"
-  for key in APP_DOMAIN API_DOMAIN ACME_EMAIL BACKUP_CHECK_COMMAND CADDY_GLOBAL_OPTIONS; do
+  for key in APP_DOMAIN API_DOMAIN SITE_DOMAIN ACME_EMAIL BACKUP_CHECK_COMMAND CADDY_GLOBAL_OPTIONS; do
     value="$(read_setting "$CONFIG_DIR/stack.env" "$key")"
     export "$key=$value"
   done
-  for key in APP_DOMAIN API_DOMAIN ACME_EMAIL; do
+  for key in APP_DOMAIN API_DOMAIN SITE_DOMAIN ACME_EMAIL; do
     [ -n "${!key}" ] || die "$key is empty in stack.env"
   done
-  for key in APP_DOMAIN API_DOMAIN; do
+  for key in APP_DOMAIN API_DOMAIN SITE_DOMAIN; do
     [[ "${!key}" =~ ^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$ ]] || die "$key must be a host name only (no https://, no path)"
   done
   # Names only; values are never printed.
@@ -195,7 +195,7 @@ prepare_release() {
   compose "$sha" pull --quiet --ignore-buildable
   # A mistake in the proxy configuration must not reach the running proxy.
   compose "$sha" run --rm --no-deps -T caddy caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile >/dev/null 2>&1 \
-    || die "the proxy configuration is not valid: check APP_DOMAIN, API_DOMAIN, ACME_EMAIL and CADDY_GLOBAL_OPTIONS"
+    || die "the proxy configuration is not valid: check APP_DOMAIN, API_DOMAIN, SITE_DOMAIN, ACME_EMAIL and CADDY_GLOBAL_OPTIONS (three different host names)"
   info "images built for $sha"
 }
 
