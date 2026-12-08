@@ -5,6 +5,8 @@
 import * as FileSystem from 'expo-file-system/legacy';
 
 export const DRAWINGS_CACHE_PREFIX = 'drawings_cache_';
+/** Lists kept for the offline forms (src/utils/formCache.ts), and its temp file. */
+export const FORM_CACHE_FILE = 'form_cache.json';
 const INSTALL_MARKER = 'constructos_install_marker';
 
 async function deleteMatching(dir: string | null, match: (name: string) => boolean): Promise<void> {
@@ -25,7 +27,7 @@ async function deleteMatching(dir: string | null, match: (name: string) => boole
  */
 export async function clearLocalCompanyData(): Promise<void> {
   await Promise.all([
-    deleteMatching(FileSystem.documentDirectory, (n) => n.startsWith(DRAWINGS_CACHE_PREFIX)),
+    deleteMatching(FileSystem.documentDirectory, (n) => n.startsWith(DRAWINGS_CACHE_PREFIX) || n.startsWith(FORM_CACHE_FILE)),
     deleteMatching(FileSystem.cacheDirectory, (n) => /\.(pdf|csv)$/i.test(n)),
   ]);
 }

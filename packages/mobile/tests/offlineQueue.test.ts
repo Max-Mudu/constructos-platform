@@ -49,8 +49,10 @@ function transportFor(h: Harness): QueueTransport {
 }
 
 let idSeq = 0;
-function makeQueue(h: Harness, warnings: string[] = []): OfflineQueue {
+function makeQueue(h: Harness, warnings: string[] = [], opts: { realIds?: boolean } = {}): OfflineQueue {
   return new OfflineQueue({
+    // The fixtures use short ids; realIds keeps the app's own check.
+    ...(!opts.realIds && { isValidId: () => true }),
     storage: createFileStorage(h.fs, QUEUE_PATH, h.clock.now),
     transport: transportFor(h),
     now: h.clock.now,
@@ -1137,4 +1139,196 @@ describe('classification', () => {
     assert.equal(c.kind, 'rejected');
     assert.ok(c.kind === 'rejected' && /hoursWorked: Number must be less/.test(c.message));
   });
+});
+
+// ─── Hardening ────────────────────────────────────────────────────────────────
+
+describe('hardening', () => {
+  const U = (n: number) => `0000000${n}-0000-4000-8000-000000000000`;
+  const entry = (id: string, userId: string | null, over: object = {}) => ({
+    id, type: 'labour_create', payload: labourPayload(), userId, createdAt: '2026-11-24T06:00:00.000Z',
+    state: 'failed', attempts: 1, transientFailures: 0, ...over,
+  });
+  const v2 = (entries: unknown[], over: object = {}) => JSON.stringify({ version: 2, entries, log: [], invalid: [], unreadable: [], ...over });
+  const nested = (depth: number) => '['.repeat(depth) + ']'.repeat(depth);
+  const copies = (h: Harness) => [...h.fs.files.keys()].filter((k) => k.startsWith(`${QUEUE_PATH}.unreadable-`));
+
+  const idCases: Array<[string, Parameters<OfflineQueue['enqueue']>[0], Record<string, unknown>]> = [
+    ['labour project', 'labour_create', { data: { ...labourPayload().data, projectId: '../x', siteId: U(2), workerId: U(3) } }],
+    ['labour site', 'labour_create', { data: { ...labourPayload().data, projectId: U(1), siteId: `${U(2)}/y?z=`, workerId: U(3) } }],
+    ['labour worker', 'labour_create', { data: { ...labourPayload().data, projectId: U(1), siteId: U(2), workerId: undefined } }],
+    ['attendance project', 'attendance_create', { ...attendancePayload({ workerId: U(3) }), projectId: 'p 1', siteId: U(2) }],
+    ['check-in site', 'attendance_self', { projectId: U(1), siteId: 7, checkInTime: null }],
+  ];
+  for (const [what, type, payload] of idCases) {
+    test(`[ids] ${what}: not an id, so nothing is sent; the entry is failed and kept, also after Retry`, async () => {
+      const h = new Harness();
+      const q = makeQueue(h, [], { realIds: true });
+      await q.enqueue(type, payload);
+      await q.flush();
+      await q.retry(only(h).id);
+      await q.flush({ manual: true });
+      assert.equal(h.sentBy.length, 0);
+      assert.equal(only(h).state, 'failed');
+      assert.equal(only(h).failure?.kind, 'invalid_reference');
+    });
+  }
+  test('[ids] valid ids are sent', async () => {
+    const h = new Harness();
+    const q = makeQueue(h, [], { realIds: true });
+    await q.enqueue('labour_create', { data: { ...labourPayload().data, projectId: U(1), siteId: U(2), workerId: U(3) } });
+    await q.flush();
+    assert.equal(only(h).state, 'synced');
+  });
+
+  test('[privacy] once synced, the contents and the label leave the phone; the count stays', async () => {
+    const h = new Harness();
+    const q = makeQueue(h);
+    await q.enqueue('labour_create', labourPayload({ notes: 'private note', dailyRate: 1234 }), { label: 'Jane Doe' });
+    await q.flush();
+    assert.equal(only(h).state, 'synced');
+    assert.doesNotMatch(h.fs.files.get(QUEUE_PATH)!, /private note|1234|Jane Doe/);
+    assert.equal(q.view('user-a').recentlySynced.length, 1);
+    const again = makeQueue(h);
+    await again.load();
+    assert.equal(again.view('user-a').recentlySynced.length, 1, 'still understood after a restart');
+    assert.equal(again.view('user-a').unreadable, 0);
+  });
+  test('[privacy] an entry synced by an earlier version loses its contents at the next sync run, whoever it belongs to', async () => {
+    const h = new Harness();
+    h.fs.files.set(QUEUE_PATH, v2([entry('s1', 'user-b', { state: 'synced', syncedAt: '2026-11-24T06:59:00.000Z', label: 'Jane Doe' })]));
+    await makeQueue(h).flush();
+    assert.equal(only(h).label, undefined);
+    assert.deepEqual(only(h).payload, {});
+  });
+  test('[privacy] entries that are not synced keep their contents', async () => {
+    const h = new Harness();
+    h.fs.files.set(QUEUE_PATH, v2([entry('f1', 'user-a', { label: 'Jane Doe' }), entry('f2', null)]));
+    await makeQueue(h).flush();
+    assert.ok(onDisk(h).entries.every((e) => (e.payload['data'] as { hoursWorked: number }).hoursWorked === 8));
+  });
+
+  test('[owner] two entries with the same id: Dismiss and Retry touch only the signed-in user\'s', async () => {
+    const h = new Harness();
+    h.fs.files.set(QUEUE_PATH, v2([entry('same', 'user-b'), entry('same', 'user-a'), entry('same', null)]));
+    const q = makeQueue(h);
+    assert.equal(await q.dismiss('same'), true);
+    assert.deepEqual(onDisk(h).entries.map((e) => e.userId), ['user-b', null]);
+    await q.retry('same');
+    assert.deepEqual(onDisk(h).entries.map((e) => e.state), ['failed', 'failed']);
+  });
+
+  for (const where of ['an unreadable item', 'an entry', 'the event log'] as const) {
+    test(`[size] ${where} nested too deeply: the file is copied whole, the rest keeps working and it is reported`, async () => {
+      const h = new Harness();
+      const deep = `{"id":"deep","type":"labour_create","state":"pending","userId":"user-a","payload":{"x":${nested(5000)}}}`;
+      const good = JSON.stringify(entry('good', 'user-a', { state: 'pending' }));
+      const raw = `{"version":2,"entries":[${good}${where === 'an entry' ? `,${deep}` : ''}],"log":[${where === 'the event log' ? deep : ''}],"invalid":[${where === 'an unreadable item' ? deep : ''}],"unreadable":[]}`;
+      h.fs.files.set(QUEUE_PATH, raw);
+      const q = makeQueue(h);
+      await q.load();
+      assert.equal(copies(h).length, 1);
+      assert.equal(h.fs.files.get(copies(h)[0]!), raw, 'nothing is lost');
+      assert.equal(q.view('user-a').unreadable, 1);
+      await q.flush();
+      assert.equal(h.server.labour.length, 1, 'the good entry is sent');
+      await makeQueue(h).load();
+      assert.equal(copies(h).length, 1, 'copied once');
+    });
+  }
+  test('[size] a huge file is copied whole and reported; new entries can be saved', async () => {
+    const h = new Harness();
+    const raw = v2([entry('big', 'user-a', { payload: { x: 'x'.repeat(16_100_000) } })]);
+    h.fs.files.set(QUEUE_PATH, raw);
+    const q = makeQueue(h);
+    await q.load();
+    assert.ok(h.fs.files.get(copies(h)[0] ?? '') === raw);
+    assert.equal(q.view('user-a').unreadable, 1);
+    assert.equal((await q.enqueue('labour_create', labourPayload())).status, 'queued');
+  });
+  test('[size] a save that would make the file too large is refused, and what is there stays and can be sent', async () => {
+    const h = new Harness();
+    const q = makeQueue(h);
+    await q.enqueue('labour_create', labourPayload());
+    await assert.rejects(q.enqueue('labour_create', labourPayload({ workerId: 'w2', notes: 'x'.repeat(4_100_000) })));
+    assert.equal(onDisk(h).entries.length, 1);
+    await q.flush();
+    assert.equal(only(h).state, 'synced');
+  });
+  test('[size] a copy made before a failed save is not made again on the retry', async () => {
+    const h = new Harness();
+    h.fs.files.set(QUEUE_PATH, `{"version":2,"entries":[],"invalid":[${nested(5000)}]}`);
+    const q = makeQueue(h);
+    h.fs.onWrite = (p) => { if (p.endsWith('.tmp')) { h.fs.onWrite = undefined; h.fs.killOnNextWrite(); } };
+    await assert.rejects(q.load());
+    h.clock.advance(1000);
+    await q.load();
+    assert.equal(copies(h).length, 1);
+    assert.equal(q.view('user-a').unreadable, 1);
+  });
+
+  test('[timer] after a failed load the automatic timer has something to do and the entry is sent', async () => {
+    const h = new Harness();
+    h.fs.files.set(QUEUE_PATH, v2([entry('e1', 'user-a', { state: 'pending' })]));
+    const q = makeQueue(h);
+    assert.equal(q.hasDuePending('user-a'), false, 'nothing to do before the first load');
+    h.fs.failReads = true;
+    await q.flush();
+    h.fs.failReads = false;
+    assert.equal(q.hasDuePending('user-a'), true);
+    assert.equal(q.hasDuePending(null), false);
+    await q.flush();
+    assert.equal(only(h).state, 'synced');
+    assert.equal(q.hasDuePending('user-a'), false);
+  });
+});
+
+describe('log-out steps', () => {
+  // Loaded when used, so this file still loads against versions without it.
+  const steps = async (fail: string | null, withDelete: boolean) => {
+    const { runLogOut } = await import('../src/utils/logOutSteps.ts');
+    const done: string[] = [];
+    const step = (name: string) => async () => { done.push(name); if (name === fail) throw new Error(name); };
+    const result = await runLogOut({
+      pause: step('pause'), deleteEntries: withDelete ? step('delete') : undefined, endSession: step('end'),
+      clearAuth: step('clear'), resume: () => { done.push('resume'); },
+    });
+    return { result, done: done.join(' ') };
+  };
+  test('[logout] a failed delete stops the log-out: the session is not ended and syncing resumes', async () => {
+    assert.deepEqual(await steps('delete', true), { result: 'delete_failed', done: 'pause delete resume' });
+  });
+  test('[logout] entries are deleted before the session ends', async () => {
+    assert.deepEqual(await steps(null, true), { result: 'done', done: 'pause delete end clear resume' });
+  });
+  test('[logout] without "Delete them" nothing is deleted; a server failure does not block log-out', async () => {
+    assert.deepEqual(await steps('end', false), { result: 'done', done: 'pause end clear resume' });
+  });
+  test('[logout] if the session cannot be cleared, syncing resumes and it is reported', async () => {
+    assert.deepEqual(await steps('clear', false), { result: 'clear_failed', done: 'pause end clear resume' });
+  });
+  test('[logout] a delete whose save fails rejects and keeps every entry', async () => {
+    const h = new Harness();
+    const q = makeQueue(h);
+    await q.enqueue('labour_create', labourPayload());
+    h.fs.killOnNextWrite();
+    await assert.rejects(q.deleteForUser('user-a'));
+    assert.equal(q.unsyncedCount('user-a'), 1);
+    assert.equal(onDisk(h).entries.length, 1);
+  });
+});
+
+test('[form-cache] an entry refused because the worker is inactive is reported with the server\'s code, so the worker is no longer offered', async () => {
+  const h = new Harness();
+  const failed: Array<string | undefined> = [];
+  const q = new OfflineQueue({
+    storage: createFileStorage(h.fs, QUEUE_PATH, h.clock.now), transport: transportFor(h), now: h.clock.now,
+    currentUserId: () => h.userId, isValidId: () => true,
+    onFailed: (e: QueueEntry) => { failed.push(e.failure?.code); },
+  } as ConstructorParameters<typeof OfflineQueue>[0]);
+  await q.enqueue('labour_create', labourPayload());
+  h.server.failNextWrites(422, 1, 'This worker is inactive', 'WORKER_INACTIVE');
+  await q.flush();
+  assert.equal(only(h).state, 'failed');
+  assert.deepEqual(failed, ['WORKER_INACTIVE']);
 });
