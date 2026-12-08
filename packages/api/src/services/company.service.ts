@@ -79,6 +79,15 @@ export async function setCompanyActive(
     const company = await tx.company.findUnique({ where: { id: companyId }, select: { id: true } });
     if (!company) throw new NotFoundError('Company');
 
+    if (active) {
+      // A deleted company keeps its row as a tombstone (slug deleted-<id>,
+      // company-data.service.ts) and is never reactivated. Read with the row
+      // lock: a reactivation that waited for a deletion sees its tombstone.
+      const [row] = await tx.$queryRaw<Array<{ deleted: boolean }>>`
+        SELECT "slug" = 'deleted-' || "id" AS "deleted" FROM "companies" WHERE "id" = ${companyId} FOR UPDATE`;
+      if (row?.deleted) throw new ValidationError('A deleted company cannot be reactivated');
+    }
+
     // Conditional update: of two concurrent identical calls, one changes the
     // state and writes the audit row; the other finds nothing to change.
     const updated = await tx.company.updateMany({

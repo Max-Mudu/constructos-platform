@@ -74,6 +74,7 @@ import { Prisma } from '@prisma/client';
 import { prisma } from '../utils/prisma';
 import { generateToken, hashPassword } from '../utils/hash';
 import { env } from '../utils/env';
+import { ValidationError } from '../utils/errors';
 import {
   CliDeps, CliIo, defaultDeps, deliverSetupLink, describeDatabase, issueSetupLink, Refusal, refuseUnusableSetupLink,
   resendSetupLink,
@@ -647,6 +648,12 @@ export async function runCompanyAdmin(argv: string[], io: CliIo, overrides: Part
     }
     if (err instanceof Prisma.PrismaClientKnownRequestError && err.code === 'P2034') {
       io.err('Refused: the data changed while this command ran (a write conflict), so its transaction was rolled back. Run it again.');
+      return EXIT.REFUSED;
+    }
+    if (err instanceof ValidationError) {
+      // Raised inside the service's transaction, so nothing was written: for
+      // example setCompanyActive refusing a company deleted while it waited.
+      io.err(`Refused: ${err.message}. Nothing was changed.`);
       return EXIT.REFUSED;
     }
     throw err;

@@ -21,6 +21,9 @@
  *    driver failure is reported with exit code 4 and delete-files repeats the
  *    step from the manifest; financial records are kept only when asked, with
  *    exactly the links stated in docs/COMPANY-DATA.md, until a second run.
+ *  - a deleted company is never reactivated: setCompanyActive refuses its
+ *    tombstone, also for a reactivation that was waiting for the company row
+ *    while the deletion committed.
  *  - pay_period_locks and company_subscriptions are SQL tables (no generated
  *    model): checked through SQL where the database has them.
  */
@@ -39,6 +42,7 @@ import {
 import { MemoryStorageDriver } from '../src/services/storage/memory';
 import { LocalStorageDriver } from '../src/services/storage/local';
 import { EXIT, runCompanyAdmin } from '../src/scripts/company-admin';
+import { setCompanyActive } from '../src/services/company.service';
 import {
   clearDatabase, createTestCompany, createTestUser, createTestProject, createTestSite, createTestWorker,
   assignWorkerToSite, assignUserToProject, createTestLabourEntry, createTestAttendanceRecord, createTestInvoice,
@@ -695,5 +699,76 @@ describe('delete', () => {
     }
     expect(readdirSync(out)).toEqual([]);
     expect((await prisma.company.findUniqueOrThrow({ where: { id: a.company.id } })).slug).toBe(a.slug);
+  });
+});
+
+describe('a deleted company is never reactivated', () => {
+  const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+  /** Sessions of this database waiting for a row lock (nothing else uses the test database meanwhile). */
+  async function rowLockWaits(): Promise<number> {
+    const [row] = await prisma.$queryRaw<Array<{ n: number }>>`
+      SELECT count(*)::int AS n FROM pg_locks l JOIN pg_stat_activity a ON a.pid = l.pid
+      WHERE a.datname = current_database() AND l.granted = false AND l.locktype IN ('transactionid', 'tuple')`;
+    return row?.n ?? 0;
+  }
+  const suspended = async (slug: string) => {
+    const { company } = await createTestCompany(app, slug);
+    await prisma.company.update({ where: { id: company.id }, data: { isActive: false } });
+    return company;
+  };
+
+  it('setCompanyActive refuses the tombstone a deletion left, writing nothing; it stays inactive', async () => {
+    const company = await suspended('react-del');
+    const deleted = await cli(['delete', '--company', 'react-del', '--out', out, '--backup-reference', 'snap-r', '--confirm-delete', 'react-del'], deps(fakeStores()));
+    expect(deleted.code).toBe(EXIT.OK);
+    const tomb = `deleted-${company.id}`;
+    const audits = await prisma.auditLog.count({ where: { companyId: company.id } });
+
+    await expect(setCompanyActive(company.id, true, 'Paid again', { operator: 'ops-test', source: 'test' }))
+      .rejects.toMatchObject({ code: 'VALIDATION_ERROR', message: 'A deleted company cannot be reactivated' });
+
+    expect(await prisma.company.findUniqueOrThrow({ where: { id: company.id } })).toMatchObject({ slug: tomb, isActive: false });
+    expect(await prisma.auditLog.count({ where: { companyId: company.id } })).toBe(audits);
+  });
+
+  it('a reactivation already waiting for the company row when the deletion commits is refused too', async () => {
+    const company = await suspended('react-race');
+    const tomb = `deleted-${company.id}`;
+    const audits = await prisma.auditLog.count({ where: { companyId: company.id } });
+
+    // Stands in for the deletion's transaction (deleteCompanyData): it holds the company row, turns it
+    // into the tombstone and commits only once the reactivation is waiting for that row.
+    let commit!: () => void;
+    const mayCommit = new Promise<void>((r) => { commit = r; });
+    let held!: () => void;
+    const isHeld = new Promise<void>((r) => { held = r; });
+    const deletion = prisma.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT "id" FROM "companies" WHERE "id" = ${company.id} FOR UPDATE`;
+      await tx.company.update({ where: { id: company.id }, data: { slug: tomb, name: 'Deleted company' } });
+      held();
+      await mayCommit;
+    }, { timeout: 30000, maxWait: 10000 });
+    try {
+      await isHeld;
+      // The command still finds the company by its old slug (the tombstone is not committed yet) and
+      // calls setCompanyActive, which waits for the row.
+      const reactivation = cli(['reactivate', '--company', 'react-race', '--reason', 'Paid'])
+        .catch((err: unknown) => ({ code: -1, text: String(err) }));
+      const end = Date.now() + 8000;
+      while ((await rowLockWaits()) < 1) {
+        if (Date.now() > end) throw new Error('the reactivation never waited for the company row');
+        await sleep(10);
+      }
+      commit();
+      await deletion;
+      const res = await reactivation;
+      expect(res.text).toContain('Refused: A deleted company cannot be reactivated. Nothing was changed.');
+      expect(res.code).toBe(EXIT.REFUSED);
+    } finally {
+      commit();
+      await deletion.catch(() => undefined);
+    }
+    expect(await prisma.company.findUniqueOrThrow({ where: { id: company.id } })).toMatchObject({ slug: tomb, isActive: false });
+    expect(await prisma.auditLog.count({ where: { companyId: company.id } })).toBe(audits);
   });
 });
