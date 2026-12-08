@@ -19,7 +19,7 @@ import { prisma } from '../src/utils/prisma';
 import { env } from '../src/utils/env';
 import { MemoryStorageDriver } from '../src/services/storage/memory';
 import { S3StorageDriver } from '../src/services/storage/s3';
-import { legacyUploadRoot, readFile, removeFile, storeFile } from '../src/services/upload.service';
+import { bytesToStore, legacyUploadRoot, readFile, removeFile, storeFile } from '../src/services/upload.service';
 import {
   buildMultipartFile, clearDatabase, createTestCompany, createTestDelivery, createTestProject,
   createTestSite, TEST_JPEG_BYTES, TestUser,
@@ -27,6 +27,9 @@ import {
 
 const UPLOAD_ROOT = path.join(os.tmpdir(), 'construction-platform-test-uploads');
 const written: string[] = [];
+/** What an uploaded TEST_JPEG_BYTES is stored as (re-encoded without metadata). */
+let STORED_JPEG: Buffer;
+beforeAll(async () => { STORED_JPEG = await bytesToStore(TEST_JPEG_BYTES, 'image/jpeg'); });
 
 afterAll(async () => {
   await Promise.all(written.map((f) => fs.rm(f, { force: true })));
@@ -91,11 +94,11 @@ describe('default (STORAGE_DRIVER=local): same disk layout as before', () => {
     expect(photo.fileUrl).toBe(`/uploads/${photo.fileKey}`);
     const onDisk = path.join(UPLOAD_ROOT, photo.fileKey);
     written.push(onDisk);
-    expect(await fs.readFile(onDisk)).toEqual(TEST_JPEG_BYTES);
+    expect(await fs.readFile(onDisk)).toEqual(STORED_JPEG);
 
     const get = await app.inject({ method: 'GET', url: `/uploads/${photo.fileKey}`, headers: auth(w.admin) });
     expect(get.statusCode).toBe(200);
-    expect(get.rawPayload).toEqual(TEST_JPEG_BYTES);
+    expect(get.rawPayload).toEqual(STORED_JPEG);
     expect(get.headers['content-type']).toBe('application/octet-stream');
 
     const del = await app.inject({ method: 'DELETE', url: `${w.base}/photos/${photo.id}`, headers: auth(w.admin) });
@@ -122,12 +125,12 @@ describe('driver-backed uploads (s3 path, in-memory driver)', () => {
   it('upload lands in the driver (with its content type), not on local disk', async () => {
     const w = await world(app, 'uploads-mem');
     const photo = await uploadPhoto(app, w.admin, w.base);
-    expect(memory.objects.get(photo.fileKey)).toEqual({ body: TEST_JPEG_BYTES, contentType: 'image/jpeg' });
+    expect(memory.objects.get(photo.fileKey)).toEqual({ body: STORED_JPEG, contentType: 'image/jpeg' });
     expect(await exists(path.join(UPLOAD_ROOT, photo.fileKey))).toBe(false);
 
     const get = await app.inject({ method: 'GET', url: `/uploads/${photo.fileKey}`, headers: auth(w.admin) });
     expect(get.statusCode).toBe(200);
-    expect(get.rawPayload).toEqual(TEST_JPEG_BYTES);
+    expect(get.rawPayload).toEqual(STORED_JPEG);
 
     const del = await app.inject({ method: 'DELETE', url: `${w.base}/photos/${photo.id}`, headers: auth(w.admin) });
     expect(del.statusCode).toBe(204);

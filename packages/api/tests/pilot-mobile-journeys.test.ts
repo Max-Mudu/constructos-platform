@@ -36,6 +36,7 @@ import {
   createTestUser,
   createTestWorker,
   createTestWorkPackage,
+  TEST_JPEG_BYTES,
   TestUser,
 } from './helpers/fixtures';
 
@@ -43,7 +44,7 @@ const API = '/api/v1';
 const PASSWORD = 'TestPass1'; // every fixture user's password (helpers/fixtures.ts)
 
 // Minimal JPEG header: passes the upload magic-bytes check (same as delivery-files.test.ts).
-const JPEG_BYTES = Buffer.from([0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10, 0x4A, 0x46, 0x49, 0x46]);
+const JPEG_BYTES = TEST_JPEG_BYTES; // decodable: stored images are re-encoded
 
 // The mobile screens build dates as new Date().toISOString().split('T')[0].
 const TODAY = new Date().toISOString().split('T')[0]!;

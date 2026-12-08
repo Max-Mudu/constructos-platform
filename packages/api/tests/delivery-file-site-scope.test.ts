@@ -25,6 +25,7 @@ import {
   TestProject,
   TestSite,
   TestDelivery,
+  TEST_JPEG_BYTES,
 } from './helpers/fixtures';
 
 let app: FastifyInstance;
@@ -50,7 +51,7 @@ const PHOTOS_URL = (pid: string, sid: string, did: string) =>
 const DOCS_URL = (pid: string, sid: string, did: string) =>
   `/api/v1/projects/${pid}/sites/${sid}/deliveries/${did}/documents`;
 
-const JPEG_BYTES = Buffer.from([0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10, 0x4A, 0x46, 0x49, 0x46]);
+const JPEG_BYTES = TEST_JPEG_BYTES; // decodable: stored images are re-encoded
 const PDF_BYTES  = Buffer.from('%PDF-1.4 fake content');
 
 // Same location upload.service uses when NODE_ENV=test

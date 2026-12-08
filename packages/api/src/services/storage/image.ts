@@ -105,3 +105,82 @@ export async function normalisePhoto(input: Buffer): Promise<{
     sha256: createHash('sha256').update(data).digest('hex'),
   };
 }
+
+/** The image formats of the upload allow-list (upload.service.ts). */
+export type UploadImageFormat = 'jpeg' | 'png' | 'webp' | 'gif';
+const UPLOAD_IMAGE_FORMATS = new Set<string>(['jpeg', 'png', 'webp', 'gif']);
+/** High quality: these files are kept as the record (drawings, delivery notes). */
+export const STRIPPED_JPEG_QUALITY = 95;
+export const STRIPPED_WEBP_QUALITY = 95;
+
+/**
+ * Removes every piece of metadata from an uploaded image (delivery photos and
+ * images attached to deliveries, drawings and instructions) while keeping
+ * the format and the full size, unlike normalisePhoto:
+ *  1. accepts only JPEG / PNG / WebP / GIF that the decoder can read, with the
+ *     same MAX_INPUT_PIXELS guard (header check, then limitInputPixels),
+ *  2. applies the EXIF orientation, so the picture still shows the right way up,
+ *  3. never resizes and never flattens transparency,
+ *  4. re-encodes in the same format: JPEG at quality 95 without chroma
+ *     subsampling, PNG losslessly (16-bit stays 16-bit), WebP at quality 95,
+ *     GIF with its palette; every frame of an animated GIF or WebP is kept,
+ *  5. writes no EXIF (incl. GPS), XMP, IPTC or ICC: sharp keeps none of it
+ *     because withMetadata/keepMetadata is not used.
+ * Any decoder failure becomes InvalidImageError, as in normalisePhoto.
+ */
+export async function stripImageMetadata(input: Buffer): Promise<{
+  data: Buffer;
+  format: UploadImageFormat;
+  width: number;
+  height: number;
+}> {
+  if (!Buffer.isBuffer(input) || input.length === 0) {
+    throw new InvalidImageError('Image is empty');
+  }
+
+  const options = { limitInputPixels: MAX_INPUT_PIXELS, failOn: 'error' as const };
+
+  let meta: Awaited<ReturnType<ReturnType<typeof sharp>['metadata']>>;
+  try {
+    meta = await sharp(input, options).metadata();
+  } catch (err) {
+    throw toInvalidImageError(err);
+  }
+  if (!meta.format || !UPLOAD_IMAGE_FORMATS.has(meta.format)) {
+    throw new InvalidImageError('Only JPEG, PNG, WebP and GIF images are accepted');
+  }
+  if (!meta.width || !meta.height) {
+    throw new InvalidImageError('Image could not be decoded');
+  }
+  if (meta.width * meta.height > MAX_INPUT_PIXELS) {
+    throw new InvalidImageError('Image dimensions are too large');
+  }
+  const format = meta.format as UploadImageFormat;
+
+  let pipeline = sharp(input, { ...options, animated: (meta.pages ?? 1) > 1 }).rotate();
+  switch (format) {
+    case 'jpeg':
+      pipeline = pipeline.jpeg({ quality: STRIPPED_JPEG_QUALITY, chromaSubsampling: '4:4:4' });
+      break;
+    case 'png':
+      if (meta.depth === 'ushort') {
+        pipeline = pipeline.toColourspace((meta.channels ?? 3) <= 2 ? 'grey16' : 'rgb16');
+      }
+      pipeline = pipeline.png();
+      break;
+    case 'webp':
+      pipeline = pipeline.webp({ quality: STRIPPED_WEBP_QUALITY });
+      break;
+    case 'gif':
+      pipeline = pipeline.gif();
+      break;
+  }
+
+  let output: { data: Buffer; info: { width: number; height: number } };
+  try {
+    output = await pipeline.toBuffer({ resolveWithObject: true });
+  } catch (err) {
+    throw toInvalidImageError(err);
+  }
+  return { data: output.data, format, width: output.info.width, height: output.info.height };
+}
