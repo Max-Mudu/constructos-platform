@@ -68,6 +68,16 @@ export const UPLOAD_TIMEOUT_MS = 120_000;
 
 type RequestOptions = RequestInit & { timeoutMs?: number };
 
+/**
+ * Public auth calls, made without a session: signing in, registering, and
+ * asking for or using a reset or setup link. A 401 from them means wrong
+ * credentials or an unusable link, not an expired session, so it never
+ * starts a token refresh and never ends the session (onUnauthorized): the
+ * error keeps the server's message for the page to show. Signing out and the
+ * token refresh are not listed: they act on the session.
+ */
+const PUBLIC_AUTH_PATH = /^\/auth\/(login|register|forgot-password|reset-password)(\?|$)/;
+
 async function request<T>(
   path: string,
   options: RequestOptions = {},
@@ -106,7 +116,8 @@ async function request<T>(
   }
   clearTimeout(timeoutId);
 
-  if (res.status === 401 && !retried) {
+  const publicAuth = PUBLIC_AUTH_PATH.test(path);
+  if (res.status === 401 && !retried && !publicAuth) {
     // Try to refresh the token once. A FormData body is re-sendable as-is.
     const refreshed = await tryRefresh();
     if (refreshed === 'refreshed') {
@@ -120,7 +131,7 @@ async function request<T>(
   }
 
   if (!res.ok) {
-    if (res.status === 401) {
+    if (res.status === 401 && !publicAuth) {
       _onUnauthorized?.();
     }
     let body: { error?: string; code?: string; details?: Record<string, string[]> } = {};
