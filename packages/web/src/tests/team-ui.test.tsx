@@ -28,6 +28,9 @@ jest.mock('@/lib/api', () => {
     authApi: { me: jest.fn(), updateDefaults: jest.fn() },
     projectApi: { list: (...a: unknown[]) => mockProjects(...a) },
     siteApi: { list: (...a: unknown[]) => mockSites(...a) },
+    // The Settings page also shows the pay-period panel to a company admin.
+    payPeriodLockApi: { get: () => new Promise(() => {}) },
+    companyApi: { get: () => new Promise(() => {}) },
   };
 });
 
@@ -97,6 +100,8 @@ describe('admin-only gating', () => {
   }
 
   it('shows the Team card on /settings only to company_admin', async () => {
+    // The pay-period panel reads the team list for the names in its history.
+    mockList.mockResolvedValue({ users: [] });
     setUser('company_admin');
     const { unmount } = render(<SettingsPage />);
     expect(await screen.findByRole('link', { name: /team members/i })).toHaveAttribute('href', '/settings/team');

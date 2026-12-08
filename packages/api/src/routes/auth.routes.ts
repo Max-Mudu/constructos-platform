@@ -1,7 +1,7 @@
 import { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import * as authService from '../services/auth.service';
-import { authenticate } from '../middleware/authenticate';
+import { authenticate, authenticateWith } from '../middleware/authenticate';
 import { AppError } from '../utils/errors';
 import { env } from '../utils/env';
 import { BY_ADDRESS } from '../utils/rate-limit';
@@ -185,7 +185,8 @@ export async function authRoutes(fastify: FastifyInstance): Promise<void> {
   });
 
   // POST /api/v1/auth/logout
-  fastify.post('/logout', { preHandler: [authenticate] }, async (request, reply) => {
+  // Also while the company is suspended: signing out only ends a session.
+  fastify.post('/logout', { preHandler: [authenticateWith({ allowSuspendedCompany: true })] }, async (request, reply) => {
     const cookieToken = request.cookies?.['refreshToken'];
     const bodyParsed = logoutSchema.safeParse(request.body);
     const rawRefreshToken = cookieToken ?? (bodyParsed.success ? bodyParsed.data.refreshToken : null);
