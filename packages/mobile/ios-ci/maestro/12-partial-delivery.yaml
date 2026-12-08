@@ -55,6 +55,14 @@ appId: com.constructos.app
       - eraseText: 4
       - inputText: "12"
 - assertVisible: "12"
+# The decimal pad has no Enter key and stays open over "Save Changes", which
+# Maestro still counts as visible: a tap aimed at it lands on a key (run
+# 47937039724, flow 21b typed a "g" into a date). A tap on the "Acceptance"
+# heading closes it, since the screen's scroll view dismisses the keyboard on
+# a tap nothing else handles; the view keeps the focused field above the
+# keyboard (automaticallyAdjustKeyboardInsets), so the heading above it is
+# in sight. The heading is drawn in capitals, hence the case-blind pattern.
+- tapOn: "(?i)acceptance"
 - takeScreenshot: partial-02-quantity
 - scrollUntilVisible:
     element:

@@ -32,6 +32,12 @@ appId: com.constructos.app
 - eraseText: 20
 - inputText: ${ENTRY_DATE}
 - assertVisible: ${ENTRY_DATE}
+# Close the keyboard: a single-line field's Enter key does that (see 07b).
+# Left open it covers "Create Entry", which Maestro still counts as visible,
+# and flow 21b's tap landed on a key instead (run 47937039724: a "g" typed
+# into the date, so nothing was saved).
+- pressKey: Enter
+- assertVisible: ${ENTRY_DATE}
 - scrollUntilVisible:
     element:
       text: "Create Entry"

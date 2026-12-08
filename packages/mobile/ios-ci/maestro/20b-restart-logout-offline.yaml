@@ -2,11 +2,10 @@
 # restart that is still offline, and survives a log-out that keeps it.
 # The three-button dialog stacks its buttons (Delete them, Log Out, Cancel),
 # so "rightOf: Cancel" (used for the two-button dialog) cannot pick its Log Out.
-# "below" alone can also match the profile's own Log Out button behind the
-# dialog, which comes first in the screen tree (see 03). The screen is
-# scrolled to its end first, so that button sits below the dialog, where a tap
-# on it lands outside the dialog and changes nothing; the dialog's button is
-# then the second match.
+# The profile's own Log Out button behind the dialog also lies below "Delete
+# them" and comes first in the screen tree, and Maestro tapped it for both
+# "below" alone and "below" with index 1 (run 47937039724). Only the dialog's
+# button lies both below "Delete them" and above "Cancel".
 appId: com.constructos.app
 ---
 - assertVisible: "New Labour Entry"
@@ -37,8 +36,6 @@ appId: com.constructos.app
     element:
       text: "Log Out"
     direction: DOWN
-- scroll
-- scroll
 - tapOn: "Log Out"
 - extendedWaitUntil:
     visible: "You have 1 unsynced entry saved offline.*"
@@ -48,15 +45,7 @@ appId: com.constructos.app
 - tapOn:
     text: "Log Out"
     below: "Delete them"
-- runFlow:
-    when:
-      visible: "You have 1 unsynced entry saved offline.*"
-    commands:
-      - takeScreenshot: users-03b-first-tap-behind-dialog
-      - tapOn:
-          text: "Log Out"
-          below: "Delete them"
-          index: 1
+    above: "Cancel"
 - extendedWaitUntil:
     visible: "Welcome back"
     timeout: 60000

@@ -63,7 +63,18 @@ appId: com.constructos.app
       - eraseText: 4
       - inputText: "6"
 - assertVisible: "6"
+# The decimal pad has no Enter key and stays open over the fields below it,
+# which Maestro still counts as visible: a tap aimed at one lands on a key
+# (run 47937039724, flow 21b typed a "g" into a date). A tap on the "Worker *"
+# heading closes it, since the form's scroll view dismisses the keyboard on a
+# tap nothing else handles. A field's own label would not do: the field has
+# the same name and is the element Maestro would tap.
+- tapOn: "Worker \\*"
 # Daily rate (shown to finance users only): empty, placeholder "1500".
+- scrollUntilVisible:
+    element:
+      text: "1500"
+    direction: DOWN
 - tapOn: "1500"
 - inputText: "2000"
 - runFlow:
@@ -73,6 +84,8 @@ appId: com.constructos.app
       - eraseText: 6
       - inputText: "2000"
 - assertVisible: "2000"
+# Close the decimal pad again before "Create Entry" (see above).
+- tapOn: "Worker \\*"
 - takeScreenshot: labour-02-form
 - scrollUntilVisible:
     element:

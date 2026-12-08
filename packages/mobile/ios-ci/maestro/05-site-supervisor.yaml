@@ -32,17 +32,11 @@ appId: com.constructos.app
 - extendedWaitUntil:
     visible: "(Home, tab.*|Save Password\\?)"
     timeout: 60000
-- extendedWaitUntil:
-    visible: "Save Password\\?"
-    timeout: 10000
-    optional: true
-- tapOn:
-    text: "Not Now"
-    optional: true
-- extendedWaitUntil:
-    visible: "Home, tab.*"
-    timeout: 30000
-- waitForAnimationToEnd
+# iOS's Save Password prompt: see flow 03 and the subflow.
+- runFlow:
+    file: subflows/save-password-prompt.yaml
+    env:
+      TAB: "Home, tab.*"
 
 # Tab set for site_supervisor (src/constants/roleTabs.ts): 7 tabs, none of the
 # manager or finance tabs.
