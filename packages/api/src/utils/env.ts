@@ -197,12 +197,14 @@ export const env = {
   ),
   // GET /events (SSE). Default: on outside production, off in production.
   SSE_ENABLED: flagDefaultOffInProduction('SSE_ENABLED', process.env['SSE_ENABLED'], IS_PRODUCTION),
-  // Opt-in consistent site scoping (default off = unchanged behaviour). When
+  // Consistent site scoping. Default: on in production, off elsewhere (tests
+  // and development keep the long-standing rule unless they turn it on). When
   // true, the membership siteId rule Daily Reports use (null = whole project,
   // else the assigned site) also limits viewer and consultant in sites,
   // deliveries, schedule and reports, and limits site_supervisor, viewer and
   // consultant to their site's (or project-level) drawings and instructions.
-  SITE_SCOPE_STRICT: parseEnvFlag('SITE_SCOPE_STRICT', process.env['SITE_SCOPE_STRICT'], false),
+  // An explicit 'false' is honoured; production then warns at start-up.
+  SITE_SCOPE_STRICT: parseEnvFlag('SITE_SCOPE_STRICT', process.env['SITE_SCOPE_STRICT'], IS_PRODUCTION),
 
   // ─── Daily report: private object storage ─────────────────────────────────
   // 'local' for development and tests; 's3' for an S3-compatible private
@@ -302,7 +304,8 @@ if (env.isProduction) {
 }
 
 // Example, placeholder or identical token secrets stop a production start;
-// live updates, public registration and a malformed CORS origin are flagged.
+// live updates, public registration, site scoping turned off and a malformed
+// CORS origin are flagged.
 if (env.isProduction) {
   const errors = productionStartupErrors({
     jwtSecret:        env.JWT_SECRET,
@@ -314,6 +317,7 @@ if (env.isProduction) {
   for (const warning of productionStartupWarnings({
     sseEnabled:         env.SSE_ENABLED,
     publicRegistration: env.ALLOW_PUBLIC_REGISTRATION,
+    siteScopeStrict:    env.SITE_SCOPE_STRICT,
     corsOrigin:         env.CORS_ORIGIN,
   })) {
     console.warn(`[WARN] ${warning}`);
