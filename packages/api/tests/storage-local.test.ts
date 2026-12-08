@@ -129,6 +129,28 @@ describe('LocalStorageDriver', () => {
     await expect(driver.delete('never/existed.jpg')).resolves.toBeUndefined();
   });
 
+  it('list returns every key under a prefix, nested ones included, and nothing else', async () => {
+    const keys = ['daily-reports/co/r1/photos/a.jpg', 'daily-reports/co/r1/rev-0-x.pdf', 'daily-reports/co/r2/b.jpg'];
+    for (const key of [...keys, 'daily-reports/other/r/c.jpg', 'daily-reports/co-2/d.jpg', 'photos/e.jpg']) {
+      await driver.put(key, Buffer.from('x'), { contentType: 'image/jpeg' });
+    }
+    expect((await driver.list('daily-reports/co/')).sort()).toEqual(keys);
+    expect(await driver.list('daily-reports/co/r2/')).toEqual(['daily-reports/co/r2/b.jpg']);
+    // Nothing there, or a file where a directory would be: an empty list.
+    expect(await driver.list('daily-reports/none/')).toEqual([]);
+    expect(await driver.list('photos/e.jpg/')).toEqual([]);
+    // Listed keys work with delete; the directories left behind are not keys.
+    for (const key of await driver.list('daily-reports/co/')) await driver.delete(key);
+    expect(await driver.list('daily-reports/co/')).toEqual([]);
+    expect((await driver.list('daily-reports/')).sort()).toEqual(['daily-reports/co-2/d.jpg', 'daily-reports/other/r/c.jpg']);
+  });
+
+  it('list refuses a prefix that is not a valid key followed by /', async () => {
+    for (const prefix of ['daily-reports/co', '', '/', '../', 'a/../', './', '.storage-meta/', 'a//']) {
+      await expect(driver.list(prefix)).rejects.toBeInstanceOf(InvalidStorageKeyError);
+    }
+  });
+
   it.each(TRAVERSAL_KEYS)('rejects traversal key %j on every operation', async (key) => {
     await expect(driver.put(key, Buffer.from('x'), { contentType: 'text/plain' })).rejects.toBeInstanceOf(InvalidStorageKeyError);
     await expect(driver.get(key)).rejects.toBeInstanceOf(InvalidStorageKeyError);

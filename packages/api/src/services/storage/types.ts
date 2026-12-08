@@ -9,6 +9,11 @@ export interface StorageDriver {
   get(key: string): Promise<Buffer | null>;
   /** Idempotent: deleting a missing key is not an error. */
   delete(key: string): Promise<void>;
+  /**
+   * Every key that starts with `prefix` (a valid key followed by '/'), in no
+   * particular order. For operator clean-up (company deletion), not requests.
+   */
+  list(prefix: string): Promise<string[]>;
   /** Short-lived URL for an already-authorised read. */
   signedUrl(key: string, opts: { expiresInSec: number; downloadName?: string; contentType?: string }): Promise<string>;
 }

@@ -68,7 +68,7 @@ export interface CliDeps {
   sendSetupEmail:    (to: string, link: string) => Promise<boolean>;
 }
 
-function defaultDeps(): CliDeps {
+export function defaultDeps(): CliDeps {
   return {
     isProduction:   env.isProduction,
     smtpConfigured: env.SMTP_HOST.trim() !== '',
@@ -161,9 +161,13 @@ export function parseArgs(argv: string[]): { options: CliOptions } | { errors: s
   return { options: parsed.data };
 }
 
-/** Same slug rule as self-registration (auth.service). */
+/**
+ * Same slug rule as self-registration (auth.service), including "company-" in
+ * front of a slug that tombstones use ("deleted", "deleted-...").
+ */
 export function companySlug(name: string): string {
-  return name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/(^-|-$)/g, '').substring(0, 60);
+  const slug = name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/(^-|-$)/g, '').substring(0, 60);
+  return /^deleted(-|$)/.test(slug) ? `company-${slug}`.substring(0, 60).replace(/-$/, '') : slug;
 }
 
 /**
@@ -190,7 +194,7 @@ function setupLinkProblems(deps: CliDeps): string[] {
   return problems;
 }
 
-function refuseUnusableSetupLink(deps: CliDeps): void {
+export function refuseUnusableSetupLink(deps: CliDeps): void {
   const problems = setupLinkProblems(deps);
   if (problems.length > 0) {
     throw new Refusal(
@@ -232,15 +236,15 @@ async function lockOnboarding(tx: Prisma.TransactionClient): Promise<void> {
   await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${'create-first-company'}::text, 0))`;
 }
 
-class Refusal extends Error {
+export class Refusal extends Error {
   constructor(message: string, readonly exitCode: number = EXIT.REFUSED) {
     super(message);
   }
 }
 
-interface SetupLink { userId: string; email: string; link: string }
+export interface SetupLink { userId: string; email: string; link: string }
 
-async function issueSetupLink(
+export async function issueSetupLink(
   tx: Prisma.TransactionClient,
   userId: string,
   email: string,
@@ -270,7 +274,17 @@ async function findExisting(options: CliOptions, slug: string) {
   return { user, company };
 }
 
-async function resendSetupLink(userId: string, companyId: string, email: string, appUrl: string): Promise<SetupLink> {
+/**
+ * A new setup link for an administrator who has not set a password or signed
+ * in yet; earlier links stop working. Also used by company-admin invite-admin.
+ */
+export async function resendSetupLink(
+  userId: string,
+  companyId: string,
+  email: string,
+  appUrl: string,
+  audit: { source: string; operator?: string } = { source: AUDIT_SOURCE },
+): Promise<SetupLink> {
   return prisma.$transaction(async (tx) => {
     await lockOnboarding(tx);
     // Same row lock as the API's re-issue (user.service reissueSetupLink), so
@@ -305,7 +319,10 @@ async function resendSetupLink(userId: string, companyId: string, email: string,
         action:       'update',
         entityType:   'user',
         entityId:     userId,
-        changesAfter: { event: 'setup_link_reissued', setupTokensInvalidated: invalidated.count, source: AUDIT_SOURCE },
+        changesAfter: {
+          event: 'setup_link_reissued', setupTokensInvalidated: invalidated.count, source: audit.source,
+          ...(audit.operator !== undefined && { operator: audit.operator }),
+        },
       },
     });
     return link;
@@ -379,7 +396,7 @@ function existingCompaniesMessage(count: number): string {
 }
 
 /** Sends the setup email and reports the outcome. Never prints the link. */
-async function deliverSetupLink(setup: SetupLink, io: CliIo, deps: CliDeps): Promise<number> {
+export async function deliverSetupLink(setup: SetupLink, io: CliIo, deps: CliDeps): Promise<number> {
   if (!deps.smtpConfigured) {
     io.out(
       'SMTP is not configured, so no setup email was sent. Once SMTP works, run this command again with ' +

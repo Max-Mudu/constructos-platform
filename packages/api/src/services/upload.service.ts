@@ -4,7 +4,7 @@ import { randomUUID } from 'crypto';
 import os from 'os';
 import { StorageDriver } from './storage/types';
 import { LocalStorageDriver } from './storage/local';
-import { isValidStorageKey } from './storage/signed-url';
+import { InvalidStorageKeyError, isValidStorageKey } from './storage/signed-url';
 
 // ── Storage root ──────────────────────────────────────────────────────────────
 
@@ -200,6 +200,36 @@ export async function removeFile(
     await fs.unlink(filePath);
   } catch {
     // File may already be gone — that's fine
+  }
+}
+
+/**
+ * Deletes an upload from the same places as removeFile, but every failure
+ * other than "not there" propagates: for operator deletion of a company's
+ * data (company-data.service.ts), which must never report a file deleted
+ * while it remains. removeFile stays best effort for the request paths.
+ */
+export async function deleteUploadedFile(fileKey: string, storage: StorageDriver): Promise<void> {
+  const valid = isValidStorageKey(fileKey);
+  // A key the driver refuses was never stored through it.
+  if (valid) await storage.delete(fileKey);
+  const filePath = legacyPath(fileKey);
+  if (!filePath) {
+    if (!valid) throw new InvalidStorageKeyError();
+    return;
+  }
+  const missing = (err: unknown) => ['ENOENT', 'ENOTDIR'].includes((err as NodeJS.ErrnoException).code ?? '');
+  try {
+    // Only an existing legacy copy is unlinked: a read-only disk without one is not a failure.
+    await fs.lstat(filePath);
+  } catch (err) {
+    if (missing(err)) return;
+    throw err;
+  }
+  try {
+    await fs.unlink(filePath);
+  } catch (err) {
+    if (!missing(err)) throw err;
   }
 }
 
