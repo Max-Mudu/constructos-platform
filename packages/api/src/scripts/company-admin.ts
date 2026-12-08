@@ -38,6 +38,15 @@
  *                              --confirm-delete deleted-<id>
  *                              Repeats the steps after a deletion's transaction: rows added
  *                              while it ran, then its stored files.
+ *   anonymise-user             --company <slug> --email <email> --confirm-anonymise <the same email>
+ *                              One person's data, at their request (docs/COMPANY-DATA.md, section 5):
+ *                              replaces the user's name, email address and phone as a deletion with
+ *                              --retain financial does, so they can no longer sign in, and deletes
+ *                              their sessions, setup and reset links and push devices. Every record
+ *                              that names them is kept unchanged (attendance, labour, deliveries,
+ *                              invoices, the audit log and the rest). The user must belong to the
+ *                              company (the email is matched ignoring capitals); refused for its only
+ *                              active administrator. Prints counts only.
  *
  * Company deletion procedure (also enforced by the command):
  *   1. Suspend the company (`suspend`). Deletion refuses an active company.
@@ -66,9 +75,10 @@
  * Every command but `list` needs --confirm-database repeating it, and
  * --operator (written to the audit row). With NODE_ENV=production, every
  * command needs --confirm-production. `delete` and `delete-files` also need
- * --confirm-delete repeating the company's slug. --dry-run checks and writes
- * nothing. subscription, reactivate and invite-admin refuse a deleted
- * company (slug deleted-<id>). Nothing secret is printed: no password,
+ * --confirm-delete repeating the company's slug, and `anonymise-user`
+ * --confirm-anonymise repeating the email address. --dry-run checks and writes
+ * nothing. subscription, reactivate, invite-admin and anonymise-user refuse a
+ * deleted company (slug deleted-<id>). Nothing secret is printed: no password,
  * token, setup link or connection credentials.
  *
  * Exit codes: 0 done or nothing to do; 1 refused or failed; 2 invalid
@@ -94,8 +104,9 @@ import {
 } from './create-first-company';
 import { COMPANY_LOCK_TX_OPTIONS, lockActiveCompany, setCompanyActive } from '../services/company.service';
 import {
-  causeOf, CompanyActiveError, companyPrefixes, deleteCompanyData, deleteLateRows, DeleteResult, deleteStoredFiles,
-  distinctFileCount, exportCompanyData, FileStore, FileStores, LateRowsResult, newExportDir, RETENTION_OPTIONS, Retention,
+  anonymiseUser, causeOf, CompanyActiveError, companyPrefixes, deleteCompanyData, deleteLateRows, DeleteResult,
+  deleteStoredFiles, distinctFileCount, exportCompanyData, FileStore, FileStores, isAnonymisedEmail, LateRowsResult,
+  newExportDir, OnlyActiveAdminError, RETENTION_OPTIONS, Retention, UserCredentials, userCredentialCounts,
 } from '../services/company-data.service';
 import { getStorageDriver } from '../services/storage';
 import { legacyLocalUploadDriver } from '../services/upload.service';
@@ -191,6 +202,15 @@ const COMMANDS = {
     values: { '--company': 'company', '--manifest': 'manifest', '--confirm-delete': 'confirmDelete' },
     required: ['--company', '--manifest', '--confirm-delete'],
     schema: z.object({ company: text(255), manifest: text(1000), confirmDelete: z.string() }),
+  },
+  'anonymise-user': {
+    values: { '--company': 'company', '--email': 'email', '--confirm-anonymise': 'confirmAnonymise' },
+    required: ['--company', '--email', '--confirm-anonymise'],
+    schema: z.object({
+      company: text(255),
+      email: z.string().trim().email('must be an email address').max(255, 'must be at most 255 characters'),
+      confirmAnonymise: z.string().trim(),
+    }).refine((o) => o.confirmAnonymise === o.email, { path: ['confirmAnonymise'], message: 'must repeat the --email value exactly' }),
   },
 } as const;
 
@@ -750,6 +770,72 @@ async function deleteFilesCommand(o: Record<string, unknown>, c: Common, io: Cli
   return lateLeft && code !== EXIT.FILES_LEFT ? EXIT.REFUSED : code;
 }
 
+const counted = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
+
+const credentialsText = (n: UserCredentials) =>
+  `${counted(n.sessions, 'session record')} (${n.openSessions} open), ${counted(n.links, 'setup or password-reset link')} ` +
+  `and ${counted(n.pushDevices, 'push device')}`;
+
+const onlyAdminText = (slug: string) =>
+  `this user is the only active administrator of ${slug}, so the company would have none left. First add another ` +
+  'administrator (the company does it on the web, or run company-admin invite-admin), then run this again. If the whole ' +
+  'company is leaving, delete the company instead (docs/COMPANY-DATA.md, section 2). Nothing was changed.';
+
+/**
+ * One person's data, at their request: anonymises one user of the company
+ * (anonymiseUser) and keeps every record that names them. Prints counts only:
+ * no name, email address or id.
+ */
+async function anonymiseUserCommand(o: Record<string, unknown>, c: Common, io: CliIo): Promise<number> {
+  const company = await findCompany(o.company as string);
+  refuseIfDeleted(company, 'anonymising a user');
+  const email = o.email as string;
+  // Addresses are stored as they were typed: matched ignoring capitals, then
+  // the company's own user is taken (an exact match if it has several).
+  const matches = await prisma.$queryRaw<Array<{ id: string; companyId: string; email: string; role: string; isActive: boolean }>>`
+    SELECT id, "companyId", email, role::text AS role, "isActive" FROM users WHERE lower(email) = lower(${email})`;
+  const here = matches.filter((u) => u.companyId === company.id);
+  const user = here.length === 1 ? here[0] : here.find((u) => u.email === email);
+  if (!user) {
+    throw new Refusal(here.length > 1
+      ? `${company.slug} has ${here.length} users whose email addresses differ from this one only in capitals: give it exactly as stored. Nothing was changed.`
+      : matches.length > 0
+        ? `this email address is a user of another company, not of ${company.slug}. Nothing was changed.`
+        : `${company.slug} has no user with this email address. Nothing was changed.`);
+  }
+  if (isAnonymisedEmail(user.email)) {
+    io.out('This user is anonymised already. Nothing was changed.');
+    return EXIT.OK;
+  }
+  if (user.role === 'company_admin' && user.isActive &&
+      await prisma.user.count({ where: { companyId: company.id, role: 'company_admin', isActive: true } }) === 1) {
+    throw new Refusal(onlyAdminText(company.slug));
+  }
+  const account = `one ${user.role} account of ${company.slug} (${user.isActive ? 'active' : 'deactivated'})`;
+  if (c.dryRun) {
+    io.out(`Dry run: would anonymise ${account}: its name, email address and phone replaced, so it can no longer sign in, ` +
+      `and ${credentialsText(await userCredentialCounts(user.id))} deleted. Every record that names it is kept. Nothing was written.`);
+    return EXIT.OK;
+  }
+
+  let done: UserCredentials | null;
+  try {
+    done = await anonymiseUser(company.id, user.id, { operator: c.operator!, source: SOURCE });
+  } catch (err) {
+    // Another administrator was deactivated meanwhile: checked again under the lock.
+    if (err instanceof OnlyActiveAdminError) throw new Refusal(onlyAdminText(company.slug));
+    throw err;
+  }
+  if (done === null) {
+    io.out('This user was anonymised meanwhile. Nothing was changed.');
+    return EXIT.OK;
+  }
+  io.out(`Anonymised ${account}: its name, email address and phone are replaced and it can no longer sign in; ` +
+    `${credentialsText(done)} deleted. Every record that names it is kept unchanged, with its audit history.`);
+  io.out('Record it in the deletion register (docs/COMPANY-DATA.md, section 5).');
+  return EXIT.OK;
+}
+
 export async function runCompanyAdmin(argv: string[], io: CliIo, overrides: Partial<AdminDeps> = {}): Promise<number> {
   const deps: AdminDeps = { ...defaultAdminDeps(), ...overrides };
   if (argv.length === 0 || argv.includes('--help') || argv.includes('-h')) {
@@ -792,6 +878,7 @@ export async function runCompanyAdmin(argv: string[], io: CliIo, overrides: Part
       case 'export':        return await exportCommand(options, common, io);
       case 'delete':        return await deleteCommand(options, common, io, deps);
       case 'delete-files':  return await deleteFilesCommand(options, common, io, deps);
+      case 'anonymise-user': return await anonymiseUserCommand(options, common, io);
     }
   } catch (err) {
     if (err instanceof Refusal) {
