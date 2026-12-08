@@ -4,7 +4,9 @@ import { useEffect, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import Link from 'next/link';
 import { workerApi } from '@/lib/api';
+import { useSensitiveFieldsEnabled } from '@/lib/sensitive-fields';
 import { formErrorState } from '@/lib/workflows-form-errors';
+import { SensitiveDataNotice } from '@/components/SensitiveDataNotice';
 import { useAuthStore } from '@/store/auth.store';
 import { Button } from '@/components/ui/Button';
 import { Input } from '@/components/ui/Input';
@@ -29,6 +31,8 @@ export default function NewWorkerPage() {
   // canViewFinance, has no project to scope a brand-new worker to). Everyone
   // else gets no pay fields and sends neither dailyWage nor currency.
   const canSetWage = !!user && ['super_admin', 'company_admin', 'finance_officer'].includes(user.role);
+  // Emergency contact fields only while the data-minimisation setting allows them.
+  const sensitiveFields = useSensitiveFieldsEnabled();
 
   const [form, setForm] = useState({
     firstName: '',
@@ -79,8 +83,8 @@ export default function NewWorkerPage() {
       if (form.phone)                payload.phone                = form.phone;
       if (form.idNumber)             payload.idNumber             = form.idNumber;
       if (form.trade)                payload.trade                = form.trade;
-      if (form.emergencyContactName) payload.emergencyContactName = form.emergencyContactName;
-      if (form.emergencyContactPhone) payload.emergencyContactPhone = form.emergencyContactPhone;
+      if (sensitiveFields && form.emergencyContactName) payload.emergencyContactName = form.emergencyContactName;
+      if (sensitiveFields && form.emergencyContactPhone) payload.emergencyContactPhone = form.emergencyContactPhone;
       if (form.notes)                payload.notes                = form.notes;
 
       const { worker } = await workerApi.create(payload as Parameters<typeof workerApi.create>[0]);
@@ -183,25 +187,27 @@ export default function NewWorkerPage() {
           </Card>
         )}
 
-        {/* Emergency contact */}
-        <Card>
-          <CardHeader><CardTitle className="text-base">Emergency Contact</CardTitle></CardHeader>
-          <CardContent className="grid grid-cols-2 gap-4">
-            <Input
-              label="Contact Name"
-              value={form.emergencyContactName}
-              onChange={(e) => set('emergencyContactName', e.target.value)}
-              error={fieldErrors.emergencyContactName?.[0]}
-            />
-            <Input
-              label="Contact Phone"
-              type="tel"
-              value={form.emergencyContactPhone}
-              onChange={(e) => set('emergencyContactPhone', e.target.value)}
-              error={fieldErrors.emergencyContactPhone?.[0]}
-            />
-          </CardContent>
-        </Card>
+        {/* Emergency contact (hidden while the data-minimisation setting is disabled) */}
+        {sensitiveFields && (
+          <Card>
+            <CardHeader><CardTitle className="text-base">Emergency Contact</CardTitle></CardHeader>
+            <CardContent className="grid grid-cols-2 gap-4">
+              <Input
+                label="Contact Name"
+                value={form.emergencyContactName}
+                onChange={(e) => set('emergencyContactName', e.target.value)}
+                error={fieldErrors.emergencyContactName?.[0]}
+              />
+              <Input
+                label="Contact Phone"
+                type="tel"
+                value={form.emergencyContactPhone}
+                onChange={(e) => set('emergencyContactPhone', e.target.value)}
+                error={fieldErrors.emergencyContactPhone?.[0]}
+              />
+            </CardContent>
+          </Card>
+        )}
 
         {/* Notes */}
         <Card>
@@ -212,12 +218,15 @@ export default function NewWorkerPage() {
               onChange={(e) => set('notes', e.target.value)}
               rows={3}
               placeholder="Optional notes…"
+              aria-label="Notes"
+              aria-describedby="worker-notes-notice"
               className={cn(
                 'flex w-full rounded-lg border border-border bg-navy-base px-3 py-2 text-sm text-foreground placeholder:text-muted-foreground',
                 'transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring',
                 'disabled:cursor-not-allowed disabled:opacity-50 resize-none',
               )}
             />
+            <SensitiveDataNotice id="worker-notes-notice" className="mt-2" />
           </CardContent>
         </Card>
 

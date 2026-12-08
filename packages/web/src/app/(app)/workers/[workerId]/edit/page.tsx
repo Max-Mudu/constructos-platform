@@ -4,7 +4,9 @@ import { useEffect, useState } from 'react';
 import { useParams, useRouter } from 'next/navigation';
 import Link from 'next/link';
 import { workerApi, ApiError } from '@/lib/api';
+import { useSensitiveFieldsEnabled } from '@/lib/sensitive-fields';
 import { formErrorState, currencyOptions } from '@/lib/workflows-form-errors';
+import { SensitiveDataNotice } from '@/components/SensitiveDataNotice';
 import { WorkerEmploymentStatus } from '@/lib/types';
 import { useAuthStore } from '@/store/auth.store';
 import { Button } from '@/components/ui/Button';
@@ -38,6 +40,11 @@ export default function EditWorkerPage() {
   // When omitted, hide the pay fields and never send them, so saving the form
   // cannot overwrite the stored wage/currency.
   const [wageVisible, setWageVisible] = useState(true);
+  // While the data-minimisation setting is disabled, the emergency contact is
+  // not editable: a stored one is shown read-only and can only be removed, and
+  // the request leaves both fields out unless removal was chosen.
+  const sensitiveFields = useSensitiveFieldsEnabled();
+  const [removeContact, setRemoveContact] = useState(false);
   // Only a company admin can make a worker who is not active active again
   // (the API answers 403 WORKER_REACTIVATION_DENIED otherwise). The status is
   // sent only when it was changed, so saving other fields never changes it.
@@ -99,8 +106,10 @@ export default function EditWorkerPage() {
           currency:            form.currency,
         }),
         ...(form.employmentStatus !== loadedStatus && { employmentStatus: form.employmentStatus }),
-        emergencyContactName:  form.emergencyContactName  || null,
-        emergencyContactPhone: form.emergencyContactPhone || null,
+        ...(sensitiveFields ? {
+          emergencyContactName:  form.emergencyContactName  || null,
+          emergencyContactPhone: form.emergencyContactPhone || null,
+        } : removeContact && { emergencyContactName: null, emergencyContactPhone: null }),
         notes:                 form.notes || null,
       });
       router.push(`/workers/${workerId}`);
@@ -226,24 +235,50 @@ export default function EditWorkerPage() {
           </CardContent>
         </Card>
 
-        <Card>
-          <CardHeader><CardTitle className="text-base">Emergency Contact</CardTitle></CardHeader>
-          <CardContent className="grid grid-cols-2 gap-4">
-            <Input
-              label="Contact Name"
-              value={form.emergencyContactName}
-              onChange={(e) => set('emergencyContactName', e.target.value)}
-              error={fieldErrors.emergencyContactName?.[0]}
-            />
-            <Input
-              label="Contact Phone"
-              type="tel"
-              value={form.emergencyContactPhone}
-              onChange={(e) => set('emergencyContactPhone', e.target.value)}
-              error={fieldErrors.emergencyContactPhone?.[0]}
-            />
-          </CardContent>
-        </Card>
+        {sensitiveFields ? (
+          <Card>
+            <CardHeader><CardTitle className="text-base">Emergency Contact</CardTitle></CardHeader>
+            <CardContent className="grid grid-cols-2 gap-4">
+              <Input
+                label="Contact Name"
+                value={form.emergencyContactName}
+                onChange={(e) => set('emergencyContactName', e.target.value)}
+                error={fieldErrors.emergencyContactName?.[0]}
+              />
+              <Input
+                label="Contact Phone"
+                type="tel"
+                value={form.emergencyContactPhone}
+                onChange={(e) => set('emergencyContactPhone', e.target.value)}
+                error={fieldErrors.emergencyContactPhone?.[0]}
+              />
+            </CardContent>
+          </Card>
+        ) : (form.emergencyContactName || form.emergencyContactPhone) && (
+          <Card>
+            <CardHeader><CardTitle className="text-base">Emergency Contact</CardTitle></CardHeader>
+            <CardContent className="space-y-3">
+              {removeContact ? (
+                <p className="text-sm text-muted-foreground">The emergency contact will be removed when you save.</p>
+              ) : (
+                <dl className="grid grid-cols-2 gap-4 text-sm">
+                  <div>
+                    <dt className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">Contact Name</dt>
+                    <dd className="mt-1 text-foreground">{form.emergencyContactName || '—'}</dd>
+                  </div>
+                  <div>
+                    <dt className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">Contact Phone</dt>
+                    <dd className="mt-1 text-foreground">{form.emergencyContactPhone || '—'}</dd>
+                  </div>
+                </dl>
+              )}
+              <p className="text-xs text-muted-foreground">Recorded earlier. It can be removed but not changed.</p>
+              <Button type="button" variant="outline" size="sm" onClick={() => setRemoveContact((v) => !v)}>
+                {removeContact ? 'Keep emergency contact' : 'Remove emergency contact'}
+              </Button>
+            </CardContent>
+          </Card>
+        )}
 
         <Card>
           <CardHeader><CardTitle className="text-base">Notes</CardTitle></CardHeader>
@@ -253,12 +288,15 @@ export default function EditWorkerPage() {
               onChange={(e) => set('notes', e.target.value)}
               rows={3}
               placeholder="Optional notes…"
+              aria-label="Notes"
+              aria-describedby="worker-notes-notice"
               className={cn(
                 'flex w-full rounded-lg border border-border bg-navy-base px-3 py-2 text-sm text-foreground placeholder:text-muted-foreground',
                 'transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring',
                 'disabled:cursor-not-allowed disabled:opacity-50 resize-none',
               )}
             />
+            <SensitiveDataNotice id="worker-notes-notice" className="mt-2" />
           </CardContent>
         </Card>
 

@@ -130,7 +130,7 @@ equals "no private folder is left in /run" "$(sudo sh -c 'ls -d /run/constructos
 
 API=/etc/constructos/api.env
 equals "api.env holds exactly the names of the launch sheet" "$(names "$API")" \
-  "APP_URL CORS_ORIGIN DAILY_REPORT_AI_PROVIDER DATABASE_URL JWT_REFRESH_SECRET JWT_SECRET S3_ACCESS_KEY_ID S3_BUCKET S3_ENDPOINT S3_REGION S3_SECRET_ACCESS_KEY SMTP_FROM SMTP_HOST SMTP_PASS SMTP_PORT SMTP_USER STORAGE_DRIVER TRUST_PROXY "
+  "APP_URL CORS_ORIGIN DAILY_REPORT_AI_PROVIDER DATABASE_URL JWT_REFRESH_SECRET JWT_SECRET S3_ACCESS_KEY_ID S3_BUCKET S3_ENDPOINT S3_REGION S3_SECRET_ACCESS_KEY SENSITIVE_DATA_FIELDS SMTP_FROM SMTP_HOST SMTP_PASS SMTP_PORT SMTP_USER STORAGE_DRIVER TRUST_PROXY "
 equals "migrate.env holds one name" "$(names /etc/constructos/migrate.env)" "MIGRATION_DATABASE_URL "
 equals "stack.env holds the six names" "$(names /etc/constructos/stack.env)" \
   "ACME_EMAIL API_DOMAIN APP_DOMAIN BACKUP_CHECK_COMMAND CADDY_GLOBAL_OPTIONS SITE_DOMAIN "
@@ -142,7 +142,7 @@ fi
 pass "no ALLOW_PUBLIC_REGISTRATION, SSE_ENABLED, SITE_SCOPE_STRICT, DEV_PRINT_ACCOUNT_LINKS, RATE_LIMIT_PER_USER, CI or AWS_*"
 for kv in "APP_URL=https://app.$DOMAIN" "CORS_ORIGIN=https://app.$DOMAIN" TRUST_PROXY=1 SMTP_HOST=smtp.resend.com SMTP_PORT=587 \
           SMTP_USER=resend "SMTP_FROM=ConstructOS <no-reply@$DOMAIN>" STORAGE_DRIVER=s3 "S3_ENDPOINT=$R2_URL" S3_BUCKET=constructos-prod \
-          S3_REGION=auto DAILY_REPORT_AI_PROVIDER=disabled; do
+          S3_REGION=auto DAILY_REPORT_AI_PROVIDER=disabled SENSITIVE_DATA_FIELDS=disabled; do
   equals "api.env ${kv%%=*}" "$(value "$API" "${kv%%=*}")" "${kv#*=}"
 done
 same "api.env SMTP_PASS is the Resend key" "$(value "$API" SMTP_PASS)" "$RESEND"

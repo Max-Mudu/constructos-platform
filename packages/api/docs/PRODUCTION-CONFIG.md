@@ -95,6 +95,12 @@ The storage driver backs the Daily Report photos and PDFs. With `STORAGE_DRIVER=
 | `DAILY_REPORT_AI_DAILY_CAP_PER_COMPANY` | Optional | `200` | A positive integer: extraction runs per company per day. |
 | `DAILY_REPORT_AI_FAKE_DRAFT_FILE` | Never in production | empty | Local demos only (fake provider). |
 
+### Data minimisation
+
+| Variable | Required? | Default | Production guidance |
+|---|---|---|---|
+| `SENSITIVE_DATA_FIELDS` | Optional | `disabled` in production, `enabled` elsewhere | Two optional fields: a worker's emergency contact (name and phone) and a daily report's safety incidents (type and description). `disabled`: the API refuses new values for them with `400 FIELD_NOT_COLLECTED`, AI drafts store no incidents, and the web app hides those inputs and shows a short notice by free-text fields; values already stored stay and are still shown. `enabled`: today's behaviour. Keep `disabled` unless the owner approves enabling it. Changing it needs an API restart only (the web app reads it from `GET /api/v1/companies/me`). Only `disabled` or `enabled` is accepted. |
+
 ## 3. Client address and `TRUST_PROXY`
 
 The API uses the client address for the rate limits (§5) and records it in `audit_logs.ipAddress` (sign-ins, failed sign-ins) and `refresh_tokens.ipAddress`. Fastify takes it from `X-Forwarded-For`, trusting only as many proxy hops as `TRUST_PROXY` allows.
@@ -233,6 +239,7 @@ Set the API service to **one replica** and check it after every settings change 
   - or a persistent volume with `ALLOW_LOCAL_STORAGE_IN_PRODUCTION=true` and `FILE_URL_SECRET`.
 - [ ] `ALLOW_PUBLIC_REGISTRATION`, `SSE_ENABLED` and `CI` are unset.
 - [ ] `DAILY_REPORT_AI_PROVIDER` is `disabled`, or `anthropic` with approval and a spend-limited key.
+- [ ] `SENSITIVE_DATA_FIELDS` is `disabled` (or unset), unless the owner approved `enabled`.
 - [ ] The boot log shows no `[WARN]` lines.
 
 ## 8. Railway launch checklist
@@ -266,6 +273,7 @@ Work through this in order for each Railway environment (QA first, then producti
 | `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY` | A token scoped to that one bucket (Object Read & Write) | Any missing `S3_*` variable is named in the error when the storage routes are first used. |
 | `DAILY_REPORT_AI_PROVIDER` | `disabled`, or `anthropic` after approval | |
 | `ANTHROPIC_API_KEY` | Only with `anthropic`: a spend-limited workspace key | |
+| `SENSITIVE_DATA_FIELDS` | `disabled`, or `enabled` after owner approval | With `disabled`, the worker form has no Emergency Contact card and the daily report has no "Add incident". |
 
 Optional, with sensible defaults: `SITE_SCOPE_STRICT` (on in production; leave it unset), `JWT_EXPIRES_IN` (`15m`), `DAILY_REPORT_AI_MODEL`, `DAILY_REPORT_AI_TIMEOUT_MS`, `DAILY_REPORT_AI_DAILY_CAP_PER_COMPANY`.
 

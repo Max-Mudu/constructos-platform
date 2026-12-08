@@ -19,6 +19,7 @@ import { Alert, AlertDescription } from '@/components/ui/Alert';
 import { Skeleton } from '@/components/ui/Skeleton';
 import { Select } from '@/components/ui/Select';
 import { Input } from '@/components/ui/Input';
+import { SensitiveDataNotice } from '@/components/SensitiveDataNotice';
 import { cn } from '@/lib/utils';
 import {
   AlertCircle, CheckCircle2, Clock, AlertTriangle, Ban, Circle,
@@ -345,11 +346,13 @@ export default function TaskDetailPage() {
                   onChange={(e) => setProgressForm((f) => ({ ...f, delayReason: e.target.value }))}
                   rows={2}
                   placeholder="Describe any delays or blockers…"
+                  aria-describedby="task-delay-notice"
                   className={cn(
                     'flex w-full rounded-lg border border-border bg-navy-base px-3 py-2 text-sm text-foreground placeholder:text-muted-foreground',
                     'transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring resize-none',
                   )}
                 />
+                <SensitiveDataNotice id="task-delay-notice" className="mt-1" />
               </div>
               <div>
                 <label className="mb-1.5 block text-sm font-medium text-foreground">Comments</label>
@@ -358,11 +361,13 @@ export default function TaskDetailPage() {
                   onChange={(e) => setProgressForm((f) => ({ ...f, comments: e.target.value }))}
                   rows={2}
                   placeholder="Optional comments…"
+                  aria-describedby="task-comments-notice"
                   className={cn(
                     'flex w-full rounded-lg border border-border bg-navy-base px-3 py-2 text-sm text-foreground placeholder:text-muted-foreground',
                     'transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring resize-none',
                   )}
                 />
+                <SensitiveDataNotice id="task-comments-notice" className="mt-1" />
               </div>
               <Button onClick={saveProgress} disabled={savingProgress}>
                 {progressSaved ? '✓ Saved' : savingProgress ? 'Saving…' : 'Save Progress'}

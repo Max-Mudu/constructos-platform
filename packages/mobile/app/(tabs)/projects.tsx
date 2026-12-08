@@ -34,6 +34,7 @@ import { Input } from '../../src/components/Input';
 import { LoadingSpinner } from '../../src/components/LoadingSpinner';
 import { EmptyState } from '../../src/components/EmptyState';
 import { API_ORIGIN } from '../../src/constants/api';
+import { HEALTH_NOTICE } from '../../src/constants/privacyNotices';
 import { ATTENDANCE_VIEW_ROLES, roleCanLoadTab } from '../../src/constants/roleTabs';
 import {
   Project, JobSite, Drawing, Instruction,
@@ -194,7 +195,7 @@ function InstructionCreateForm({
       </View>
 
       <Input label="Title *" value={title} onChangeText={setTitle} placeholder="Instruction title..." />
-      <Input label="Description" value={description} onChangeText={setDescription} placeholder="Details..." multiline />
+      <Input label="Description" value={description} onChangeText={setDescription} placeholder="Details..." multiline hint={HEALTH_NOTICE} />
 
       <Text style={styles.fieldLabel}>Priority</Text>
       <View style={styles.chipRow}>

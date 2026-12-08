@@ -72,6 +72,12 @@ const VIEWS: Record<string, Omit<ErrorView, 'code'>> = {
     message: 'Some of the information could not be saved. Check the highlighted fields and try again.',
     retryable: false, ai: false,
   },
+  // Data-minimisation setting: safety incidents are not collected on this service.
+  FIELD_NOT_COLLECTED: {
+    title: 'Incidents are not recorded here',
+    message: 'New or changed safety incidents cannot be saved. Remove them from the safety section, then save again.',
+    retryable: false, ai: false,
+  },
   FUTURE_DATE: {
     title: 'Date is in the future',
     message: 'A daily report cannot be started for a future date.',

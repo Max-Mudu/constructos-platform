@@ -6,10 +6,12 @@ import {
 interface InputProps extends TextInputProps {
   label?:      string;
   error?:      string;
+  /** A short line under the field (hidden while an error is shown). */
+  hint?:       string;
   containerStyle?: ViewStyle;
 }
 
-export function Input({ label, error, containerStyle, ...props }: InputProps) {
+export function Input({ label, error, hint, containerStyle, ...props }: InputProps) {
   return (
     <View style={[styles.container, containerStyle]}>
       {label ? <Text style={styles.label}>{label}</Text> : null}
@@ -18,9 +20,11 @@ export function Input({ label, error, containerStyle, ...props }: InputProps) {
         placeholderTextColor="#475569"
         // The visible label is a sibling Text, so name the field for screen readers too.
         accessibilityLabel={label}
+        accessibilityHint={hint}
         {...props}
       />
       {error ? <Text style={styles.error}>{error}</Text> : null}
+      {hint && !error ? <Text style={styles.hint}>{hint}</Text> : null}
     </View>
   );
 }
@@ -40,4 +44,5 @@ const styles = StyleSheet.create({
   },
   inputError: { borderColor: '#ef4444' },
   error:      { color: '#ef4444', fontSize: 12, marginTop: 4 },
+  hint:       { color: '#94a3b8', fontSize: 12, marginTop: 4 },
 });

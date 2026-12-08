@@ -6,6 +6,7 @@ import { dailyReportApi } from '@/lib/daily-report-api';
 import { LIMITS, type DailyReportPhoto } from '@/lib/daily-report-types';
 import { isAcceptedPhoto, resizeImageFile } from '@/lib/image-resize';
 import { cn } from '@/lib/utils';
+import { SensitiveDataNotice } from '@/components/SensitiveDataNotice';
 import { useReport } from './ReportContext';
 import { describeError } from './report-errors';
 import { nextQueued, photoSlotsLeft, uploadReducer, type UploadItem } from './upload-queue';
@@ -314,6 +315,7 @@ export function PhotoSection() {
           <p className="text-xs text-[hsl(var(--text-tertiary))]">
             Photos are made smaller before upload to save data, and sent one at a time.
           </p>
+          <SensitiveDataNotice kind="photo" className="text-[hsl(var(--text-tertiary))]" />
         </>
       )}
 

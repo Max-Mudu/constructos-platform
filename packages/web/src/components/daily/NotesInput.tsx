@@ -3,6 +3,7 @@
 import { useEffect, useRef } from 'react';
 import { Check, CloudOff, Loader2, Mic } from 'lucide-react';
 import { LIMITS } from '@/lib/daily-report-types';
+import { HEALTH_NOTICE, useSensitiveFieldsEnabled } from '@/lib/sensitive-fields';
 import { cn } from '@/lib/utils';
 import { useReport, type NotesStatus } from './ReportContext';
 import { DButton, DCard, Notice } from './ui';
@@ -29,6 +30,7 @@ const fmt = new Intl.NumberFormat('en-KE');
 export function NotesInput({ disabled = false }: { disabled?: boolean }) {
   const { notes, setNotes, notesStatus, notesError, notesConflict, flushNotes, resolveNotesConflict } = useReport();
   const ref = useRef<HTMLTextAreaElement>(null);
+  const showNotice = !useSensitiveFieldsEnabled();
 
   // Grow with the text so the whole note stays visible while dictating.
   useEffect(() => {
@@ -64,8 +66,9 @@ export function NotesInput({ disabled = false }: { disabled?: boolean }) {
         autoCapitalize="sentences"
         placeholder="e.g. 6 masons and 4 helpers from our team. Finished block work on level 2 east wing. 200 bags of cement delivered at 10am. Rain stopped work 2–3pm. Toolbox talk on working at height…"
         className="w-full resize-none rounded-xl border border-input bg-card px-3 py-3 text-[16px] leading-relaxed text-foreground outline-none transition-colors focus:border-primary focus:ring-2 focus:ring-primary/20 disabled:bg-background"
-        aria-describedby="dr-notes-count"
+        aria-describedby={showNotice ? 'dr-notes-notice dr-notes-count' : 'dr-notes-count'}
       />
+      {showNotice && <p id="dr-notes-notice" className="text-xs text-[hsl(var(--text-tertiary))]">{HEALTH_NOTICE}</p>}
       <div className="flex items-center justify-between text-xs">
         <span className="text-[hsl(var(--text-tertiary))]">Saved automatically as you type.</span>
         <span id="dr-notes-count" className={cn('tabular-nums', near ? 'font-semibold text-warning' : 'text-[hsl(var(--text-tertiary))]')}>

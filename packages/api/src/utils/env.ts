@@ -205,6 +205,15 @@ export const env = {
   // consultant to their site's (or project-level) drawings and instructions.
   // An explicit 'false' is honoured; production then warns at start-up.
   SITE_SCOPE_STRICT: parseEnvFlag('SITE_SCOPE_STRICT', process.env['SITE_SCOPE_STRICT'], IS_PRODUCTION),
+  // Data-minimisation setting for two optional fields: a worker's emergency
+  // contact and a daily report's safety incidents. Default: 'disabled' in
+  // production, 'enabled' elsewhere (tests and development keep the
+  // long-standing behaviour unless they set it).
+  // While disabled the API refuses new values for those fields and still
+  // returns stored ones (utils/sensitive-fields.ts).
+  SENSITIVE_DATA_FIELDS: parseEnumEnv(
+    'SENSITIVE_DATA_FIELDS', ['disabled', 'enabled'] as const, IS_PRODUCTION ? 'disabled' : 'enabled',
+  ),
 
   // ─── Daily report: private object storage ─────────────────────────────────
   // 'local' for development and tests; 's3' for an S3-compatible private

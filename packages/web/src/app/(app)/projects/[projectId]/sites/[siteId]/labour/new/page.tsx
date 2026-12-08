@@ -14,6 +14,7 @@ import { useAuthStore } from '@/store/auth.store';
 import { Button } from '@/components/ui/Button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/Card';
 import { Alert, AlertDescription } from '@/components/ui/Alert';
+import { SensitiveDataNotice } from '@/components/SensitiveDataNotice';
 import { ArrowLeft, AlertCircle } from 'lucide-react';
 
 // Matches the list offered by the worker, budget and invoice forms. A labour
@@ -277,8 +278,10 @@ export default function NewLabourEntryPage() {
               onChange={(e) => set('notes', e.target.value)}
               rows={3}
               placeholder="Optional notes about this labour entry…"
+              aria-describedby="labour-notes-notice"
               className="w-full px-3 py-2 border rounded-md text-sm focus:outline-none focus:ring-2 focus:ring-ring"
             />
+            <SensitiveDataNotice id="labour-notes-notice" className="mt-2" />
           </CardContent>
         </Card>
 

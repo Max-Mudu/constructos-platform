@@ -13,6 +13,7 @@ import { Card, CardHeader, CardTitle, CardContent } from '@/components/ui/Card';
 import { Alert, AlertDescription } from '@/components/ui/Alert';
 import { Button } from '@/components/ui/Button';
 import { Input } from '@/components/ui/Input';
+import { SensitiveDataNotice } from '@/components/SensitiveDataNotice';
 import { ArrowLeft, AlertCircle } from 'lucide-react';
 
 const STATUS_OPTIONS: { value: AttendanceStatus; label: string }[] = [
@@ -195,8 +196,10 @@ export default function NewAttendancePage() {
                 rows={3}
                 maxLength={2000}
                 placeholder="Optional notes…"
+                aria-describedby="attendance-notes-notice"
                 className="w-full rounded-md border border-input bg-background px-3 py-2 text-sm shadow-sm resize-none focus:outline-none focus:ring-1 focus:ring-ring"
               />
+              <SensitiveDataNotice id="attendance-notes-notice" />
             </div>
 
             <div className="flex gap-3 pt-2">

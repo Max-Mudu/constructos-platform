@@ -11,6 +11,7 @@ import { Button } from '@/components/ui/Button';
 import { Input } from '@/components/ui/Input';
 import { Alert, AlertDescription } from '@/components/ui/Alert';
 import { LoadErrorAlert, loadErrorMessage } from '@/components/ui/LoadErrorAlert';
+import { SensitiveDataNotice } from '@/components/SensitiveDataNotice';
 import { AlertCircle, ArrowLeft } from 'lucide-react';
 
 export default function NewInstructionPage() {
@@ -193,8 +194,10 @@ export default function NewInstructionPage() {
             onChange={(e) => setForm((f) => ({ ...f, description: e.target.value }))}
             placeholder="Detailed description of the instruction or recommendation…"
             rows={4}
+            aria-describedby="instruction-description-notice"
             className="w-full rounded-lg border border-border bg-input px-3 py-2 text-sm text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-primary resize-none"
           />
+          <SensitiveDataNotice id="instruction-description-notice" />
         </div>
 
         {/* Issued Date */}

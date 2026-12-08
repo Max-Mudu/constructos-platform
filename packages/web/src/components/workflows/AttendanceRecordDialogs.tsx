@@ -6,6 +6,7 @@ import { ApiError, attendanceApi } from '@/lib/api';
 import type { AttendanceRecord, AttendanceStatus } from '@/lib/types';
 import { formatCalendarDate } from '@/lib/workflows-dates';
 import { formErrorState } from '@/lib/workflows-form-errors';
+import { HEALTH_NOTICE, useSensitiveFieldsEnabled } from '@/lib/sensitive-fields';
 import { Alert, AlertDescription } from '@/components/ui/Alert';
 import { Button } from '@/components/ui/Button';
 import { Input } from '@/components/ui/Input';
@@ -89,6 +90,7 @@ export function EditAttendanceRecordDialog({ projectId, siteId, record, onClose,
   const [checkIn, setCheckIn]   = useState(record.checkInTime ?? '');
   const [checkOut, setCheckOut] = useState(record.checkOutTime ?? '');
   const [notes, setNotes]       = useState(record.notes ?? '');
+  const sensitiveFields = useSensitiveFieldsEnabled();
   const [checkInError, setCheckInError]   = useState('');
   const [checkOutError, setCheckOutError] = useState('');
   const [error, setError]       = useState('');
@@ -194,6 +196,7 @@ export function EditAttendanceRecordDialog({ projectId, siteId, record, onClose,
             value={notes}
             maxLength={2000}
             onChange={(e) => setNotes(e.target.value)}
+            hint={sensitiveFields ? undefined : HEALTH_NOTICE}
           />
 
           {error && (

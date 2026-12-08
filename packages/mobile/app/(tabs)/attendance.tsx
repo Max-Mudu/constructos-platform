@@ -19,6 +19,8 @@ import { bookableWorkers } from '../../src/utils/workers';
 import { formCache, offlineListNote, type ProjectOption, type SiteOption, type WorkerOption } from '../../src/utils/formCache';
 import { useOfflineQueue } from '../../src/hooks/useOfflineQueue';
 import { OfflineSyncPanel } from '../../src/components/OfflineSyncPanel';
+import { FieldNotice } from '../../src/components/FieldNotice';
+import { HEALTH_NOTICE } from '../../src/constants/privacyNotices';
 import { AttendanceRecord, AttendanceStatus, Project, JobSite } from '../../src/types';
 import { useAppBarInset, useModalTopInset } from '../../src/hooks/useAppBarInset';
 
@@ -554,11 +556,13 @@ function MarkAttendanceModal({
               value={notes}
               onChangeText={setNotes}
               accessibilityLabel="Notes"
+              accessibilityHint={HEALTH_NOTICE}
               placeholder="Optional notes…"
               placeholderTextColor="#1e3a5f"
               multiline
             />
           </View>
+          <FieldNotice text={HEALTH_NOTICE} />
 
           {/* ── Button row ───────────────────────────────────── */}
           <View style={M.btnRow}>

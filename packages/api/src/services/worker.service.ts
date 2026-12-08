@@ -3,6 +3,7 @@ import { AppError, NotFoundError, ValidationError } from '../utils/errors';
 import { RequestUser } from '../types';
 import { Prisma, WorkerEmploymentStatus } from '@prisma/client';
 import { getAccessibleProjectIds, getAccessibleSiteIds } from '../middleware/requireProjectAccess';
+import { FieldNotCollectedError, isNewText, sensitiveFieldsEnabled } from '../utils/sensitive-fields';
 import { canViewFinancialData } from './report.service';
 
 // ─── Types ────────────────────────────────────────────────────────────────────
@@ -305,8 +306,25 @@ export async function getWorker(workerId: string, actor: RequestUser) {
   return presentWorker(worker, actor);
 }
 
+// ─── Emergency contact (data-minimisation setting) ───────────────────────────
+//
+// While SENSITIVE_DATA_FIELDS is disabled (utils/sensitive-fields.ts), a new
+// emergency contact name or phone is refused with 400 FIELD_NOT_COLLECTED. An
+// empty value, null (clearing) and the value already stored are accepted.
+
+const EMERGENCY_CONTACT_FIELDS = ['emergencyContactName', 'emergencyContactPhone'] as const;
+type EmergencyContact = Pick<UpdateWorkerInput, (typeof EMERGENCY_CONTACT_FIELDS)[number]>;
+
+function assertNoNewEmergencyContact(input: EmergencyContact, stored?: EmergencyContact): void {
+  if (sensitiveFieldsEnabled()) return;
+  for (const field of EMERGENCY_CONTACT_FIELDS) {
+    if (isNewText(input[field], stored?.[field])) throw new FieldNotCollectedError(field);
+  }
+}
+
 export async function createWorker(input: CreateWorkerInput, actor: RequestUser) {
   if (includesWageFields(input)) await assertMayWriteWage(actor, null);
+  assertNoNewEmergencyContact(input);
 
   const worker = await prisma.worker.create({
     data: {
@@ -397,6 +415,7 @@ export async function updateWorker(
     if (reactivates(before, input) && !REACTIVATION_ROLES.has(actor.role)) {
       throw new WorkerReactivationDeniedError();
     }
+    assertNoNewEmergencyContact(input, before);
 
     const after = await tx.worker.update({
       where: { id: workerId },

@@ -6,6 +6,7 @@ import { ApiError, labourApi } from '@/lib/api';
 import type { LabourEntry } from '@/lib/types';
 import { formatCalendarDate } from '@/lib/workflows-dates';
 import { formErrorState } from '@/lib/workflows-form-errors';
+import { HEALTH_NOTICE, useSensitiveFieldsEnabled } from '@/lib/sensitive-fields';
 import { formatQuantity } from '@/components/projects/format-quantity';
 import { Alert, AlertDescription } from '@/components/ui/Alert';
 import { Button } from '@/components/ui/Button';
@@ -74,6 +75,7 @@ export function EditLabourEntryDialog({ projectId, siteId, entry, onClose, onDon
   const [hours, setHours]       = useState(String(Number(entry.hoursWorked)));
   const [rate, setRate]         = useState(showRate ? String(Number(entry.dailyRate)) : '');
   const [notes, setNotes]       = useState(entry.notes ?? '');
+  const sensitiveFields = useSensitiveFieldsEnabled();
   const [hoursError, setHoursError] = useState('');
   const [rateError, setRateError]   = useState('');
   const [error, setError]       = useState('');
@@ -164,6 +166,7 @@ export function EditLabourEntryDialog({ projectId, siteId, entry, onClose, onDon
             value={notes}
             maxLength={2000}
             onChange={(e) => setNotes(e.target.value)}
+            hint={sensitiveFields ? undefined : HEALTH_NOTICE}
           />
 
           {error && (

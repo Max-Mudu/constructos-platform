@@ -342,7 +342,8 @@ export const payPeriodLockApi = {
 // ─── Company ─────────────────────────────────────────────────────────────────
 
 export const companyApi = {
-  get: () => request<{ company: import('./types').Company }>('/companies/me'),
+  // sensitiveDataFields: the data-minimisation setting (lib/sensitive-fields.ts).
+  get: () => request<{ company: import('./types').Company; sensitiveDataFields?: 'disabled' | 'enabled' }>('/companies/me'),
 
   update: (data: Partial<{ name: string; country: string; currency: string; timezone: string }>) =>
     request<{ company: import('./types').Company }>('/companies/me', {

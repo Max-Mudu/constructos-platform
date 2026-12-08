@@ -548,6 +548,7 @@ write_settings() {
     [S3_ACCESS_KEY_ID]="$R2_KEY_ID"
     [S3_SECRET_ACCESS_KEY]="$R2_SECRET"
     [DAILY_REPORT_AI_PROVIDER]=disabled
+    [SENSITIVE_DATA_FIELDS]=disabled
   )
   [ "${ENV_VALUES[JWT_SECRET]}" != "${ENV_VALUES[JWT_REFRESH_SECRET]}" ] || die "the two JWT secrets are equal"
   render_env "$REPO/deploy/.env.production.example" "$PRIVATE/api.env"
