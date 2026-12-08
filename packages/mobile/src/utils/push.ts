@@ -1,16 +1,19 @@
 /**
  * Expo push token helpers shared by login (register) and logout (unregister).
  *
- * Push is off unless the build sets EXPO_PUBLIC_PUSH_ENABLED=true. While it is
- * off, both helpers return null at once: no permission prompt, no
- * notification channel and no token request. Notifications fetched from the
- * API inside the app are not affected. The steps are in ./pushCore.ts.
+ * Registration is off unless the build sets EXPO_PUBLIC_PUSH_ENABLED=true.
+ * While it is off, registration returns null at once: no permission prompt,
+ * no notification channel and no token request. The log-out cleanup runs
+ * whatever the flag, but only when permission is already granted, and never
+ * prompts. Notifications fetched from the API inside the app are not
+ * affected. The steps are in ./pushCore.ts.
  */
 import { Platform } from 'react-native';
 import * as Notifications from 'expo-notifications';
 import * as Device from 'expo-device';
 import Constants, { ExecutionEnvironment } from 'expo-constants';
-import { isPushEnabled, lookupPushToken, registerPush, type PushSteps } from './pushCore';
+import { forgetPushToken, isPushEnabled, registerPush, type PushSteps } from './pushCore';
+import { withTimeout } from './withTimeout';
 
 /**
  * Fixed when the app is built: Expo inlines EXPO_PUBLIC_* values only where
@@ -62,11 +65,6 @@ const deviceSteps: PushSteps = {
   },
 };
 
-/** The current device's Expo push token, without prompting. Null if push is off or unavailable. */
-export function getExpoPushToken(): Promise<string | null> {
-  return lookupPushToken(PUSH_ENABLED, deviceSteps);
-}
-
 /**
  * Asks for notification permission (if not yet decided) and returns the Expo
  * push token, or null when push is off, on simulators/emulators or when
@@ -74,4 +72,16 @@ export function getExpoPushToken(): Promise<string | null> {
  */
 export function registerForPushNotifications(): Promise<string | null> {
   return registerPush(PUSH_ENABLED, deviceSteps);
+}
+
+/**
+ * Log-out cleanup, whatever the build flag: when notification permission is
+ * already granted, looks up this device's Expo push token (waiting at most
+ * `lookupLimitMs`) and passes it to `unregister`. Never prompts, never throws.
+ */
+export function forgetPushTokenAtLogOut(
+  unregister: (token: string) => Promise<void>,
+  lookupLimitMs: number,
+): Promise<void> {
+  return forgetPushToken(deviceSteps, unregister, (lookup) => withTimeout(lookup, lookupLimitMs));
 }
