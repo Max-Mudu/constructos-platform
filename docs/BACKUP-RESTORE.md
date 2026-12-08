@@ -13,7 +13,7 @@ How the database and the stored files are backed up, how they are restored, and 
 - **Encrypted before upload.** Every dump, fingerprint, file and file manifest is encrypted on the server with a public key (`age`, or GnuPG). The server holds only the public key, so it cannot read any backup, including its own.
 - **Independent storage.** The backup storage is a different provider or account from the application's own bucket, with its own key.
 - **Consistent.** The dump and its fingerprint come from one read-only transaction, so the backup describes one moment even while people are working.
-- **Checked before upload.** The archive is read back (`pg_restore --list`) and must contain every table the database has. Every upload carries a signed SHA-256 of its content, so the storage service rejects a damaged transfer.
+- **Checked before upload.** The archive is read back (`pg_restore --list`) and must contain every table the database has. Every upload carries a signed SHA-256 and a signed `Content-MD5` of its content, so the storage service rejects a damaged transfer. A bucket with object lock retention requires `Content-MD5`.
 - **Never overwritten.** Backup names contain the time and a random part. A changed file gets a new copy; the earlier copy stays until retention removes it.
 - **Kept by the storage itself.** The backup bucket must have object lock, or at least versioning with earlier versions kept for the retention period (§5, step 6). Each run asks the bucket first and stops if it reports neither.
 

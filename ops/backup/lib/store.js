@@ -28,6 +28,14 @@ async function sha256File(file) {
   return h.digest('hex');
 }
 
+/** SHA-256 (hex) and MD5 (base64, the Content-MD5 form) of a file, read once. */
+async function uploadHashes(file) {
+  const sha = crypto.createHash('sha256');
+  const md5 = crypto.createHash('md5');
+  for await (const chunk of fs.createReadStream(file)) { sha.update(chunk); md5.update(chunk); }
+  return { sha256: sha.digest('hex'), md5: md5.digest('base64') };
+}
+
 /** Percent-encodes everything except RFC 3986 unreserved characters, as SigV4 requires. */
 function encodeRfc3986(text) {
   return encodeURIComponent(text).replace(/[!'()*]/g, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`);
@@ -169,9 +177,10 @@ class S3Store {
     assertSafeKey(key);
     const { size } = fs.statSync(file);
     if (size > MAX_SINGLE_PUT) throw new Error(`${key}: ${size} bytes is over the 5 GiB limit of a single upload`);
-    // The payload hash is signed, so the service refuses an upload damaged on the way.
-    const payloadHash = await sha256File(file);
-    const headers = { 'content-type': meta.contentType || 'application/octet-stream' };
+    // The payload hash is signed, so the service refuses an upload damaged on the way. Content-MD5
+    // is signed as well: S3 requires it for an upload into a bucket with an object lock retention.
+    const { sha256: payloadHash, md5 } = await uploadHashes(file);
+    const headers = { 'content-type': meta.contentType || 'application/octet-stream', 'content-md5': md5 };
     // Not signed, like in the AWS SDKs: a proxy on the way may rewrite this header.
     const unsigned = meta.cacheControl ? { 'cache-control': meta.cacheControl } : {};
     const res = await this.request('PUT', key, { headers, unsigned, file, size, payloadHash });
