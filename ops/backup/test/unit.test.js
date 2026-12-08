@@ -5,6 +5,7 @@ const assert = require('node:assert');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
+const crypto = require('crypto');
 const { spawnSync } = require('child_process');
 const { signV4, openStore, assertSafeKey } = require('../lib/store');
 const { planRetention } = require('../lib/retention');
@@ -61,6 +62,30 @@ test('S3 store: round trip, paging, retries, special characters, and a write-onl
   await assert.rejects(open('W', 'wrong').put('a/1.txt', file), /SignatureDoesNotMatch/);
   await open('A', 'as').delete('b/5.txt');
   assert.deepEqual(await reader.list('b/'), []);
+});
+
+test('S3 store: an upload carries a signed Content-MD5 of the file, which a bucket with object lock requires', async (t) => {
+  const dir = tmpDir(t);
+  const s3 = await startS3Stub({ W: { secret: 'ws', bucket: 'b', can: ['put'] } });
+  t.after(() => s3.close());
+  s3.setBucket('b', { versioning: 'Enabled', objectLock: true });
+  const writer = openStore('X', { X_STORE: 's3', X_S3_ENDPOINT: s3.endpoint, X_S3_BUCKET: 'b', X_S3_ACCESS_KEY_ID: 'W', X_S3_SECRET_ACCESS_KEY: 'ws', X_S3_RETRY_DELAY_MS: '1' });
+  // Several read chunks, so both hashes are computed over the whole file in one pass.
+  const file = path.join(dir, 'f'); fs.writeFileSync(file, crypto.randomBytes(300_000));
+  const content = fs.readFileSync(file);
+  const md5 = (data) => crypto.createHash('md5').update(data).digest('base64');
+  await writer.put('db/daily/x.dump.age', file);
+  const stored = s3.bucket('b').get('db/daily/x.dump.age');
+  assert.ok(stored, 'the upload was refused');
+  assert.equal(stored.contentMd5, md5(content));
+  assert.ok(stored.signedHeaders.split(';').includes('content-md5'), stored.signedHeaders);
+  // Controls: the service refuses an upload without the header, and one whose header does not match.
+  const size = content.length;
+  const payloadHash = crypto.createHash('sha256').update(content).digest('hex');
+  let res = await writer.once('PUT', 'x/no-md5', { headers: { 'content-type': 'application/octet-stream' }, file, size, payloadHash });
+  assert.equal(res.status, 400); assert.match(res.body, /InvalidRequest/);
+  res = await writer.once('PUT', 'x/bad-md5', { headers: { 'content-md5': md5('other') }, file, size, payloadHash });
+  assert.equal(res.status, 400); assert.match(res.body, /BadDigest/);
 });
 
 test('a backup refuses storage that keeps no earlier versions', async (t) => {

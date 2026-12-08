@@ -9,6 +9,8 @@ import {
   createTestDelivery,
   assignUserToProject,
   clearDatabase,
+  TEST_JPEG_BYTES,
+  TEST_PNG_BYTES,
 } from './helpers/fixtures';
 
 let app: FastifyInstance;
@@ -34,9 +36,9 @@ const PHOTOS_URL = (pid: string, sid: string, did: string) =>
 const DOCS_URL = (pid: string, sid: string, did: string) =>
   `/api/v1/projects/${pid}/sites/${sid}/deliveries/${did}/documents`;
 
-// Minimal valid file headers for magic-bytes validation
-const JPEG_BYTES = Buffer.from([0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10, 0x4A, 0x46, 0x49, 0x46]);
-const PNG_BYTES  = Buffer.from([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]);
+// Real (decodable) images: stored images are re-encoded without metadata.
+const JPEG_BYTES = TEST_JPEG_BYTES;
+const PNG_BYTES  = TEST_PNG_BYTES;
 const PDF_BYTES  = Buffer.from('%PDF-1.4 fake content');
 
 /** Build a raw multipart/form-data body for a single file field named "file" */

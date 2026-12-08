@@ -3,8 +3,10 @@
  *  - the API refuses to start in production with the token secrets from
  *    .env.example, placeholder wording, a non-random value, or the same value
  *    for JWT_SECRET and JWT_REFRESH_SECRET;
- *  - it warns when live updates or public registration are on, or when
- *    CORS_ORIGIN is not exactly an https origin;
+ *  - it warns when live updates or public registration are on, when site
+ *    scoping is turned off, or when CORS_ORIGIN is not exactly an https origin;
+ *  - site scoping (SITE_SCOPE_STRICT) is on by default in production and off
+ *    elsewhere; an explicit value is honoured;
  *  - no message contains a configured value; nothing changes outside production.
  */
 import crypto from 'crypto';
@@ -70,7 +72,7 @@ describe('productionStartupErrors', () => {
 });
 
 describe('productionStartupWarnings', () => {
-  const GOOD = { sseEnabled: false, publicRegistration: false, corsOrigin: 'https://app.example.com' };
+  const GOOD = { sseEnabled: false, publicRegistration: false, siteScopeStrict: true, corsOrigin: 'https://app.example.com' };
 
   it('is silent for the recommended production settings', () => {
     expect(productionStartupWarnings(GOOD)).toEqual([]);
@@ -84,6 +86,11 @@ describe('productionStartupWarnings', () => {
   it('warns when public registration is on', () => {
     expect(productionStartupWarnings({ ...GOOD, publicRegistration: true }))
       .toEqual([expect.stringContaining('ALLOW_PUBLIC_REGISTRATION is on in production')]);
+  });
+
+  it('warns when site scoping is turned off', () => {
+    expect(productionStartupWarnings({ ...GOOD, siteScopeStrict: false }))
+      .toEqual([expect.stringContaining('SITE_SCOPE_STRICT is off in production')]);
   });
 
   it.each(['https://app.example.com/', 'https://app.example.com/app', 'app.example.com', ''])(
@@ -111,8 +118,10 @@ describe('start-up', () => {
     jest.restoreAllMocks();
   });
 
-  /** Loads env.ts with the given environment; returns the thrown message (or null) and the warnings. */
-  function boot(overrides: Record<string, string | undefined>): { error: string | null; warnings: string[] } {
+  /** Loads env.ts with the given environment; returns the thrown message (or null), the warnings and the parsed env. */
+  function boot(overrides: Record<string, string | undefined>): {
+    error: string | null; warnings: string[]; env: { SITE_SCOPE_STRICT: boolean } | null;
+  } {
     process.env = {
       ...saved,
       DAILY_REPORT_AI_PROVIDER: 'disabled',
@@ -124,21 +133,53 @@ describe('start-up', () => {
     for (const [k, v] of Object.entries(overrides)) if (v === undefined) delete process.env[k];
     const warn = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
     let error: string | null = null;
+    let env: { SITE_SCOPE_STRICT: boolean } | null = null;
     jest.isolateModules(() => {
       try {
         // eslint-disable-next-line @typescript-eslint/no-var-requires
-        require('../src/utils/env');
+        env = require('../src/utils/env').env;
       } catch (err) {
         error = (err as Error).message;
       }
     });
-    return { error, warnings: warn.mock.calls.map((c) => String(c[0])) };
+    return { error, warnings: warn.mock.calls.map((c) => String(c[0])), env };
   }
 
   it('starts in production with generated secrets and prints no warning', () => {
-    const r = boot({ NODE_ENV: 'production' });
+    const r = boot({ NODE_ENV: 'production', SITE_SCOPE_STRICT: undefined });
     expect(r.error).toBeNull();
     expect(r.warnings).toEqual([]);
+  });
+
+  it('turns site scoping on by default in production', () => {
+    const r = boot({ NODE_ENV: 'production', SITE_SCOPE_STRICT: undefined });
+    expect(r.error).toBeNull();
+    expect(r.env?.SITE_SCOPE_STRICT).toBe(true);
+    expect(boot({ NODE_ENV: 'production', SITE_SCOPE_STRICT: '' }).env?.SITE_SCOPE_STRICT).toBe(true);
+    expect(boot({ NODE_ENV: 'production', SITE_SCOPE_STRICT: 'true' }).env?.SITE_SCOPE_STRICT).toBe(true);
+  });
+
+  it('honours SITE_SCOPE_STRICT=false in production and warns', () => {
+    const r = boot({ NODE_ENV: 'production', SITE_SCOPE_STRICT: 'false' });
+    expect(r.error).toBeNull();
+    expect(r.env?.SITE_SCOPE_STRICT).toBe(false);
+    expect(r.warnings).toHaveLength(1);
+    expect(r.warnings[0]?.startsWith('[WARN] SITE_SCOPE_STRICT is off in production')).toBe(true);
+  });
+
+  it('leaves site scoping off by default outside production, and honours an explicit value there', () => {
+    for (const NODE_ENV of ['development', 'test']) {
+      const smtp = NODE_ENV === 'test' ? { SMTP_HOST: '' } : {};
+      const unset = boot({ NODE_ENV, SITE_SCOPE_STRICT: undefined, ...smtp });
+      expect(unset.error).toBeNull();
+      expect(unset.env?.SITE_SCOPE_STRICT).toBe(false);
+      expect(boot({ NODE_ENV, SITE_SCOPE_STRICT: 'true', ...smtp }).env?.SITE_SCOPE_STRICT).toBe(true);
+    }
+  });
+
+  it('refuses a SITE_SCOPE_STRICT value other than true or false', () => {
+    const r = boot({ NODE_ENV: 'production', SITE_SCOPE_STRICT: 'yes' });
+    expect(r.error).toBe("Environment variable SITE_SCOPE_STRICT must be 'true' or 'false'");
   });
 
   it('refuses to start in production with the .env.example secrets', () => {

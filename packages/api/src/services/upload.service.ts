@@ -5,6 +5,8 @@ import os from 'os';
 import { StorageDriver } from './storage/types';
 import { LocalStorageDriver } from './storage/local';
 import { InvalidStorageKeyError, isValidStorageKey } from './storage/signed-url';
+import { InvalidImageError, stripImageMetadata, UploadImageFormat } from './storage/image';
+import { AppError } from '../utils/errors';
 
 // ── Storage root ──────────────────────────────────────────────────────────────
 
@@ -135,6 +137,45 @@ export function storedFileExtension(mimeType: string): string {
   return EXTENSION_BY_MIME[mimeType] ?? '';
 }
 
+// ── Image metadata ────────────────────────────────────────────────────────────
+
+/** Declared image types whose bytes are re-encoded without metadata before storage. */
+const IMAGE_FORMAT_BY_MIME: Record<string, UploadImageFormat> = {
+  'image/jpeg': 'jpeg',
+  'image/jpg':  'jpeg',
+  'image/png':  'png',
+  'image/webp': 'webp',
+  'image/gif':  'gif',
+};
+
+/** 422 for a file declared (and signed) as an image that cannot be read as one. */
+export class UnreadableImageError extends AppError {
+  constructor() {
+    super(422, 'The file could not be read as an image', 'INVALID_FILE_TYPE');
+    this.name = 'UnreadableImageError';
+  }
+}
+
+/**
+ * The bytes storeFile writes: an image loses all metadata (EXIF incl. GPS,
+ * XMP, IPTC, ICC) after its EXIF orientation is applied, in the same format
+ * and at the same size (stripImageMetadata); any other file is unchanged.
+ */
+export async function bytesToStore(buffer: Buffer, mimeType: string): Promise<Buffer> {
+  const expected = IMAGE_FORMAT_BY_MIME[mimeType];
+  if (!expected) return buffer;
+  let stripped: Awaited<ReturnType<typeof stripImageMetadata>>;
+  try {
+    stripped = await stripImageMetadata(buffer);
+  } catch (err) {
+    if (err instanceof InvalidImageError) throw new UnreadableImageError();
+    throw err;
+  }
+  // The decoder must agree with the declared (and magic-byte checked) type.
+  if (stripped.format !== expected) throw new UnreadableImageError();
+  return stripped.data;
+}
+
 // ── Public API ────────────────────────────────────────────────────────────────
 
 export interface UploadResult {
@@ -147,7 +188,8 @@ export interface UploadResult {
 
 /**
  * Persists a file buffer through the upload storage driver (default: local
- * disk under the legacy upload root, exactly as before).
+ * disk under the legacy upload root, exactly as before). Images are stored
+ * without metadata (bytesToStore); fileSizeBytes is the stored size.
  * Returns metadata needed to save to the database.
  *
  * @param buffer       Raw file bytes
@@ -167,13 +209,14 @@ export async function storeFile(
   const fileId = randomUUID();
   const fileKey = `${subdir}/${fileId}${ext}`;
 
-  await storage.put(fileKey, buffer, { contentType: mimeType });
+  const stored = await bytesToStore(buffer, mimeType);
+  await storage.put(fileKey, stored, { contentType: mimeType });
 
   return {
     fileKey,
     fileUrl:      `/uploads/${fileKey}`,
     fileName:     originalName,
-    fileSizeBytes: buffer.length,
+    fileSizeBytes: stored.length,
     fileType:     mimeType,
   };
 }

@@ -511,7 +511,7 @@ export default function ProjectsScreen() {
                   <View style={styles.listRow}>
                     <Text style={styles.listTitle}>{item.name}</Text>
                     <Badge
-                      label={item.status ?? 'active'}
+                      label={PROJECT_STATUS[item.status ?? 'active']?.label ?? (item.status ?? 'active').replace(/_/g, ' ')}
                       variant={item.status === 'active' ? 'success' : 'default'}
                     />
                   </View>

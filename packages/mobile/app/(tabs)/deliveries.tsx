@@ -12,6 +12,7 @@ import * as ImagePicker from 'expo-image-picker';
 import * as Device from 'expo-device';
 import { cameraCanOpen } from '../../src/utils/camera';
 import { businessToday } from '../../src/utils/businessDate';
+import { acceptanceStatusLabel, deliveryConditionLabel } from '../../src/utils/deliveryStatus';
 import { useModalTopInset } from '../../src/hooks/useAppBarInset';
 import { apiClient } from '../../src/api/client';
 import { getAccessToken } from '../../src/auth/secureStorage';
@@ -159,7 +160,7 @@ function DeliveryDetailView({
           </View>
           {acptCfg !== null ? (
             <View style={[DV.statusPill, { backgroundColor: acptCfg.bg, borderColor: acptCfg.border }]}>
-              <Text style={[DV.statusPillText, { color: acptCfg.color }]}>{acptCfg.label}</Text>
+              <Text style={[DV.statusPillText, { color: acptCfg.color }]}>{acceptanceStatusLabel(acptCfg.value)}</Text>
             </View>
           ) : (
             <View style={[DV.statusPill, { backgroundColor: '#0d1525', borderColor: '#1e3050' }]}>
@@ -183,7 +184,7 @@ function DeliveryDetailView({
               : `${record.quantityAccepted} ${record.unitOfMeasure}`}
           />
         )}
-        <InfoRow label="Condition"        value={record.conditionOnArrival} />
+        <InfoRow label="Condition"        value={deliveryConditionLabel(record.conditionOnArrival)} />
         {record.driverName          ? <InfoRow label="Driver"   value={record.driverName}          /> : null}
         {record.deliveryNoteNumber  ? <InfoRow label="DN #"     value={record.deliveryNoteNumber}  /> : null}
         {record.purchaseOrderNumber ? <InfoRow label="PO #"     value={record.purchaseOrderNumber} /> : null}
@@ -804,7 +805,7 @@ export default function DeliveriesScreen() {
                     <View style={styles.recordRow}>
                       <Text style={styles.supplierName} numberOfLines={1}>{item.supplierName}</Text>
                       <Badge
-                        label={item.acceptanceStatus ?? 'Pending'}
+                        label={acceptanceStatusLabel(item.acceptanceStatus)}
                         variant={
                           item.acceptanceStatus === 'accepted' ? 'success' :
                           item.acceptanceStatus === 'rejected' ? 'error'   :

@@ -131,3 +131,67 @@
 		}
 	}
 }
+
+# Public website at SITE_DOMAIN (the bare domain), with www redirected to it.
+# The files are the release's own site/ folder, mounted read-only at /srv/site
+# (compose.yml), so a deploy publishes the website of the deployed commit.
+#
+# Headers: the same set as the web app block above, with a stricter policy
+# because this site has no scripts, forms, frames or outside resources and
+# needs no camera or location.
+(site_headers) {
+	header {
+		>Strict-Transport-Security "max-age=31536000"
+		>X-Content-Type-Options nosniff
+		>X-Frame-Options DENY
+		>Referrer-Policy same-origin
+		>Permissions-Policy "camera=(), geolocation=(), microphone=(), payment=(), usb=()"
+		>Content-Security-Policy "default-src 'none'; style-src 'self'; img-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+	}
+}
+
+www.{$SITE_DOMAIN} {
+	import access_log
+	header Strict-Transport-Security "max-age=31536000"
+	redir https://{$SITE_DOMAIN}{uri} permanent
+}
+
+{$SITE_DOMAIN} {
+	import access_log
+	import site_headers
+	root * /srv/site
+	encode gzip
+
+	# Pages: short cache so text changes show quickly. Styles and icon: a day.
+	@assets path /assets/* /favicon.svg
+	@pages not path /assets/* /favicon.svg
+	header @assets Cache-Control "public, max-age=86400"
+	header @pages Cache-Control "public, max-age=300"
+
+	# The site has no forms or uploads.
+	request_body {
+		max_size 1KiB
+	}
+	@notRead not method GET HEAD
+	respond @notRead 405
+
+	# /features serves features.html as well as /features.html.
+	try_files {path} {path}.html
+	# site/README.md is in the folder but is not for visitors: it answers 404.
+	file_server {
+		hide README.md
+	}
+
+	handle_errors {
+		@notFound expression {err.status_code} == 404
+		handle @notFound {
+			import site_headers
+			rewrite * /404.html
+			file_server
+		}
+		handle {
+			import site_headers
+			respond "{err.status_code} {err.status_text}"
+		}
+	}
+}

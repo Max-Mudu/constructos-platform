@@ -8,9 +8,10 @@
 import fs from 'fs/promises';
 import os from 'os';
 import path from 'path';
-import { storeFile, removeFile, storedFileExtension } from '../src/services/upload.service';
+import { bytesToStore, storeFile, removeFile, storedFileExtension } from '../src/services/upload.service';
+import { TEST_PNG_BYTES } from './helpers/fixtures';
 
-const PNG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0]);
+const PNG = TEST_PNG_BYTES; // decodable: stored images are re-encoded without metadata
 const PDF = Buffer.from('%PDF-1.4\n%test\n', 'latin1');
 const uploadRoot = path.join(os.tmpdir(), 'construction-platform-test-uploads');
 
@@ -35,7 +36,7 @@ describe('stored upload extension', () => {
     // The display name is kept as given; only the on-disk key changes.
     expect(result.fileName).toBe(name);
     const onDisk = await fs.readFile(path.join(uploadRoot, result.fileKey));
-    expect(onDisk.equals(body)).toBe(true);
+    expect(onDisk.equals(await bytesToStore(body, mime))).toBe(true);
   });
 
   it('maps every accepted MIME type to a fixed extension', () => {

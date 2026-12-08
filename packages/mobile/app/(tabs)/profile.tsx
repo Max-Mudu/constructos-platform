@@ -5,8 +5,7 @@ import {
 } from 'react-native';
 import { useRouter } from 'expo-router';
 import { useAuthStore } from '../../src/store/auth.store';
-import { getExpoPushToken } from '../../src/utils/push';
-import { withTimeout } from '../../src/utils/withTimeout';
+import { forgetPushTokenAtLogOut } from '../../src/utils/push';
 import { offlineQueue } from '../../src/utils/offlineQueue';
 import { runLogOut } from '../../src/utils/logOutSteps';
 import { authApi } from '../../src/api/auth';
@@ -192,12 +191,15 @@ export default function ProfileScreen() {
         // user chose to delete them.
         deleteEntries: deleteUnsynced && userId ? () => offlineQueue.deleteForUser(userId) : undefined,
         endSession: async () => {
-          try {
-            // The lookup waits on APNs and an HTTPS call to Expo with no
-            // time limit; on a poor connection it must not block logout.
-            const pushToken = await withTimeout(getExpoPushToken(), PUSH_TOKEN_LOOKUP_MS);
-            if (pushToken) await notificationsApi.unregisterPushToken(pushToken);
-          } catch { /* non-fatal */ }
+          // Removes this device's push token from the API, whatever the build's
+          // push setting, when notification permission is already granted.
+          // Never prompts or throws. The lookup waits on APNs and an HTTPS
+          // call to Expo with no time limit of their own; on a poor
+          // connection it must not block logout.
+          await forgetPushTokenAtLogOut(
+            (pushToken) => notificationsApi.unregisterPushToken(pushToken),
+            PUSH_TOKEN_LOOKUP_MS,
+          );
           // Never throws; refreshes once if the access token has expired.
           await authApi.logout();
         },
