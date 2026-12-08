@@ -77,6 +77,8 @@ env:
   PLAY_TARGET_SDK: '36'
   # Under IANA's reserved example.com; throwaway-key builds only.
   TEST_API_URL: https://android-ci.example.com/api/v1
+  TEST_WEB_URL: https://android-ci.example.com
+  TEST_PRIVACY_URL: https://android-ci.example.com/privacy.html
   EXPO_NO_TELEMETRY: '1'
   CI: '1'
 

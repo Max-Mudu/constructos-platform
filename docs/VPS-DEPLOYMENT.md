@@ -56,6 +56,8 @@ Then change exactly these lines in the repository. The address they hold now mus
 |---|---|---|
 | `packages/web/.env.production` | 1, `NEXT_PUBLIC_API_URL` | `https://app.<domain>` (no trailing slash, no `/api/v1`) |
 | `packages/mobile/eas.json` | 30, `build.production.env.EXPO_PUBLIC_API_URL` | `https://api.<domain>/api/v1` |
+| `packages/mobile/eas.json` | 31, `build.production.env.EXPO_PUBLIC_WEB_URL` | `https://app.<domain>` (no trailing slash; "Forgot password?" opens `/forgot-password` there) |
+| `packages/mobile/eas.json` | 32, `build.production.env.EXPO_PUBLIC_PRIVACY_URL` | the public privacy policy, for example `https://<site>/privacy.html` (login screen and Profile link to it) |
 
 The server does not depend on the first line: the web image is built with `https://<APP_DOMAIN>` from `stack.env`, and `.env.production` is not copied into it. The Android app **does** depend on the second line (or on the `EXPO_PUBLIC_API_URL` of the EAS `preview` environment for a preview build): an app keeps the address it was built with.
 

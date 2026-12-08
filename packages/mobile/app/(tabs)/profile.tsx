@@ -1,7 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import {
   View, Text, StyleSheet, ScrollView, TouchableOpacity, Alert,
-  Modal, FlatList, ActivityIndicator,
+  Modal, FlatList, ActivityIndicator, Linking,
 } from 'react-native';
 import { useRouter } from 'expo-router';
 import { useAuthStore } from '../../src/store/auth.store';
@@ -13,6 +13,10 @@ import { notificationsApi } from '../../src/api/notifications';
 import { Project, JobSite } from '../../src/types';
 import { projectsApi } from '../../src/api/projects';
 import { useAppBarInset } from '../../src/hooks/useAppBarInset';
+import { privacyPolicyUrl } from '../../src/utils/siteLinks';
+
+// Build value (eas.json build.production.env); a production build has it.
+const PRIVACY_URL = privacyPolicyUrl(process.env.EXPO_PUBLIC_PRIVACY_URL);
 
 /** Longest wait for the push token at logout before revoking the session anyway. */
 const PUSH_TOKEN_LOOKUP_MS = 5000;
@@ -388,6 +392,25 @@ export default function ProfileScreen() {
             Support & Legal links were placeholders with no behaviour; removed
             so no control on this screen is non-functional (App Review 2.1). */}
 
+        {/* ── Legal ────────────────────────────────────────────────── */}
+        {PRIVACY_URL ? (
+          <SectionCard title="Legal">
+            <TouchableOpacity
+              style={R.row}
+              onPress={() => {
+                Linking.openURL(PRIVACY_URL).catch(() => Alert.alert('Could not open the page', PRIVACY_URL));
+              }}
+              accessibilityRole="link"
+              accessibilityLabel="Privacy policy"
+              activeOpacity={0.7}
+            >
+              <Text style={R.rowIcon}>🔒</Text>
+              <Text style={[R.rowLabel, R.rowGrow]}>Privacy policy</Text>
+              <Text style={R.chevron}>›</Text>
+            </TouchableOpacity>
+          </SectionCard>
+        ) : null}
+
         {/* ── Logout ───────────────────────────────────────────────── */}
         <TouchableOpacity
           style={loggingOut ? [S.logoutBtn, S.logoutBtnLoading] : S.logoutBtn}
@@ -685,6 +708,7 @@ const R = StyleSheet.create({
   rowLabel: { color: '#c8d8f0', fontSize: 14, fontWeight: '500' },
   rowValue: { color: '#3d6090', fontSize: 14, flex: 1, textAlign: 'right' },
   chevron:  { color: '#1e3a5f', fontSize: 20, fontWeight: '300' },
+  rowGrow:  { flex: 1 },
 });
 
 // ── Workspace section styles ───────────────────────────────────────────────────

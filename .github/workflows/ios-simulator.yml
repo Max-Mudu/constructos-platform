@@ -44,6 +44,11 @@ env:
   # The only API this build may talk to: the one started on this runner.
   # Inlined into the JS bundle at build time; the job checks the bundle.
   EXPO_PUBLIC_API_URL: http://localhost:3001/api/v1
+  # The privacy policy address the app links to (reserved example.com host;
+  # flow 01 checks that the login screen shows the link). EXPO_PUBLIC_WEB_URL
+  # stays unset: flow 17 checks the "Forgot password?" explanation that a
+  # build without a web address shows.
+  EXPO_PUBLIC_PRIVACY_URL: https://ios-ci.example.com/privacy.html
   APP_BUNDLE_ID: com.constructos.app
   MAESTRO_VERSION: '2.12.1'
   MAESTRO_SHA256: 54dbb0716425626604973cbb374c585ca30272375d9ce15177a1152765ddd9d7
@@ -132,6 +137,10 @@ jobs:
       - name: Generate the native iOS project (expo prebuild)
         working-directory: packages/mobile
         run: |
+          # app.config.js's production checks, applied to this build's addresses
+          # plus an example.com web address, which a production build also
+          # needs (prebuild itself runs app.config.js without a build profile).
+          EAS_BUILD_PROFILE=production EXPO_PUBLIC_WEB_URL=https://ios-ci.example.com node -e "require('./app.config.js')({ config: {} }); console.log('app.config.js production checks: passed for this build')"
           npx expo prebuild --platform ios --no-install
           ls ios
 

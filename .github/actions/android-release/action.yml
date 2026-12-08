@@ -65,6 +65,22 @@ runs:
         fi
         echo "API address for this build: $url"
         echo "EXPO_PUBLIC_API_URL=$url" >> "$GITHUB_ENV"
+        # The site and privacy policy addresses the app links to: from eas.json
+        # for a store build, reserved example.com addresses for a test build.
+        # app.config.js refuses a missing, non-https or placeholder value.
+        if [ "$PURPOSE" = release ]; then
+          web="$(node -p "require('./eas.json').build.production.env.EXPO_PUBLIC_WEB_URL || ''")"
+          privacy="$(node -p "require('./eas.json').build.production.env.EXPO_PUBLIC_PRIVACY_URL || ''")"
+        else
+          web="$TEST_WEB_URL"
+          privacy="$TEST_PRIVACY_URL"
+        fi
+        EAS_BUILD_PROFILE=production EXPO_PUBLIC_WEB_URL="$web" EXPO_PUBLIC_PRIVACY_URL="$privacy" \
+          node -e "require('./app.config.js').refuseUnusableSiteUrls(process.env)" \
+          || { echo "::error::Set the real site and privacy policy addresses in eas.json (build.production.env.EXPO_PUBLIC_WEB_URL and EXPO_PUBLIC_PRIVACY_URL) first."; exit 1; }
+        echo "Site address: $web; privacy policy: $privacy"
+        echo "EXPO_PUBLIC_WEB_URL=$web" >> "$GITHUB_ENV"
+        echo "EXPO_PUBLIC_PRIVACY_URL=$privacy" >> "$GITHUB_ENV"
         # app.config.js applies its own placeholder refusal under this profile name.
         echo "EAS_BUILD_PROFILE=production" >> "$GITHUB_ENV"
 

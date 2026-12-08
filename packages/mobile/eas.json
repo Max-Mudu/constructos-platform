@@ -27,7 +27,9 @@
     "production": {
       "autoIncrement": true,
       "env": {
-        "EXPO_PUBLIC_API_URL": "https://set-the-api-address.invalid/api/v1"
+        "EXPO_PUBLIC_API_URL": "https://set-the-api-address.invalid/api/v1",
+        "EXPO_PUBLIC_WEB_URL": "https://set-the-site-address.invalid",
+        "EXPO_PUBLIC_PRIVACY_URL": "https://set-the-site-address.invalid/privacy.html"
       }
     }
   },

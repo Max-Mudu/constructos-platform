@@ -99,6 +99,9 @@ key the secrets hold and only prints its fingerprint for comparison (step 5).
 - `eas.json` `build.production.env.EXPO_PUBLIC_API_URL` holds the real `https://<api host>/api/v1`
   (merged to main). The workflow refuses the placeholder, plain HTTP, IP addresses and reserved
   names (`android-ci/check-api-url.js`).
+- `eas.json` `build.production.env.EXPO_PUBLIC_WEB_URL` and `EXPO_PUBLIC_PRIVACY_URL` hold the real
+  https addresses of the web app and the privacy policy (merged to main). `app.config.js` refuses a
+  missing value, plain HTTP and the placeholders; a test build uses addresses under example.com.
 - `app.json` `expo.version` is the versionName users see (now `1.0.0`).
 - `app.json` `expo.android.allowBackup` stays `false`, so the manifest has
   `android:allowBackup="false"`: Android cloud backup takes none of the app's data (the sign-in,

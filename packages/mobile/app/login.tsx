@@ -10,6 +10,16 @@ import { notificationsApi } from '../src/api/notifications';
 import { registerForPushNotifications } from '../src/utils/push';
 import { signInFailureMessage } from '../src/utils/companySuspended';
 import { API_BASE_URL, API_CONFIG_ERROR } from '../src/constants/api';
+import { forgotPasswordUrl, privacyPolicyUrl } from '../src/utils/siteLinks';
+
+// Build values (eas.json build.production.env); a production build has both.
+const PRIVACY_URL = privacyPolicyUrl(process.env.EXPO_PUBLIC_PRIVACY_URL);
+const FORGOT_PASSWORD_URL = forgotPasswordUrl(process.env.EXPO_PUBLIC_WEB_URL);
+
+/** Opens an address in the system browser. */
+function openInBrowser(url: string) {
+  Linking.openURL(url).catch(() => Alert.alert('Could not open the page', url));
+}
 
 // ─── Login screen ─────────────────────────────────────────────────────────────
 
@@ -25,9 +35,8 @@ export default function LoginScreen() {
 
   // ── Forgot password ───────────────────────────────────────────────
   function handleForgotPassword() {
-    const webUrl = process.env.EXPO_PUBLIC_WEB_URL;
-    if (webUrl) {
-      void Linking.openURL(`${webUrl}/forgot-password`);
+    if (FORGOT_PASSWORD_URL) {
+      openInBrowser(FORGOT_PASSWORD_URL);
     } else {
       Alert.alert(
         'Reset Password',
@@ -214,6 +223,16 @@ export default function LoginScreen() {
 
         {/* ── FOOTER ────────────────────────────────────────────────── */}
         <Text style={L.footer}>ConstructOS · Site Management Platform</Text>
+        {PRIVACY_URL ? (
+          <TouchableOpacity
+            onPress={() => openInBrowser(PRIVACY_URL)}
+            accessibilityRole="link"
+            accessibilityLabel="Privacy policy"
+            style={L.privacyLink}
+          >
+            <Text style={L.privacyLinkText}>Privacy policy</Text>
+          </TouchableOpacity>
+        ) : null}
         {__DEV__ ? <Text style={L.devApi}>API: {API_BASE_URL}</Text> : null}
 
       </ScrollView>
@@ -411,6 +430,8 @@ const L = StyleSheet.create({
     letterSpacing: 0.5,
   },
   devApi: { color: '#3d6090', fontSize: 10, textAlign: 'center', marginTop: 6 },
+  privacyLink: { alignSelf: 'center', marginTop: 10, paddingVertical: 6, paddingHorizontal: 12 },
+  privacyLinkText: { color: '#2563eb', fontSize: 12, fontWeight: '500', textAlign: 'center' },
   configError: {
     backgroundColor: '#1c0a0a',
     borderColor:     '#7f1d1d',
