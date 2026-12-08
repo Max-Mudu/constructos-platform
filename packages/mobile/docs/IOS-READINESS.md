@@ -207,9 +207,9 @@ signs in to Apple, creates credentials or uses EAS build minutes, so the owner r
   - It **must end in `/api/v1`**. `src/constants/api.ts` uses it as the axios base URL, and other files strip `/api/v1` to build file URLs.
   - It must be **HTTPS** with a publicly trusted certificate.
   - It is compiled into the JavaScript bundle and is readable by anyone who has the app. That is why the visibility is `plaintext`, not `secret`. Never put credentials in an `EXPO_PUBLIC_*` variable.
-- Optional: set `EXPO_PUBLIC_WEB_URL` (no trailing slash) the same way. The login screen's "Forgot password" link opens `${EXPO_PUBLIC_WEB_URL}/forgot-password`, and without it shows a "contact your administrator" alert.
+- Optional for these profiles, required for production: `EXPO_PUBLIC_WEB_URL` (the web app; "Forgot password?" opens `${EXPO_PUBLIC_WEB_URL}/forgot-password`, and without it shows a "contact your administrator" alert) and `EXPO_PUBLIC_PRIVACY_URL` (the privacy policy; the login screen and Profile link to it, and without it the link is not shown).
 - **Check the build log.** EAS prints `Environment variables ... loaded from the "preview" environment on EAS: EXPO_PUBLIC_API_URL`. If it says none were found, cancel the build: the app would fall back to the Android-emulator-only `http://10.0.2.2:3001/api/v1` (finding B10).
-- **Production:** a placeholder address, and a production build stops (`app.config.js`) until it is replaced. The owner should either update `build.production.env.EXPO_PUBLIC_API_URL` in `eas.json` once the production API exists, or remove that `env` entry and use `eas env:create --environment production ...` in the same way.
+- **Production:** placeholder addresses for `EXPO_PUBLIC_API_URL`, `EXPO_PUBLIC_WEB_URL` and `EXPO_PUBLIC_PRIVACY_URL`, and a production build stops (`app.config.js`) until they are replaced with https addresses. The owner should either update `build.production.env.EXPO_PUBLIC_API_URL` in `eas.json` once the production API exists, or remove that `env` entry and use `eas env:create --environment production ...` in the same way.
 
 ---
 
