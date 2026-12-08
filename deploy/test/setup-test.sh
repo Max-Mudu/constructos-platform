@@ -239,10 +239,12 @@ no_secrets() { # <output file> <values...>
 }
 no_secrets out1 "$DOADMIN_PASSWORD" "$RESEND" "$R2_ID" "$R2_SECRET" "$R2_RO_ID" "$R2_RO_SECRET" "$B2_ID" "$B2_KEY" "$COS_PW" "$BACKUP_PW" "$JWT1" "$JWT2"
 equals "the private deploy key is shown once" "$(grep -c -- '-----BEGIN OPENSSH PRIVATE KEY-----' out1)" 1
-if sudo grep -rlE 'OPENSSH PRIVATE KEY' /etc/constructos /etc/constructos-backup /home/deploy /opt/constructos/ops 2>/dev/null; then
+# Where the wizard writes (its own folder in /run is checked above). Text files
+# only: the runner's home template brings programs that contain this text.
+if sudo grep -rlI -e '-----BEGIN OPENSSH PRIVATE KEY-----' /etc/constructos /etc/constructos-backup /home/deploy/.ssh /opt/constructos/ops 2>/dev/null; then
   bad "a private key was left on the server"
 fi
-pass "no private key is left on the server"
+pass "no private key is left in the settings, the backup files or deploy's .ssh"
 equals "one GitHub deploy key, limited to remote.sh" "$(sudo grep -c '^restrict,command="/opt/constructos/repo/deploy/remote.sh" ssh-ed25519 ' /home/deploy/.ssh/authorized_keys)" 1
 equals "the output ends with the next step" "$(tail -n 1 out1)" "==> Next step: tell the lead: settings done"
 grep -q 'systemctl enable --now constructos-backup-db.timer constructos-backup-files.timer constructos-backup-check.timer' out1 \
