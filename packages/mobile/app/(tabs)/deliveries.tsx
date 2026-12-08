@@ -12,6 +12,7 @@ import * as ImagePicker from 'expo-image-picker';
 import * as Device from 'expo-device';
 import { cameraCanOpen } from '../../src/utils/camera';
 import { businessToday } from '../../src/utils/businessDate';
+import { acceptanceStatusLabel } from '../../src/utils/deliveryStatus';
 import { useModalTopInset } from '../../src/hooks/useAppBarInset';
 import { apiClient } from '../../src/api/client';
 import { getAccessToken } from '../../src/auth/secureStorage';
@@ -159,7 +160,7 @@ function DeliveryDetailView({
           </View>
           {acptCfg !== null ? (
             <View style={[DV.statusPill, { backgroundColor: acptCfg.bg, borderColor: acptCfg.border }]}>
-              <Text style={[DV.statusPillText, { color: acptCfg.color }]}>{acptCfg.label}</Text>
+              <Text style={[DV.statusPillText, { color: acptCfg.color }]}>{acceptanceStatusLabel(acptCfg.value)}</Text>
             </View>
           ) : (
             <View style={[DV.statusPill, { backgroundColor: '#0d1525', borderColor: '#1e3050' }]}>
@@ -804,7 +805,7 @@ export default function DeliveriesScreen() {
                     <View style={styles.recordRow}>
                       <Text style={styles.supplierName} numberOfLines={1}>{item.supplierName}</Text>
                       <Badge
-                        label={item.acceptanceStatus ?? 'Pending'}
+                        label={acceptanceStatusLabel(item.acceptanceStatus)}
                         variant={
                           item.acceptanceStatus === 'accepted' ? 'success' :
                           item.acceptanceStatus === 'rejected' ? 'error'   :
