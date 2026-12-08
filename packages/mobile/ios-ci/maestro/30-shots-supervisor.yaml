@@ -49,18 +49,6 @@ appId: com.constructos.app
 - waitForAnimationToEnd
 - takeScreenshot: shot-03-attendance
 
-- tapOn: "Schedule, tab.*"
-- extendedWaitUntil:
-    visible: "All Tasks"
-    timeout: 30000
-- tapOn: "All Tasks"
-- extendedWaitUntil:
-    visible: ".*Foundation & Ground Slab.*"
-    timeout: 30000
-    optional: true
-- waitForAnimationToEnd
-- takeScreenshot: shot-06-schedule
-
 - tapOn: "Labour, tab.*"
 - extendedWaitUntil:
     visible: '\+ Add'

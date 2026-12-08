@@ -907,9 +907,11 @@ store_screenshots() {
     return
   fi
   build_facts
-  shots_pass medium yes "David Otieno"
+  # This run: the large display only (the medium set came from run
+  # 48019909576). The test driver gets more time on the second simulator.
+  export MAESTRO_DRIVER_STARTUP_TIMEOUT=300000
   if large_simulator; then
-    shots_pass large no "Grace Wanjiku"
+    shots_pass large yes "David Otieno"
   else
     failed="$failed large-simulator"
   fi
