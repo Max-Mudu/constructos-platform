@@ -1,12 +1,13 @@
 import { prisma } from '../utils/prisma';
 import { hashPassword, verifyPassword, hashToken, generateToken } from '../utils/hash';
-import { UnauthorizedError, ConflictError, ForbiddenError, NotFoundError, ValidationError, CompanySuspendedError } from '../utils/errors';
-import { UserRole } from '@prisma/client';
+import { AppError, UnauthorizedError, ConflictError, ForbiddenError, NotFoundError, ValidationError, CompanySuspendedError } from '../utils/errors';
+import { Prisma, UserRole } from '@prisma/client';
 import { JwtPayload } from '../types';
 import { FastifyInstance } from 'fastify';
 import { env } from '../utils/env';
 import { emailService } from './email.service';
 import { removeUserPushDevices } from './push.service';
+import { COMPANY_LOCK_TX_OPTIONS, lockActiveCompany } from './company.service';
 
 /**
  * A refresh that lost a race to another refresh of the same, still-valid token
@@ -73,12 +74,16 @@ export interface AuthUser {
   defaultSiteId: string | null;
 }
 
+// "deleted" and "deleted-..." are left to the tombstones of deleted companies
+// (slug deleted-<id>, company-data.service.ts): such a slug gets "company-" in
+// front, so no new company holds a tombstone's slug before its deletion.
 function slugify(name: string): string {
-  return name
+  const slug = name
     .toLowerCase()
     .replace(/[^a-z0-9]+/g, '-')
     .replace(/(^-|-$)/g, '')
     .substring(0, 60);
+  return /^deleted(-|$)/.test(slug) ? `company-${slug}`.substring(0, 60).replace(/-$/, '') : slug;
 }
 
 async function generateUniqueSlug(name: string): Promise<string> {
@@ -359,13 +364,15 @@ export async function refreshTokens(
   }
 
   // Issued before the user's sessions were last invalidated (for example a
-  // deactivation that has since been reversed): never valid again.
+  // deactivation or a company suspension that has since been reversed):
+  // never valid again.
   if (stored.sessionVersion !== stored.user.sessionVersion) {
     throw new UnauthorizedError('Invalid or expired refresh token');
   }
 
-  // Refused while the company is suspended. The token is neither rotated nor
-  // revoked, so the session resumes if the company is reactivated first.
+  // Refused while the company is suspended, and not rotated. Suspending a
+  // company (setCompanyActive) ends every session of its users, which the
+  // checks above refuse; this answers a token that is otherwise still current.
   if (!stored.user.company.isActive) {
     throw new CompanySuspendedError();
   }
@@ -407,7 +414,8 @@ export async function refreshTokens(
  *  - this very token was signed out (the logout audit row names its id), or
  *  - its session version was ended by a password reset or account setup, or
  *    by a deactivation (the audit row written in the same transaction names
- *    the version it ended).
+ *    the version it ended), or by the suspension of the user's company (its
+ *    audit row names the version it ended for each user of the company).
  * Anything else is treated as reuse: a token revoked by rotation, a session
  * version ended because reuse was detected (suspected compromise), or a
  * version whose end is not on record.
@@ -434,6 +442,13 @@ async function sessionEndedDeliberately(stored: {
         {
           companyId: stored.user.companyId, action: 'update', entityType: 'user', entityId: stored.user.id,
           AND: [{ changesAfter: { path: ['event'], equals: 'user_deactivated' } }, ended],
+        },
+        {
+          companyId: stored.user.companyId, action: 'update', entityType: 'company', entityId: stored.user.companyId,
+          AND: [
+            { changesAfter: { path: ['event'], equals: 'company_suspended' } },
+            { changesAfter: { path: ['sessionVersionsEnded', stored.user.id], equals: stored.sessionVersion } },
+          ],
         },
       ],
     },
@@ -609,6 +624,22 @@ export async function logout(
 
 const RESET_TOKEN_EXPIRES_MINUTES = 60;
 
+/**
+ * What went wrong, for a log line: an error code or class, never the message
+ * (a database error's text can carry values from the query).
+ */
+function failureKind(err: unknown): string {
+  if (err instanceof AppError) return err.code ?? String(err.statusCode);
+  if (err instanceof Prisma.PrismaClientKnownRequestError) {
+    const dbCode = (err.meta as { code?: unknown } | undefined)?.code;
+    return typeof dbCode === 'string' ? `${err.code} ${dbCode}` : err.code;
+  }
+  if (err instanceof Prisma.PrismaClientUnknownRequestError) {
+    return /\bcode: "([0-9A-Z]{5})"/.exec(err.message)?.[1] ?? 'unknown database error';
+  }
+  return err instanceof Error ? err.name : 'unknown error';
+}
+
 export async function requestPasswordReset(
   email: string,
 ): Promise<{ devLink?: string }> {
@@ -617,36 +648,68 @@ export async function requestPasswordReset(
     include: { company: { select: { isActive: true } } },
   });
 
-  // Same answer as for an unknown address: no link is created or sent.
+  // Same answer as for an unknown address: no link is created or sent. This
+  // check takes no lock, so a request from a suspended company never waits.
   if (!user || !user.isActive || !user.company.isActive) {
     return {};
   }
-
-  // Invalidate any live unused tokens before creating a fresh one
-  await prisma.passwordResetToken.updateMany({
-    where: { userId: user.id, usedAt: null, expiresAt: { gt: new Date() } },
-    data: { usedAt: new Date() },
-  });
 
   const rawToken  = generateToken(48);
   const tokenHash = hashToken(rawToken);
   const expiresAt = new Date(Date.now() + RESET_TOKEN_EXPIRES_MINUTES * 60 * 1000);
 
-  await prisma.passwordResetToken.create({
-    data: { userId: user.id, tokenHash, expiresAt },
-  });
+  // One transaction: the company and then the user are checked again under
+  // share locks (a suspension or a deactivation in progress is waited for),
+  // the new link is written, and the user's other live links are ended so
+  // only the newest works. A suspension or a deactivation that committed
+  // since the check above gets the same answer: no link is created or sent.
+  // The user's row is locked before any link row, the order in which every
+  // transaction that writes links takes them.
+  let issued: boolean;
+  try {
+    issued = await prisma.$transaction(async (tx) => {
+      if (!(await lockActiveCompany(tx, user.companyId))) return false;
 
-  await prisma.auditLog.create({
-    data: {
-      companyId:    user.companyId,
-      userId:       user.id,
-      userEmail:    user.email,
-      userRole:     user.role,
-      action:       'update',
-      entityType:   'auth',
-      changesAfter: { event: 'password_reset_requested' },
-    },
-  });
+      // A deactivation that starts later waits for this link and then ends it.
+      const stillActive = await tx.$queryRaw<unknown[]>`
+        SELECT 1 FROM users WHERE id = ${user.id} AND "isActive" FOR SHARE
+      `;
+      if (stillActive.length === 0) return false;
+
+      const created = await tx.passwordResetToken.create({
+        data:   { userId: user.id, tokenHash, expiresAt },
+        select: { id: true },
+      });
+
+      await tx.passwordResetToken.updateMany({
+        where: { userId: user.id, usedAt: null, expiresAt: { gt: new Date() }, id: { not: created.id } },
+        data:  { usedAt: new Date() },
+      });
+
+      await tx.auditLog.create({
+        data: {
+          companyId:    user.companyId,
+          userId:       user.id,
+          userEmail:    user.email,
+          userRole:     user.role,
+          action:       'update',
+          entityType:   'auth',
+          changesAfter: { event: 'password_reset_requested' },
+        },
+      });
+      return true;
+    }, COMPANY_LOCK_TX_OPTIONS);
+  } catch (err) {
+    // The same answer as for an unknown address. Only an existing account
+    // gets this far, so an error here (a deadlock, a timeout, a wait for a
+    // company status change that lasted too long) must not change the
+    // answer. Nothing was written; logged without the address or the link.
+    console.warn(`[auth] password reset link not issued for userId=${user.id} (${failureKind(err)})`);
+    return {};
+  }
+  if (!issued) {
+    return {};
+  }
 
   const resetLink = `${env.APP_URL}/reset-password?token=${rawToken}`;
   try {
@@ -685,7 +748,12 @@ export async function resetPassword(
     throw new UnauthorizedError('This reset link has expired');
   }
   // Reset and account setup links are not used while the company is
-  // suspended; the link stays unused until it expires.
+  // suspended, and this check leaves the link as it is. A suspension through
+  // setCompanyActive ends every link outstanding then, and a link being
+  // issued while it runs is either ended with them or not issued at all
+  // (lockActiveCompany, company.service.ts), so no link from before a
+  // suspension works after the reactivation either. A link the suspension
+  // ends after this check is refused by the claim below.
   if (!resetToken.user.company.isActive) {
     throw new CompanySuspendedError();
   }
@@ -693,6 +761,12 @@ export async function resetPassword(
   const passwordHash = await hashPassword(newPassword);
 
   await prisma.$transaction(async (tx) => {
+    // The user's row first, then the link's: every transaction that writes
+    // links takes them in this order (a reset request, a setup link sent
+    // again, a deactivation, a suspension). A deactivation that committed
+    // meanwhile has ended the link, so the claim below refuses it.
+    await tx.$queryRaw`SELECT id FROM users WHERE id = ${resetToken.userId} FOR NO KEY UPDATE`;
+
     // Claim the token atomically: the checks above ran before the (slow)
     // bcrypt hash, so two concurrent requests could both pass them. Only the
     // request whose conditional update matches the still-unused, unexpired

@@ -8,6 +8,7 @@ import { useAuthStore } from '../src/store/auth.store';
 import { authApi } from '../src/api/auth';
 import { notificationsApi } from '../src/api/notifications';
 import { registerForPushNotifications } from '../src/utils/push';
+import { signInFailureMessage } from '../src/utils/companySuspended';
 import { API_BASE_URL, API_CONFIG_ERROR } from '../src/constants/api';
 
 // ─── Login screen ─────────────────────────────────────────────────────────────
@@ -63,13 +64,8 @@ export default function LoginScreen() {
 
       router.replace('/(tabs)');
     } catch (err: unknown) {
-      const response = (err as { response?: { data?: { error?: string } } })?.response;
-      const message = API_CONFIG_ERROR
-        ? API_CONFIG_ERROR
-        : !response
-        ? `Cannot reach the server. Check your connection and try again.${__DEV__ ? `\n\nAPI: ${API_BASE_URL}` : ''}`
-        : response.data?.error ?? 'Login failed. Please check your credentials.';
-      Alert.alert('Login Failed', message);
+      // A suspended company gets its own message (COMPANY_SUSPENDED).
+      Alert.alert('Login Failed', signInFailureMessage(err, API_CONFIG_ERROR, __DEV__ ? API_BASE_URL : null));
     } finally {
       setLoading(false);
     }

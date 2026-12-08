@@ -17,6 +17,9 @@
  *   MAX_TRANSIENT_FAILURES of them the entry becomes failed, not deleted.
  * - 4xx (validation, permission, not found) → failed with the server's message.
  * - 401 → stays pending; it is sent again once the same user is signed in.
+ * - 403 COMPANY_SUSPENDED (the company's access is suspended) → the same as
+ *   401: stays pending and the run stops; it is never failed or dismissable
+ *   because of it, and is sent once the same user has signed in again.
  * - 409 (an entry for that worker and day already exists) → the server's
  *   record is read back and compared with the queued one: recorded by the same
  *   user with the same details means this entry already reached the server
@@ -216,13 +219,31 @@ export function backoffMs(failures: number): number {
 export type ErrorClass =
   | { kind: 'offline';   reason: string }
   | { kind: 'timeout' }
-  | { kind: 'auth' }
+  | { kind: 'auth'; companySuspended?: boolean }
   | { kind: 'conflict';  message: string; code?: string }
   | { kind: 'transient'; status?: number; message: string }
   | { kind: 'rejected';  status: number; message: string; code?: string };
 
 /** Error code of a queued request the HTTP client refused because its owner is not signed in. */
 export const QUEUE_OWNER_CHANGED = 'ERR_QUEUE_OWNER_CHANGED';
+
+/**
+ * The API's code (with 403) when the company's access is suspended. The
+ * same value as COMPANY_SUSPENDED in src/utils/companySuspended.ts; kept here
+ * so that this file imports nothing (Node runs it directly in the tests).
+ */
+const COMPANY_SUSPENDED = 'COMPANY_SUSPENDED';
+
+/** Why a pending entry waits while its company's access is suspended. */
+export const WAITING_COMPANY_SUSPENDED =
+  "Your company's access is suspended. Kept on this phone and sent after you sign in again.";
+
+/**
+ * The same text as COMPANY_SUSPENDED_MESSAGE in src/utils/companySuspended.ts
+ * (a test checks that they match); kept here for the same reason.
+ */
+export const COMPANY_SUSPENDED_TEXT =
+  "Your company's access is suspended. Contact your company administrator or ConstructOS support.";
 
 /** 409 codes that mean "a record for this worker and day already exists". */
 const DUPLICATE_CODES = new Set(['LABOUR_ENTRY_EXISTS', 'ATTENDANCE_EXISTS']);
@@ -282,6 +303,11 @@ export function classifyError(err: unknown): ErrorClass {
 
   if (status !== undefined) {
     if (status === 401) return { kind: 'auth' };
+    // The company's access is suspended: waits like a 401 for the same user
+    // to sign in again (after the company is reactivated).
+    if (status === 403 && asRecord(response?.['data'])?.['code'] === COMPANY_SUSPENDED) {
+      return { kind: 'auth', companySuspended: true };
+    }
     if (status === 409) {
       const code = asRecord(response?.['data'])?.['code'];
       return { kind: 'conflict', message: serverMessage(response?.['data'], status), code: typeof code === 'string' ? code : undefined };
@@ -312,8 +338,10 @@ export function classifyError(err: unknown): ErrorClass {
 
 /**
  * For a screen whose save just failed: true when the entry should be kept on
- * the phone and sent later (no connection, timeout, server-side failure or the
- * session ending), false when the user has to fix it (4xx, 409).
+ * the phone and sent later (no connection, timeout, server-side failure, the
+ * session ending or the company's access being suspended), false when the
+ * user has to fix it (4xx, 409). What the user is then told comes from
+ * enqueueOutcome, given the same error.
  */
 export function shouldQueueAfterError(err: unknown): boolean {
   const k = classifyError(err).kind;
@@ -333,9 +361,26 @@ export function storedListMayBeOffered(err: unknown): boolean {
   return c.kind === 'transient' && c.status !== undefined && (c.status === 408 || c.status === 429 || c.status >= 500);
 }
 
-/** What a screen tells the user after trying to keep an entry offline. saved=false → keep the form open. */
-export function enqueueOutcome(result: EnqueueResult, what: string): { saved: boolean; title: string; message: string } {
+/**
+ * What a screen tells the user after trying to keep an entry offline.
+ * saved=false → keep the form open. cause: the error that made the save
+ * fail. When it is the answer for a company whose access is suspended, the
+ * user is told that, and that the entry is kept on this phone until they
+ * sign in again, never that the connection is missing (companySuspended).
+ */
+export function enqueueOutcome(
+  result: EnqueueResult, what: string, cause?: unknown,
+): { saved: boolean; title: string; message: string; companySuspended?: true } {
   if (result.status === 'blocked') return { saved: false, title: 'Not saved', message: result.message };
+  const c = cause === undefined ? null : classifyError(cause);
+  if (c?.kind === 'auth' && c.companySuspended) {
+    return {
+      saved: true,
+      title: 'Company access suspended',
+      message: `${COMPANY_SUSPENDED_TEXT}\n\n${what} kept on this phone and sent after you sign in again.`,
+      companySuspended: true,
+    };
+  }
   if (result.status === 'already_queued') {
     return { saved: true, title: 'Saved Offline', message: `${what} queued already — this entry is waiting to sync.` };
   }
@@ -654,7 +699,7 @@ export function createFileStorage(ops: FileOps, path: string, now: () => number)
 type Outcome =
   | { kind: 'synced'; serverId?: string; already: boolean }
   | { kind: 'offline'; reason: string }
-  | { kind: 'signed_out' }
+  | { kind: 'signed_out'; companySuspended?: boolean }
   | { kind: 'transient'; message: string; status?: number; stop?: FlushStop }
   | { kind: 'failed'; failure: Omit<EntryFailure, 'at'> };
 
@@ -1055,7 +1100,7 @@ export class OfflineQueue {
   private checkFailed(err: unknown): Outcome {
     const again = classifyError(err);
     if (again.kind === 'offline' || again.kind === 'timeout') return { kind: 'offline', reason: 'No connection to the server' };
-    if (again.kind === 'auth') return { kind: 'signed_out' };
+    if (again.kind === 'auth') return { kind: 'signed_out', companySuspended: again.companySuspended };
     return { kind: 'transient', message: 'Could not check the entry already on the server' };
   }
 
@@ -1079,7 +1124,7 @@ export class OfflineQueue {
       case 'offline':
         return { kind: 'offline', reason: c.reason };
       case 'auth':
-        return { kind: 'signed_out' };
+        return { kind: 'signed_out', companySuspended: c.companySuspended };
       case 'rejected': {
         if (c.code === 'WORKER_INACTIVE' && entry.type !== 'attendance_self') {
           // The server checks the worker's status before duplicates, so an
@@ -1164,7 +1209,7 @@ export class OfflineQueue {
         return;
       case 'signed_out':
         e.state = 'pending';
-        e.lastError = 'Waiting for you to sign in again';
+        e.lastError = outcome.companySuspended ? WAITING_COMPANY_SUSPENDED : 'Waiting for you to sign in again';
         return;
       case 'transient':
         e.transientFailures += 1;

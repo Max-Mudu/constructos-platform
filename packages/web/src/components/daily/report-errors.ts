@@ -2,6 +2,7 @@
  * Maps API error codes from the Daily Report contract to calm, plain-English
  * messages for a site supervisor. Pure, so it is unit tested.
  */
+import { COMPANY_SUSPENDED_MESSAGE } from '@/lib/company-suspended';
 
 export interface ErrorView {
   code: string;
@@ -89,6 +90,11 @@ const VIEWS: Record<string, Omit<ErrorView, 'code'>> = {
   UNAUTHORIZED: {
     title: 'Signed out',
     message: 'Your session has ended. Sign in again to continue — your notes are kept on the server.',
+    retryable: false, ai: false,
+  },
+  COMPANY_SUSPENDED: {
+    title: 'Company access suspended',
+    message: COMPANY_SUSPENDED_MESSAGE,
     retryable: false, ai: false,
   },
   TIMEOUT: {

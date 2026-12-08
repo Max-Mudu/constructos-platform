@@ -7,6 +7,8 @@
  */
 import { ApiError } from '@/lib/api';
 import { describeFileError, fetchUploadedFile, uploadedFileUrl } from '@/lib/workflows-files';
+import { useAuthStore } from '@/store/auth.store';
+import type { AuthUser } from '@/lib/types';
 
 const ORIGIN = 'https://api.example.test';
 
@@ -159,5 +161,65 @@ describe('fetchUploadedFile', () => {
     }).catch((e) => e);
     expect(fetchImpl).not.toHaveBeenCalled();
     expect(err).toBeInstanceOf(ApiError);
+  });
+});
+
+describe('fetchUploadedFile: a suspended company', () => {
+  /** The expected wording, spelled out here rather than read from the code. */
+  const MESSAGE = "Your company's access is suspended. Contact your company administrator or ConstructOS support.";
+  const suspendedRes = () => res(403, { body: { error: 'This company account is suspended. Please contact support.', code: 'COMPANY_SUSPENDED' } });
+  const user = { id: 'u1', email: 'pm@test.com', role: 'project_manager', companyId: 'c1' } as unknown as AuthUser;
+  const realFetch = global.fetch;
+  let signOut: jest.Mock;
+
+  beforeEach(() => {
+    process.env.NEXT_PUBLIC_API_URL = ORIGIN;
+    useAuthStore.getState().setAuth(user, 'tok-1');
+    // The sign-out request the session end sends (lib/company-suspended.ts).
+    signOut = jest.fn(async () => res(200, { body: {} }));
+    global.fetch = signOut as unknown as typeof fetch;
+  });
+  afterEach(() => {
+    global.fetch = realFetch;
+    useAuthStore.getState().clearAuth();
+  });
+
+  function expectSessionEnded(err: unknown): void {
+    expect(err).toBeInstanceOf(ApiError);
+    expect(err).toMatchObject({ status: 403, code: 'COMPANY_SUSPENDED', message: MESSAGE });
+    expect(describeFileError(err)).toBe(MESSAGE);
+    expect(useAuthStore.getState()).toMatchObject({ user: null, accessToken: null, companySuspended: true, sessionExpired: false });
+    expect(signOut).toHaveBeenCalledTimes(1);
+    expect(signOut.mock.calls[0][0]).toBe('/api/v1/auth/logout');
+  }
+
+  it('a 403 COMPANY_SUSPENDED ends the session as for any other request, and says why', async () => {
+    const fetchImpl = jest.fn().mockResolvedValue(suspendedRes());
+    const err = await fetchUploadedFile('/uploads/photos/a.png', {
+      getToken: () => 'tok-1', refresh: jest.fn(), fetchImpl: fetchImpl as unknown as typeof fetch,
+    }).catch((e) => e);
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+    expectSessionEnded(err);
+  });
+
+  it('the same when the request sent again after a refresh is answered so', async () => {
+    const fetchImpl = jest.fn()
+      .mockResolvedValueOnce(res(401, { body: { error: 'Invalid or expired token', code: 'UNAUTHORIZED' } }))
+      .mockResolvedValueOnce(suspendedRes());
+    const err = await fetchUploadedFile('/uploads/documents/d.pdf', {
+      getToken: () => 'tok-1', refresh: async () => true, fetchImpl: fetchImpl as unknown as typeof fetch,
+    }).catch((e) => e);
+    expect(fetchImpl).toHaveBeenCalledTimes(2);
+    expectSessionEnded(err);
+  });
+
+  it('control: another 403 leaves the session alone', async () => {
+    const fetchImpl = jest.fn().mockResolvedValue(res(403, { body: { error: 'Insufficient permissions', code: 'FORBIDDEN' } }));
+    const err = await fetchUploadedFile('/uploads/x/y.pdf', {
+      getToken: () => 'tok-1', refresh: jest.fn(), fetchImpl: fetchImpl as unknown as typeof fetch,
+    }).catch((e) => e);
+    expect(err).toMatchObject({ status: 403, code: 'FORBIDDEN', message: 'Insufficient permissions' });
+    expect(useAuthStore.getState()).toMatchObject({ accessToken: 'tok-1', companySuspended: false });
+    expect(signOut).not.toHaveBeenCalled();
   });
 });

@@ -10,7 +10,8 @@
  * token. Files are therefore fetched with the token and handed to the page as
  * a Blob.
  */
-import { ApiError } from './api';
+import { ApiError, endSessionCompanySuspended } from './api';
+import { isCompanySuspended } from './company-suspended';
 
 /** API origin, as used by the Next rewrite in next.config.js. */
 export function apiOrigin(): string {
@@ -66,6 +67,9 @@ export interface FetchUploadedFileDeps {
 async function errorFrom(res: Response): Promise<ApiError> {
   let body: { error?: string; code?: string } = {};
   try { body = await res.json(); } catch { /* binary or empty body */ }
+  // The company's access is suspended: the session ends as for any other
+  // request (lib/api.ts), and the error carries the message to show.
+  if (isCompanySuspended(res.status, body.code)) return endSessionCompanySuspended();
   if (res.status === 404) {
     return new ApiError(404, body.code ?? 'NOT_FOUND', 'File not found or you no longer have access to it');
   }

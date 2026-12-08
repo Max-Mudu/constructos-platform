@@ -1,4 +1,5 @@
 import { StorageDriver } from './types';
+import { assertValidStoragePrefix } from './signed-url';
 
 /** In-memory driver for tests. */
 export class MemoryStorageDriver implements StorageDriver {
@@ -14,6 +15,11 @@ export class MemoryStorageDriver implements StorageDriver {
 
   async delete(key: string): Promise<void> {
     this.objects.delete(key);
+  }
+
+  async list(prefix: string): Promise<string[]> {
+    assertValidStoragePrefix(prefix);
+    return [...this.objects.keys()].filter((key) => key.startsWith(prefix));
   }
 
   async signedUrl(key: string, opts: { expiresInSec: number }): Promise<string> {

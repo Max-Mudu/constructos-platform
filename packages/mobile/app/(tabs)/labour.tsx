@@ -200,7 +200,7 @@ function CreateLabourModal({
       onClose();
     } catch (err) {
       if (shouldQueueAfterError(err)) {
-        await keepOffline(data, savedBy);
+        await keepOffline(data, savedBy, err);
       } else {
         const msg =
           (err as { response?: { data?: { error?: string } } })?.response?.data?.error ??
@@ -212,11 +212,12 @@ function CreateLabourModal({
     }
   }
 
-  async function keepOffline(data: Record<string, unknown>, savedBy: string | null) {
+  /** cause: why the save failed; a suspended company's answer is worded as such (enqueueOutcome). */
+  async function keepOffline(data: Record<string, unknown>, savedBy: string | null, cause: unknown) {
     const worker = workers.find((w) => w.id === data['workerId']);
     const label = `${worker ? `${worker.firstName} ${worker.lastName}` : 'Labour entry'} · ${String(data['date'])} · ${String(data['hoursWorked'])}h`;
     try {
-      const outcome = enqueueOutcome(await offlineQueue.enqueue('labour_create', { data }, { userId: savedBy, label }), 'Labour entry');
+      const outcome = enqueueOutcome(await offlineQueue.enqueue('labour_create', { data }, { userId: savedBy, label }), 'Labour entry', cause);
       Alert.alert(outcome.title, outcome.message);
       if (!outcome.saved) return; // the form stays open with what was entered
       onSaved();
