@@ -101,6 +101,20 @@ function timingEvents(file, since) {
 }
 const line = (e) => `${e.t} ${e.method} ${e.path} -> ${e.status}`;
 
+// True if a JPEG has an APP1 "Exif" segment before its image data.
+function hasExifSegment(b) {
+  let i = 2;
+  while (i + 4 <= b.length && b[i] === 0xff) {
+    const marker = b[i + 1];
+    if (marker === 0xff) { i += 1; continue; }
+    if (marker === 0xda || marker === 0xd9) return false;
+    if (marker === 0x01 || (marker >= 0xd0 && marker <= 0xd8)) { i += 2; continue; }
+    if (marker === 0xe1 && b.toString('latin1', i + 4, i + 10) === 'Exif\0\0') return true;
+    i += 2 + b.readUInt16BE(i + 2);
+  }
+  return false;
+}
+
 const commands = {
   // The offline-queue flow records one labour entry for the second fixture
   // worker. --wait: how long to wait for the expected count; --hold: how long
@@ -216,8 +230,13 @@ const commands = {
     const url = photo.fileUrl.startsWith('http') ? photo.fileUrl : `${ORIGIN}${photo.fileUrl}`;
     const back = await fetch(url, { headers: { Authorization: `Bearer ${sup}` } });
     const stored = Buffer.from(await back.arrayBuffer());
-    console.log(`Read the photo back: HTTP ${back.status}, ${stored.length} bytes, identical: ${stored.equals(jpeg)}`);
-    if (back.status !== 200 || !stored.equals(jpeg)) throw new Error('the stored photo differs from the uploaded one');
+    // The API stores a re-encoded copy without metadata, so the bytes differ
+    // from the upload: check for a complete JPEG without an EXIF segment.
+    const isJpeg = stored.length > 4 && stored[0] === 0xff && stored[1] === 0xd8
+      && stored[stored.length - 2] === 0xff && stored[stored.length - 1] === 0xd9;
+    const exif = hasExifSegment(stored);
+    console.log(`Read the photo back: HTTP ${back.status}, ${stored.length} bytes (uploaded ${jpeg.length}), JPEG: ${isJpeg}, EXIF segment: ${exif}`);
+    if (back.status !== 200 || !isJpeg || exif) throw new Error('the stored photo is not a complete JPEG without EXIF');
     const noSession = await fetch(url);
     console.log(`Read the photo back without a session: HTTP ${noSession.status}`);
     if (noSession.status !== 401) throw new Error(`photo without a session: expected 401, got ${noSession.status}`);
