@@ -1,6 +1,6 @@
 import { FastifyInstance } from 'fastify';
 import { z } from 'zod';
-import { authenticate } from '../middleware/authenticate';
+import { authenticate, authenticateWith } from '../middleware/authenticate';
 import * as notificationService from '../services/notification.service';
 import * as pushService from '../services/push.service';
 import { handleError } from '../utils/errors';
@@ -59,10 +59,11 @@ export async function notificationRoutes(fastify: FastifyInstance): Promise<void
     },
   );
 
-  // DELETE /notifications/push-token/:token  — unregister a push token
+  // DELETE /notifications/push-token/:token  — unregister a push token.
+  // Also while the company is suspended: removing a device only takes access away.
   fastify.delete(
     '/push-token/:token',
-    { preHandler: [authenticate] },
+    { preHandler: [authenticateWith({ allowSuspendedCompany: true })] },
     async (request, reply) => {
       try {
         const { token } = request.params as { token: string };

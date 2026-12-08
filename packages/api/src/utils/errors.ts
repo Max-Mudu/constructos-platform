@@ -40,6 +40,16 @@ export class ValidationError extends AppError {
 }
 
 /**
+ * The user's company is suspended: every authenticated request, refresh and
+ * sign-in of its users is refused until an operator reactivates it.
+ */
+export class CompanySuspendedError extends AppError {
+  constructor() {
+    super(403, 'This company account is suspended. Please contact support.', 'COMPANY_SUSPENDED');
+  }
+}
+
+/**
  * Shared route error handler. Re-throws unknown errors so Fastify's global
  * handler can log them; sends a structured response for AppError subclasses.
  */

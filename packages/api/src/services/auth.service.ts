@@ -1,6 +1,6 @@
 import { prisma } from '../utils/prisma';
 import { hashPassword, verifyPassword, hashToken, generateToken } from '../utils/hash';
-import { UnauthorizedError, ConflictError, ForbiddenError, NotFoundError, ValidationError } from '../utils/errors';
+import { UnauthorizedError, ConflictError, ForbiddenError, NotFoundError, ValidationError, CompanySuspendedError } from '../utils/errors';
 import { UserRole } from '@prisma/client';
 import { JwtPayload } from '../types';
 import { FastifyInstance } from 'fastify';
@@ -215,7 +215,7 @@ export async function login(
 ): Promise<{ user: AuthUser; tokens: TokenPair }> {
   const user = await prisma.user.findUnique({
     where: { email: input.email },
-    include: { company: { select: { currency: true } } },
+    include: { company: { select: { currency: true, isActive: true } } },
   });
 
   if (!user || !user.isActive) {
@@ -262,6 +262,25 @@ export async function login(
       },
     });
     throw new UnauthorizedError('Invalid email or password');
+  }
+
+  // A suspended company's user learns of the suspension only after giving
+  // the right password; any other attempt gets the usual answer above.
+  if (!user.company.isActive) {
+    await prisma.auditLog.create({
+      data: {
+        companyId: user.companyId,
+        userId: user.id,
+        userEmail: user.email,
+        userRole: user.role,
+        action: 'login',
+        entityType: 'auth',
+        changesAfter: { success: false, reason: 'company_suspended' },
+        ipAddress,
+        userAgent,
+      },
+    });
+    throw new CompanySuspendedError();
   }
 
   // Successful login — reset failure count
@@ -317,7 +336,7 @@ export async function refreshTokens(
 
   const stored = await prisma.refreshToken.findUnique({
     where: { tokenHash },
-    include: { user: { include: { company: { select: { currency: true } } } } },
+    include: { user: { include: { company: { select: { currency: true, isActive: true } } } } },
   });
 
   if (!stored || stored.revokedAt || stored.expiresAt < new Date()) {
@@ -343,6 +362,12 @@ export async function refreshTokens(
   // deactivation that has since been reversed): never valid again.
   if (stored.sessionVersion !== stored.user.sessionVersion) {
     throw new UnauthorizedError('Invalid or expired refresh token');
+  }
+
+  // Refused while the company is suspended. The token is neither rotated nor
+  // revoked, so the session resumes if the company is reactivated first.
+  if (!stored.user.company.isActive) {
+    throw new CompanySuspendedError();
   }
 
   // Rotate: revoke the old token, then issue a new pair. The revoke is
@@ -587,9 +612,13 @@ const RESET_TOKEN_EXPIRES_MINUTES = 60;
 export async function requestPasswordReset(
   email: string,
 ): Promise<{ devLink?: string }> {
-  const user = await prisma.user.findUnique({ where: { email } });
+  const user = await prisma.user.findUnique({
+    where: { email },
+    include: { company: { select: { isActive: true } } },
+  });
 
-  if (!user || !user.isActive) {
+  // Same answer as for an unknown address: no link is created or sent.
+  if (!user || !user.isActive || !user.company.isActive) {
     return {};
   }
 
@@ -643,7 +672,7 @@ export async function resetPassword(
 
   const resetToken = await prisma.passwordResetToken.findUnique({
     where: { tokenHash },
-    include: { user: true },
+    include: { user: { include: { company: { select: { isActive: true } } } } },
   });
 
   if (!resetToken || !resetToken.user.isActive) {
@@ -654,6 +683,11 @@ export async function resetPassword(
   }
   if (resetToken.expiresAt < new Date()) {
     throw new UnauthorizedError('This reset link has expired');
+  }
+  // Reset and account setup links are not used while the company is
+  // suspended; the link stays unused until it expires.
+  if (!resetToken.user.company.isActive) {
+    throw new CompanySuspendedError();
   }
 
   const passwordHash = await hashPassword(newPassword);

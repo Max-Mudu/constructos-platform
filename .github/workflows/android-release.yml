@@ -11,27 +11,33 @@ name: Android release build
 # repository. Both jobs use the main commit the run started from.
 #   build  Builds the release AAB and APK unsigned. No environment, no
 #          secrets. Refuses while eas.json holds the placeholder API address.
-#          Hands the unsigned files to the sign job (1-day artifact).
+#          Hands the unsigned files to the sign job (1-day artifact: the sign
+#          job must be approved within a day, or the run started again).
 #   sign   Runs in the "play-release" environment, whose secrets hold the
 #          owner's upload key; that environment must allow only main and
 #          require a reviewer (packages/mobile/docs/ANDROID-RELEASE.md).
 #          Signs the AAB (jarsigner) and the APK (apksigner), verifies the
 #          signatures and the certificate, deletes the key, runs every release
 #          check on the signed files and uploads them with the check report.
-#          Runs no npm and no Gradle.
+#          If the play-release variable ANDROID_UPLOAD_CERT_SHA256 is set, a
+#          key whose certificate has another SHA-256 is refused before
+#          anything is signed. Runs no npm and no Gradle.
 #
 # Test run (signing = throwaway-test-key, and pull requests from this
 # repository that change the workflow or its helpers): one job, no
 # environment, no secrets. Builds only a commit that is on a branch of this
-# repository, with the same unsigned build; signs it with a key generated in
-# the job using the sign job's script (android-ci/sign-release.sh); runs the
-# same checks; deletes the key and uploads only the check report. Its AAB and
-# APK never leave the runner: a bundle signed with a throwaway key must never
-# reach Play.
+# repository. Runs the fixture tests of the cleartext and allowBackup checks,
+# then the same unsigned build; signs it with a key generated in the job
+# using the sign job's script (android-ci/sign-release.sh), pinned to that
+# key's certificate after checking that other pinned values are refused; runs
+# the same checks; deletes the key and uploads only the check report. Its AAB
+# and APK never leave the runner: a bundle signed with a throwaway key must
+# never reach Play.
 #
 # Google holds the app signing key (Play App Signing); this workflow only ever
 # sees the upload key. GWP-ASan stays at the platform default: the checks fail
-# if either manifest sets android:gwpAsanMode.
+# if either manifest sets android:gwpAsanMode. They also fail unless both
+# manifests set android:allowBackup to false (app.json expo.android.allowBackup).
 on:
   workflow_dispatch:
     inputs:
@@ -203,6 +209,9 @@ jobs:
           KEY_ALIAS: ${{ secrets.ANDROID_UPLOAD_KEY_ALIAS }}
           KS_PASS: ${{ secrets.ANDROID_UPLOAD_KEYSTORE_PASSWORD }}
           KEY_PASS: ${{ secrets.ANDROID_UPLOAD_KEY_PASSWORD }}
+          # Optional play-release variable (not a secret): the upload
+          # certificate's SHA-256. When set, any other key is refused.
+          PINNED_CERT_SHA256: ${{ vars.ANDROID_UPLOAD_CERT_SHA256 }}
         run: |
           UNSIGNED_AAB="$UNSIGNED/unsigned.aab" UNSIGNED_APK="$UNSIGNED/unsigned-arm64.apk" \
           SIGNED_AAB="$OUT/$ARTIFACT_BASE.aab" SIGNED_APK="$OUT/$ARTIFACT_BASE-arm64.apk" \
@@ -274,6 +283,16 @@ jobs:
           distribution: temurin
           java-version: ${{ env.JAVA_VERSION }}
 
+      # check-cleartext.js on small APKs and AABs (manifest, network security
+      # config, resource references), before the build.
+      - name: Cleartext check fixtures
+        run: node packages/mobile/android-ci/check-cleartext.test.js
+
+      # check-allow-backup.js on small APKs and AABs (false, true, not set,
+      # resource references, false only elsewhere), before the build.
+      - name: allowBackup check fixtures
+        run: node packages/mobile/android-ci/check-allow-backup.test.js
+
       - uses: ./.github/actions/android-release
         with:
           purpose: test
@@ -287,14 +306,34 @@ jobs:
             -keyalg RSA -keysize 4096 -validity 2 -storepass:env KS_PASS -keypass:env KS_PASS \
             -dname "CN=ConstructOS CI throwaway key, O=Not for release" >/dev/null
           chmod 600 "$dir/throwaway.p12"
-          { echo "KEYSTORE=$dir/throwaway.p12"; echo "THROWAWAY_PASS=$pw"; } >> "$GITHUB_ENV"
+          # Its fingerprint as keytool -list -v prints it: the line the owner
+          # records for the upload key (ANDROID-RELEASE.md, step 2).
+          listing="$(KS_PASS="$pw" keytool -list -v -keystore "$dir/throwaway.p12" -alias throwaway-ci -storepass:env KS_PASS)"
+          pin="$(sed -n 's/^[[:space:]]*\(SHA256: [0-9A-F:]*\)[[:space:]]*$/\1/p' <<<"$listing")"
+          [ -n "$pin" ] && [ "$(wc -l <<<"$pin")" = 1 ] || { echo "::error::keytool -list -v printed no single SHA256 line."; exit 1; }
+          echo "Throwaway key certificate $pin"
+          { echo "KEYSTORE=$dir/throwaway.p12"; echo "THROWAWAY_PASS=$pw"; echo "THROWAWAY_CERT_PIN=$pin"; } >> "$GITHUB_ENV"
 
-      # The sign job's script, with the throwaway key.
+      # The sign job's pinned-certificate check: a pinned SHA-256 one digit
+      # off, or not a SHA-256 at all, stops sign-release.sh before it signs.
+      - name: Pinned certificate tests
+        env:
+          KEY_ALIAS: throwaway-ci
+          KS_PASS: ${{ env.THROWAWAY_PASS }}
+          KEY_PASS: ${{ env.THROWAWAY_PASS }}
+          CERT_PIN: ${{ env.THROWAWAY_CERT_PIN }}
+        run: |
+          UNSIGNED_AAB="$OUT/unsigned.aab" UNSIGNED_APK="$OUT/unsigned-arm64.apk" \
+            bash packages/mobile/android-ci/sign-release.test.sh
+
+      # The sign job's script, with the throwaway key, pinned to its
+      # certificate the way the owner pins the upload key.
       - name: Sign and verify
         env:
           KEY_ALIAS: throwaway-ci
           KS_PASS: ${{ env.THROWAWAY_PASS }}
           KEY_PASS: ${{ env.THROWAWAY_PASS }}
+          PINNED_CERT_SHA256: ${{ env.THROWAWAY_CERT_PIN }}
         run: |
           UNSIGNED_AAB="$OUT/unsigned.aab" UNSIGNED_APK="$OUT/unsigned-arm64.apk" \
           SIGNED_AAB="$OUT/$ARTIFACT_BASE.aab" SIGNED_APK="$OUT/$ARTIFACT_BASE-arm64.apk" \

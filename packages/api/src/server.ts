@@ -131,6 +131,8 @@ export interface BuildAppOptions {
   renderPdf?: RenderDailyReportPdf;
   /** Test hook: register rate limiting under NODE_ENV=test too (default: skipped in test). */
   rateLimit?: boolean;
+  /** Test hook: told of every route as it is registered (tests that walk all routes). */
+  onRoute?: (route: { method: string | string[]; url: string }) => void;
 }
 
 export async function buildApp(options: BuildAppOptions = {}) {
@@ -145,6 +147,12 @@ export async function buildApp(options: BuildAppOptions = {}) {
     // limiting and audit logs, so unrestricted trust lets any client spoof it.
     trustProxy: env.TRUST_PROXY,
   });
+
+  // Added before any plugin or route, so that it sees every route.
+  const onRoute = options.onRoute;
+  if (onRoute) {
+    app.addHook('onRoute', (route) => onRoute({ method: route.method, url: route.url }));
+  }
 
   // ── Security headers ─────────────────────────────────────────────────────
   await app.register(fastifyHelmet, {

@@ -81,9 +81,10 @@ export async function sendPushToUser(
 ): Promise<void> {
   // Deactivated accounts get no pushes. Deactivation also removes the
   // account's registered devices (setCompanyUserStatus), so this filter is a
-  // second check, e.g. for a send already in progress.
+  // second check, e.g. for a send already in progress. A suspended company's
+  // devices are kept (suspension is reversible) but are sent nothing.
   const tokens = await prisma.pushToken.findMany({
-    where: { userId, user: { isActive: true } },
+    where: { userId, user: { isActive: true, company: { isActive: true } } },
     select: { token: true },
   });
 

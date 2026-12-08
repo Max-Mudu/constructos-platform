@@ -61,6 +61,10 @@ const updateCompanySchema = z.object({
   currency: z.string().length(3).optional(),
   // Business dates follow this zone: only a real IANA zone (as for the first company).
   timezone: z.string().max(100).refine(isValidTimeZone, 'must be an IANA time zone, e.g. Africa/Nairobi').optional(),
+  // A company is suspended or reactivated only by the operator tool
+  // (setCompanyActive), never here: a body that names isActive is refused
+  // as a whole, so a client cannot believe it changed the company's status.
+  isActive: z.never({ invalid_type_error: 'cannot be changed here' }).optional(),
 });
 
 export async function companyRoutes(fastify: FastifyInstance): Promise<void> {
