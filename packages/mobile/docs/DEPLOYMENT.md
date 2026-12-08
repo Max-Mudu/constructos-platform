@@ -117,6 +117,8 @@ eas submit --profile production --platform ios
 
 See `docs/IOS-READINESS.md` section 4 for the full API URL decision and the iOS build steps.
 
+`EXPO_PUBLIC_PUSH_ENABLED`: push notifications are off unless a build sets it to exactly `true` (then the app asks for notification permission and registers an Expo push token at sign-in); no profile in `eas.json` sets it, so store builds ship with push off and in-app notifications from the API still work (`src/utils/push.ts`, `tests/push.test.ts`).
+
 ---
 
 ## OTA Updates (EAS Update)

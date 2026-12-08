@@ -1,10 +1,22 @@
 /**
  * Expo push token helpers shared by login (register) and logout (unregister).
+ *
+ * Push is off unless the build sets EXPO_PUBLIC_PUSH_ENABLED=true. While it is
+ * off, both helpers return null at once: no permission prompt, no
+ * notification channel and no token request. Notifications fetched from the
+ * API inside the app are not affected. The steps are in ./pushCore.ts.
  */
 import { Platform } from 'react-native';
 import * as Notifications from 'expo-notifications';
 import * as Device from 'expo-device';
 import Constants, { ExecutionEnvironment } from 'expo-constants';
+import { isPushEnabled, lookupPushToken, registerPush, type PushSteps } from './pushCore';
+
+/**
+ * Fixed when the app is built: Expo inlines EXPO_PUBLIC_* values only where
+ * the code reads process.env.EXPO_PUBLIC_<NAME> directly.
+ */
+export const PUSH_ENABLED: boolean = isPushEnabled(process.env.EXPO_PUBLIC_PUSH_ENABLED);
 
 function easProjectId(): string | undefined {
   return (
@@ -38,30 +50,28 @@ function remotePushUnavailable(): boolean {
   );
 }
 
-/** The current device's Expo push token, without prompting. Null if unavailable. */
-export async function getExpoPushToken(): Promise<string | null> {
-  if (!Device.isDevice || remotePushUnavailable()) return null;
-  const projectId = easProjectId();
-  const tokenData = await Notifications.getExpoPushTokenAsync(projectId ? { projectId } : undefined);
-  return tokenData.data;
+const deviceSteps: PushSteps = {
+  available:         () => Device.isDevice && !remotePushUnavailable(),
+  ensureChannel:     ensureAndroidChannel,
+  permissionStatus:  async () => (await Notifications.getPermissionsAsync()).status,
+  requestPermission: async () => (await Notifications.requestPermissionsAsync()).status,
+  token: async () => {
+    const projectId = easProjectId();
+    const tokenData = await Notifications.getExpoPushTokenAsync(projectId ? { projectId } : undefined);
+    return tokenData.data;
+  },
+};
+
+/** The current device's Expo push token, without prompting. Null if push is off or unavailable. */
+export function getExpoPushToken(): Promise<string | null> {
+  return lookupPushToken(PUSH_ENABLED, deviceSteps);
 }
 
 /**
  * Asks for notification permission (if not yet decided) and returns the Expo
- * push token, or null on simulators/emulators or when permission is denied.
+ * push token, or null when push is off, on simulators/emulators or when
+ * permission is denied.
  */
-export async function registerForPushNotifications(): Promise<string | null> {
-  if (!Device.isDevice || remotePushUnavailable()) return null;
-
-  await ensureAndroidChannel();
-
-  const { status: existing } = await Notifications.getPermissionsAsync();
-  let finalStatus = existing;
-  if (existing !== 'granted') {
-    const { status } = await Notifications.requestPermissionsAsync();
-    finalStatus = status;
-  }
-  if (finalStatus !== 'granted') return null;
-
-  return getExpoPushToken();
+export function registerForPushNotifications(): Promise<string | null> {
+  return registerPush(PUSH_ENABLED, deviceSteps);
 }
