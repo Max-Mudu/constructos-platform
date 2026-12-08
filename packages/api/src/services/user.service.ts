@@ -8,7 +8,7 @@ import { env } from '../utils/env';
 import { RequestUser } from '../types';
 import { emailService } from './email.service';
 import { removeUserPushDevices } from './push.service';
-import { lockActiveCompany } from './company.service';
+import { COMPANY_LOCK_TX_OPTIONS, lockActiveCompany } from './company.service';
 
 /**
  * Roles a company_admin may assign when creating a company user.
@@ -80,9 +80,10 @@ export interface RequestContext {
  * Inside a transaction that issues a setup link: refuses with
  * COMPANY_SUSPENDED unless the company is active, checked under the
  * company's share lock (lockActiveCompany: a suspension in progress is
- * waited for; one that starts later waits for this transaction and then ends
- * the link). Requests from a company that is already suspended are refused
- * earlier, without a lock (middleware/authenticate.ts).
+ * waited for, at most COMPANY_LOCK_WAIT_MS and then 409; one that starts
+ * later waits for this transaction and then ends the link). Requests from a
+ * company that is already suspended are refused earlier, without a lock
+ * (middleware/authenticate.ts).
  */
 async function lockActiveCompanyOrRefuse(tx: Prisma.TransactionClient, companyId: string): Promise<void> {
   if (!(await lockActiveCompany(tx, companyId))) throw new CompanySuspendedError();
@@ -250,7 +251,7 @@ export async function createCompanyUser(
     });
 
     return created;
-  });
+  }, COMPANY_LOCK_TX_OPTIONS);
 
   // Same URL convention as password recovery. The raw token exists only here,
   // in the setup email, and (outside production only) in the admin's response.
@@ -691,7 +692,7 @@ export async function reissueSetupLink(
       role:      target.role,
       isActive:  target.isActive,
     };
-  });
+  }, COMPANY_LOCK_TX_OPTIONS);
 
   const setupLink = `${env.APP_URL}/reset-password?token=${rawSetupToken}`;
 

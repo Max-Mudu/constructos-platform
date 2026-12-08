@@ -1,13 +1,13 @@
 import { prisma } from '../utils/prisma';
 import { hashPassword, verifyPassword, hashToken, generateToken } from '../utils/hash';
-import { UnauthorizedError, ConflictError, ForbiddenError, NotFoundError, ValidationError, CompanySuspendedError } from '../utils/errors';
-import { UserRole } from '@prisma/client';
+import { AppError, UnauthorizedError, ConflictError, ForbiddenError, NotFoundError, ValidationError, CompanySuspendedError } from '../utils/errors';
+import { Prisma, UserRole } from '@prisma/client';
 import { JwtPayload } from '../types';
 import { FastifyInstance } from 'fastify';
 import { env } from '../utils/env';
 import { emailService } from './email.service';
 import { removeUserPushDevices } from './push.service';
-import { lockActiveCompany } from './company.service';
+import { COMPANY_LOCK_TX_OPTIONS, lockActiveCompany } from './company.service';
 
 /**
  * A refresh that lost a race to another refresh of the same, still-valid token
@@ -620,6 +620,22 @@ export async function logout(
 
 const RESET_TOKEN_EXPIRES_MINUTES = 60;
 
+/**
+ * What went wrong, for a log line: an error code or class, never the message
+ * (a database error's text can carry values from the query).
+ */
+function failureKind(err: unknown): string {
+  if (err instanceof AppError) return err.code ?? String(err.statusCode);
+  if (err instanceof Prisma.PrismaClientKnownRequestError) {
+    const dbCode = (err.meta as { code?: unknown } | undefined)?.code;
+    return typeof dbCode === 'string' ? `${err.code} ${dbCode}` : err.code;
+  }
+  if (err instanceof Prisma.PrismaClientUnknownRequestError) {
+    return /\bcode: "([0-9A-Z]{5})"/.exec(err.message)?.[1] ?? 'unknown database error';
+  }
+  return err instanceof Error ? err.name : 'unknown error';
+}
+
 export async function requestPasswordReset(
   email: string,
 ): Promise<{ devLink?: string }> {
@@ -639,35 +655,48 @@ export async function requestPasswordReset(
   const expiresAt = new Date(Date.now() + RESET_TOKEN_EXPIRES_MINUTES * 60 * 1000);
 
   // One transaction: the company is checked again under a share lock (a
-  // suspension in progress is waited for), the user's live links are
-  // invalidated so only the newest works, and the new link is written. A
-  // suspension that committed since the check above gets the same answer:
-  // no link is created or sent.
-  const issued = await prisma.$transaction(async (tx) => {
-    if (!(await lockActiveCompany(tx, user.companyId))) return false;
+  // suspension in progress is waited for), the new link is written, and the
+  // user's other live links are ended so only the newest works. A suspension
+  // that committed since the check above gets the same answer: no link is
+  // created or sent. The new link is written first: its insert locks the
+  // user's row (key share) before any link row is locked, the order in which
+  // a setup link sent again and a deactivation lock them.
+  let issued: boolean;
+  try {
+    issued = await prisma.$transaction(async (tx) => {
+      if (!(await lockActiveCompany(tx, user.companyId))) return false;
 
-    await tx.passwordResetToken.updateMany({
-      where: { userId: user.id, usedAt: null, expiresAt: { gt: new Date() } },
-      data: { usedAt: new Date() },
-    });
+      const created = await tx.passwordResetToken.create({
+        data:   { userId: user.id, tokenHash, expiresAt },
+        select: { id: true },
+      });
 
-    await tx.passwordResetToken.create({
-      data: { userId: user.id, tokenHash, expiresAt },
-    });
+      await tx.passwordResetToken.updateMany({
+        where: { userId: user.id, usedAt: null, expiresAt: { gt: new Date() }, id: { not: created.id } },
+        data:  { usedAt: new Date() },
+      });
 
-    await tx.auditLog.create({
-      data: {
-        companyId:    user.companyId,
-        userId:       user.id,
-        userEmail:    user.email,
-        userRole:     user.role,
-        action:       'update',
-        entityType:   'auth',
-        changesAfter: { event: 'password_reset_requested' },
-      },
-    });
-    return true;
-  });
+      await tx.auditLog.create({
+        data: {
+          companyId:    user.companyId,
+          userId:       user.id,
+          userEmail:    user.email,
+          userRole:     user.role,
+          action:       'update',
+          entityType:   'auth',
+          changesAfter: { event: 'password_reset_requested' },
+        },
+      });
+      return true;
+    }, COMPANY_LOCK_TX_OPTIONS);
+  } catch (err) {
+    // The same answer as for an unknown address. Only an existing account
+    // gets this far, so an error here (a deadlock, a timeout, a wait for a
+    // company status change that lasted too long) must not change the
+    // answer. Nothing was written; logged without the address or the link.
+    console.warn(`[auth] password reset link not issued for userId=${user.id} (${failureKind(err)})`);
+    return {};
+  }
   if (!issued) {
     return {};
   }

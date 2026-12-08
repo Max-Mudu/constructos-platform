@@ -3,11 +3,18 @@
  *
  * Links: a password-reset or setup link being issued while the suspension
  * runs is either ended with the company's other links or not issued at all,
- * so none works after the reactivation. Sessions and devices: a token pair
- * minted by a refresh, or a device registered, while the suspension runs
- * does not outlive it. The suspension itself runs again when the database
- * ends its transaction because of a deadlock or a write conflict, and only
- * then.
+ * so none works after the reactivation; a request still waiting for the
+ * suspension at the wait limit gets its own answer (the usual forgot-password
+ * answer, or 409). Sessions and devices: a token pair minted by a refresh, or
+ * a device registered, while the suspension runs does not outlive it. The
+ * suspension itself runs again when the database ends its transaction
+ * because of a deadlock or a write conflict, and only then.
+ *
+ * Links issued at the same moment as another request: a reset request whose
+ * transaction fails gets the answer an unknown address gets; a reset request
+ * and a setup link sent again for the same member both complete; and a new
+ * member is refused when the admin's session ended while the request was in
+ * flight.
  *
  * Each held case stops one side at a chosen point (a Prisma middleware waits
  * until the test lets it go on), so the interleaving is the same on every
@@ -17,12 +24,17 @@ import { FastifyInstance } from 'fastify';
 import { Prisma } from '@prisma/client';
 import { buildApp } from '../src/server';
 import { prisma } from '../src/utils/prisma';
-import { setCompanyActive } from '../src/services/company.service';
+import {
+  COMPANY_LOCK_TX_OPTIONS, COMPANY_LOCK_WAIT_MS, lockActiveCompany, setCompanyActive,
+} from '../src/services/company.service';
+import * as hash from '../src/utils/hash';
 import { ValidationError } from '../src/utils/errors';
 import { createTestCompany, createTestUser, clearDatabase, TestUser } from './helpers/fixtures';
 
 const PASSWORD = 'TestPass1';
 const NEW_PASSWORD = 'NewPass123!';
+/** The answer to every forgot-password request, whether the address has an account or not. */
+const GENERIC = 'If an account with that email exists, a reset link has been sent.';
 
 let app: FastifyInstance;
 let warned: string[] = [];
@@ -265,7 +277,7 @@ describe('a link being issued while the company is suspended', () => {
     const res = await pending;
 
     expect(res.statusCode).toBe(200);
-    expect(res.json()).toEqual({ message: 'If an account with that email exists, a reset link has been sent.' });
+    expect(res.json()).toEqual({ message: GENERIC });
     expect(await linkRows(u.id)).toBe(0);
     await setCompanyActive(companyId, true, 'Back');
     expect(await liveLinks(companyId)).toBe(0);
@@ -376,6 +388,64 @@ describe('a link being issued while the company is suspended', () => {
     expect((await reissue(again.accessToken, member.id)).statusCode).toBe(200);
   });
 
+  it('a request still waiting for a suspension in progress at the wait limit gets its own answer, and writes nothing', async () => {
+    const { companyId, admin } = await newCompany('lock-limit');
+    const session = await signIn(admin.email);
+    const member = await pendingMember(session.accessToken, 'lock-limit');
+    const u = await newUser(companyId, 'lock-limit');
+    const email = `race-lock-limit-new-${seq}@test.com`;
+
+    // The suspension is held after it has locked the company and its users,
+    // for longer than the wait limit.
+    const hold = holdAt((p) => p.model === 'RefreshToken' && p.action === 'updateMany' &&
+      p.args?.where?.user?.companyId === companyId);
+    const suspension = setCompanyActive(companyId, false, 'A slow suspension');
+    let answers: Awaited<ReturnType<typeof forgot>>[] = [];
+    let waited = 0;
+    try {
+      await hold.reached;
+      const started = Date.now();
+      answers = await Promise.all([
+        forgot(u.email),
+        reissue(session.accessToken, member.id),
+        createMember(session.accessToken, email),
+      ]);
+      waited = Date.now() - started;
+    } finally {
+      hold.release();
+    }
+    await suspension;
+    const [reset, reissued, created] = answers;
+
+    // Answered at the wait limit, well before the transactions' own time limit.
+    expect(waited).toBeGreaterThan(COMPANY_LOCK_WAIT_MS - 500);
+    expect(waited).toBeLessThan(COMPANY_LOCK_WAIT_MS + 5_000);
+    expect(reset!.statusCode).toBe(200);
+    expect(reset!.json()).toEqual({ message: GENERIC });
+    expect(warned).toContain(`[auth] password reset link not issued for userId=${u.id} (CONFLICT)`);
+    for (const res of [reissued!, created!]) {
+      expect(res.statusCode).toBe(409);
+      expect(res.json()).toMatchObject({
+        code: 'CONFLICT', error: 'The company\'s status is being changed. Try again in a moment.',
+      });
+    }
+    expect(await linkRows(u.id)).toBe(0);
+    expect(await linkRows(member.id)).toBe(1); // the creation's, ended by the suspension
+    expect(await prisma.user.count({ where: { email } })).toBe(0);
+    await setCompanyActive(companyId, true, 'Back');
+    expect(await liveLinks(companyId)).toBe(0);
+  }, 45_000);
+
+  it('the wait limit applies to the company\'s lock only: the rest of the transaction has the usual setting', async () => {
+    const { companyId } = await newCompany('lock-limit-scope');
+    const [outside] = await prisma.$queryRaw<Array<{ value: string }>>`SELECT current_setting('lock_timeout') AS value`;
+    const inside = await prisma.$transaction(async (tx) => {
+      expect(await lockActiveCompany(tx, companyId)).toBe(true);
+      return tx.$queryRaw<Array<{ value: string }>>`SELECT current_setting('lock_timeout') AS value`;
+    }, COMPANY_LOCK_TX_OPTIONS);
+    expect(inside[0]!.value).toBe(outside!.value);
+  });
+
   it('links requested and issued while suspensions run never stay usable (looped)', async () => {
     const { companyId, admin } = await newCompany('links-loop');
     const resetUser = await newUser(companyId, 'links-loop');
@@ -395,6 +465,107 @@ describe('a link being issued while the company is suspended', () => {
       expect(await liveLinks(companyId)).toBe(0);
       await setCompanyActive(companyId, true, `Links loop ${i} back`);
     }
+  });
+});
+
+// ─── a link being issued at the same moment as another request ─────────────
+
+describe('a link being issued at the same moment as another request', () => {
+  it.each([
+    ['a deadlock', '40P01', () => new Prisma.PrismaClientUnknownRequestError(
+      'Error occurred during query execution: ConnectorError(ConnectorError { user_facing_error: None, ' +
+      'kind: QueryError(PostgresError { code: "40P01", message: "deadlock detected", severity: "ERROR" }) })',
+      { clientVersion: Prisma.prismaVersion.client },
+    )],
+    ['the transaction\'s time limit', 'P2028', () => new Prisma.PrismaClientKnownRequestError(
+      'Transaction API error: Transaction already closed', { code: 'P2028', clientVersion: Prisma.prismaVersion.client },
+    )],
+    ['any other error', 'Error', () => new Error('not for the log')],
+  ])('forgot password: %s inside the link\'s transaction gets the answer an unknown address gets, and changes nothing', async (_what, kind, error) => {
+    const { companyId } = await newCompany('forgot-error');
+    const u = await newUser(companyId, 'forgot-error');
+    const first = await forgot(u.email);
+    const firstToken = tokenOf((first.json() as { devLink: string }).devLink);
+
+    // The request's last write fails, after its new link and the end of the first one.
+    failNext((p) => p.model === 'AuditLog' && p.action === 'create' && p.args?.data?.userId === u.id &&
+      p.args?.data?.changesAfter?.event === 'password_reset_requested', 1, error);
+    const res = await forgot(u.email);
+    const unknown = await forgot(`race-nobody-${seq}@test.com`);
+
+    expect(res.statusCode).toBe(200);
+    expect(res.json()).toEqual(unknown.json());
+    expect(res.json()).toEqual({ message: GENERIC });
+    expect(warned.filter((w) => w.includes('[auth]')))
+      .toEqual([`[auth] password reset link not issued for userId=${u.id} (${kind})`]);
+    // Rolled back: no second link, and the first one still works.
+    expect(await linkRows(u.id)).toBe(1);
+    expect((await resetWith(firstToken)).statusCode).toBe(200);
+  });
+
+  it('forgot password and a setup link sent again for the same member at the same moment both complete, and the later link works', async () => {
+    const { companyId, admin } = await newCompany('reset-reissue');
+    const session = await signIn(admin.email);
+    const member = await pendingMember(session.accessToken, 'reset-reissue');
+
+    // The reset request is held once it has made its first change to the
+    // member's links; then the setup link is sent again.
+    const hold = holdAt((p) => p.model === 'PasswordResetToken' && (
+      (p.action === 'create' && p.args?.data?.userId === member.id) ||
+      (p.action === 'updateMany' && p.args?.where?.userId === member.id)), true);
+    const reset = forgot(member.email);
+    let reissued: ReturnType<typeof reissue> | undefined;
+    let waiting = '';
+    try {
+      await hold.reached;
+      reissued = reissue(session.accessToken, member.id);
+      waiting = await statementWaitingForALock();
+    } finally {
+      hold.release();
+    }
+    const [resetRes, reissueRes] = await Promise.all([reset, reissued!]);
+
+    expect(reissueRes.statusCode).toBe(200);
+    expect(resetRes.statusCode).toBe(200);
+    expect(warned.filter((w) => w.includes('[auth]'))).toEqual([]);
+    // The second request waited for the member's row, before touching a link.
+    expect(waiting).toMatch(/FOR UPDATE/);
+    const resetToken = tokenOf((resetRes.json() as { devLink: string }).devLink);
+    const setupToken = tokenOf((reissueRes.json() as { setupLink: string }).setupLink);
+    expect(await liveLinks(companyId)).toBe(1);
+    expect((await resetWith(resetToken)).statusCode).toBe(401);
+    expect((await resetWith(setupToken)).statusCode).toBe(200);
+  });
+
+  it('a new member: the admin\'s password reset while the member\'s password is being hashed refuses the member, as the admin\'s session ended', async () => {
+    const { companyId, admin } = await newCompany('create-reset');
+    const session = await signIn(admin.email);
+    const email = `race-create-reset-${seq}@test.com`;
+
+    // The next hash is the new member's: held until the admin's password is reset.
+    let hashing!: () => void;
+    const reached = new Promise<void>((resolve) => { hashing = resolve; });
+    let release!: () => void;
+    const released = new Promise<void>((resolve) => { release = resolve; });
+    const realHash = hash.hashPassword;
+    jest.spyOn(hash, 'hashPassword').mockImplementationOnce(async (plain: string) => {
+      hashing();
+      await released;
+      return realHash(plain);
+    });
+    const pending = createMember(session.accessToken, email);
+    try {
+      await reached;
+      const link = await forgot(admin.email);
+      expect((await resetWith(tokenOf((link.json() as { devLink: string }).devLink))).statusCode).toBe(200);
+    } finally {
+      release();
+    }
+    const res = await pending;
+
+    expect(res.statusCode).toBe(401);
+    expect(await prisma.user.count({ where: { email } })).toBe(0);
+    expect(await liveLinks(companyId)).toBe(0);
   });
 });
 

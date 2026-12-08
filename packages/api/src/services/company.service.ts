@@ -1,6 +1,6 @@
 import { Prisma } from '@prisma/client';
 import { prisma } from '../utils/prisma';
-import { NotFoundError, ValidationError } from '../utils/errors';
+import { ConflictError, NotFoundError, ValidationError } from '../utils/errors';
 import { RequestUser } from '../types';
 import { closeCompanyClients } from './event-emitter.service';
 
@@ -49,6 +49,28 @@ interface EndedSessions {
   sessionVersionsEnded: Record<string, number>;
 }
 
+/** The longest lockActiveCompany waits for a company status change in progress. */
+export const COMPANY_LOCK_WAIT_MS = 10_000;
+
+/**
+ * Options for a transaction that calls lockActiveCompany. Prisma's default
+ * limit (5 s) would end the transaction before that wait does; this one
+ * outlasts the wait and the work after it, so a long wait gets
+ * lockActiveCompany's own answer.
+ */
+export const COMPANY_LOCK_TX_OPTIONS = { timeout: COMPANY_LOCK_WAIT_MS + 10_000 };
+
+/** Postgres's code for a statement ended by its lock_timeout. */
+const LOCK_NOT_AVAILABLE = '55P03';
+
+function isLockWaitLimit(err: unknown): boolean {
+  if (err instanceof Prisma.PrismaClientKnownRequestError) {
+    return err.code === 'P2010' && (err.meta as { code?: unknown } | undefined)?.code === LOCK_NOT_AVAILABLE;
+  }
+  return err instanceof Prisma.PrismaClientUnknownRequestError &&
+    err.message.includes(`code: "${LOCK_NOT_AVAILABLE}"`);
+}
+
 /**
  * Inside a transaction that issues a password-reset or account setup link:
  * takes a share lock on the company's row and says whether the company is
@@ -60,11 +82,27 @@ interface EndedSessions {
  * suspended outlives the suspension. Callers check the company without a
  * lock first, so a request from a company that is already suspended never
  * waits here.
+ *
+ * The wait lasts at most COMPANY_LOCK_WAIT_MS (the database's lock_timeout,
+ * for this statement only); after that this throws a ConflictError (409, try
+ * again) and the caller's transaction is rolled back. Run the transaction
+ * with COMPANY_LOCK_TX_OPTIONS.
  */
 export async function lockActiveCompany(tx: Prisma.TransactionClient, companyId: string): Promise<boolean> {
-  const rows = await tx.$queryRaw<Array<{ active: number }>>`
-    SELECT 1 AS active FROM companies WHERE id = ${companyId} AND "isActive" FOR SHARE
-  `;
+  await tx.$executeRaw`SELECT set_config('lock_timeout', ${`${COMPANY_LOCK_WAIT_MS}ms`}, true)`;
+  let rows: Array<{ active: number }>;
+  try {
+    rows = await tx.$queryRaw<Array<{ active: number }>>`
+      SELECT 1 AS active FROM companies WHERE id = ${companyId} AND "isActive" FOR SHARE
+    `;
+  } catch (err) {
+    if (isLockWaitLimit(err)) {
+      throw new ConflictError('The company\'s status is being changed. Try again in a moment.');
+    }
+    throw err;
+  }
+  // Back to the session's own value for the rest of the caller's transaction.
+  await tx.$executeRaw`SET LOCAL lock_timeout TO DEFAULT`;
   return rows.length > 0;
 }
 
