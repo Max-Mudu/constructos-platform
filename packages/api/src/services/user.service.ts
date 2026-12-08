@@ -1,11 +1,14 @@
 import { ConsultantType, Prisma, UserRole } from '@prisma/client';
 import { prisma } from '../utils/prisma';
-import { ConflictError, ForbiddenError, NotFoundError, ValidationError } from '../utils/errors';
+import {
+  CompanySuspendedError, ConflictError, ForbiddenError, NotFoundError, UnauthorizedError, ValidationError,
+} from '../utils/errors';
 import { generateToken, hashPassword, hashToken } from '../utils/hash';
 import { env } from '../utils/env';
 import { RequestUser } from '../types';
 import { emailService } from './email.service';
 import { removeUserPushDevices } from './push.service';
+import { COMPANY_LOCK_TX_OPTIONS, lockActiveCompany } from './company.service';
 
 /**
  * Roles a company_admin may assign when creating a company user.
@@ -71,6 +74,39 @@ export interface CreateCompanyUserInput {
 export interface RequestContext {
   ipAddress?: string | null;
   userAgent?: string | null;
+}
+
+/**
+ * Inside a transaction that issues a setup link: refuses with
+ * COMPANY_SUSPENDED unless the company is active, checked under the
+ * company's share lock (lockActiveCompany: a suspension in progress is
+ * waited for, at most COMPANY_LOCK_WAIT_MS and then 409; one that starts
+ * later waits for this transaction and then ends the link). Requests from a
+ * company that is already suspended are refused earlier, without a lock
+ * (middleware/authenticate.ts).
+ */
+async function lockActiveCompanyOrRefuse(tx: Prisma.TransactionClient, companyId: string): Promise<void> {
+  if (!(await lockActiveCompany(tx, companyId))) throw new CompanySuspendedError();
+}
+
+/**
+ * The acting admin, read again inside the transaction that issues a setup
+ * link, after any lock wait: still an active company_admin of this company
+ * (else 403, the JWT's role claim alone is not trusted) and still in the
+ * session the request was authenticated with (else 401, as authenticate
+ * answers a session that has ended: a suspension, a password reset or a
+ * deactivation that committed meanwhile ends it). A token without a session
+ * version counts as version 0, as in authenticate.
+ */
+async function checkActingAdmin(tx: Prisma.TransactionClient, actor: RequestUser, companyId: string): Promise<void> {
+  const row = await tx.user.findFirst({
+    where:  { id: actor.id, companyId, role: 'company_admin', isActive: true },
+    select: { sessionVersion: true },
+  });
+  if (!row) throw new ForbiddenError('Insufficient permissions');
+  if (row.sessionVersion !== (actor.sessionVersion ?? 0)) {
+    throw new UnauthorizedError('Invalid or expired token');
+  }
 }
 
 /**
@@ -154,6 +190,13 @@ export async function createCompanyUser(
   const expiresAt         = new Date(Date.now() + SETUP_TOKEN_EXPIRES_MINUTES * 60 * 1000);
 
   const user = await prisma.$transaction(async (tx) => {
+    // The request was authenticated before the slow hash above: check the
+    // company (under its share lock) and the admin's session again before
+    // anything is written, so a suspension that committed meanwhile, or is in
+    // progress, refuses the new user and its setup link.
+    await lockActiveCompanyOrRefuse(tx, companyId);
+    await checkActingAdmin(tx, actor, companyId);
+
     const created = await tx.user.create({
       data: {
         companyId,
@@ -208,7 +251,7 @@ export async function createCompanyUser(
     });
 
     return created;
-  });
+  }, COMPANY_LOCK_TX_OPTIONS);
 
   // Same URL convention as password recovery. The raw token exists only here,
   // in the setup email, and (outside production only) in the admin's response.
@@ -531,8 +574,15 @@ export async function setCompanyUserStatus(
  *  - emailed best-effort; the raw link is returned only outside production.
  *
  * Guards, inside one transaction:
+ *  - the company must still be active, checked first and under the
+ *    company's share lock (lockActiveCompanyOrRefuse, 403 COMPANY_SUSPENDED),
+ *    so no suspension commits while the link is issued. A suspension locks
+ *    the company's row before its users, so taking this lock before the
+ *    target's row lock below cannot deadlock with one;
  *  - the actor must still be an ACTIVE company_admin of this company in the
- *    database (the JWT's role claim alone is not trusted);
+ *    database (the JWT's role claim alone is not trusted), and after the wait
+ *    for the target's lock still in the session the request was
+ *    authenticated with (checkActingAdmin, else 401);
  *  - the target must belong to the same company and must not be super_admin
  *    (otherwise 404, indistinguishable from "does not exist");
  *  - the target must not be the actor (409), must be active (409) and must
@@ -552,6 +602,8 @@ export async function reissueSetupLink(
   const expiresAt      = new Date(Date.now() + SETUP_TOKEN_EXPIRES_MINUTES * 60 * 1000);
 
   const user = await prisma.$transaction(async (tx) => {
+    await lockActiveCompanyOrRefuse(tx, companyId);
+
     const actorRow = await tx.user.findFirst({
       where:  { id: actor.id, companyId, role: 'company_admin', isActive: true },
       select: { id: true },
@@ -567,6 +619,10 @@ export async function reissueSetupLink(
       FOR UPDATE
     `;
     if (locked.length === 0) throw new NotFoundError('User');
+
+    // The admin's session again, now that any wait for the lock above is
+    // over (and the company's lock rules out a suspension until commit).
+    await checkActingAdmin(tx, actor, companyId);
 
     const target = await tx.user.findFirstOrThrow({
       where:  { id: targetUserId, companyId },
@@ -636,7 +692,7 @@ export async function reissueSetupLink(
       role:      target.role,
       isActive:  target.isActive,
     };
-  });
+  }, COMPANY_LOCK_TX_OPTIONS);
 
   const setupLink = `${env.APP_URL}/reset-password?token=${rawSetupToken}`;
 

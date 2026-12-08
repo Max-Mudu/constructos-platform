@@ -1,9 +1,10 @@
 /**
  * A refresh token from a session that was already ended on purpose (signed
- * out, or ended by a password reset, account setup or deactivation, as the
- * server recorded at that moment) is refused without touching the user's
- * current sessions. A token whose session ended because reuse was detected,
- * a token revoked by rotation, and a token whose session end is not on record
+ * out, or ended by a password reset, account setup, deactivation or the
+ * suspension of the user's company, as the server recorded at that moment)
+ * is refused without touching the user's current sessions. A token whose
+ * session ended because reuse was detected, a token revoked by rotation, and
+ * a token whose session end is not on record for this user and this version
  * keep the reuse handling: every current session of the user ends.
  */
 import { FastifyInstance } from 'fastify';
@@ -11,6 +12,7 @@ import { buildApp } from '../src/server';
 import { prisma } from '../src/utils/prisma';
 import { hashToken } from '../src/utils/hash';
 import * as authService from '../src/services/auth.service';
+import { setCompanyActive } from '../src/services/company.service';
 import { createTestCompany, createTestUser, clearDatabase, TestUser } from './helpers/fixtures';
 
 let app: FastifyInstance;
@@ -331,6 +333,66 @@ describe('a revoked token whose session was not ended on purpose ends every sess
 
     expect((await refresh(old.refreshToken)).statusCode).toBe(401);
     await expectAllEnded(u, current, v);
+  });
+
+  // A company suspension's record names the version it ended for each user
+  // of that company only (setCompanyActive).
+
+  it('a suspension record of this user\'s company that names other users only does not exempt this user\'s token', async () => {
+    // Suspended and reactivated before this user existed: the record names
+    // the admin's version 0, the same number as this user's token.
+    const co = (await createTestCompany(app, 'ended-susp-others')).company.id;
+    await setCompanyActive(co, false, 'Before this user');
+    await setCompanyActive(co, true, 'Back');
+    const u = await newUser('iso-susp-others', co);
+    const old = await signIn(u.email);
+    await prisma.user.update({ where: { id: u.id }, data: { sessionVersion: { increment: 1 } } });
+    await prisma.refreshToken.updateMany({ where: { userId: u.id }, data: { revokedAt: new Date() } });
+    const current = await signIn(u.email);
+    const v = await version(u.id);
+
+    expect((await refresh(old.refreshToken)).statusCode).toBe(401);
+    await expectAllEnded(u, current, v);
+  });
+
+  it('a suspension record of another company does not exempt this user\'s token, even one naming it', async () => {
+    const u = await newUser('iso-susp-company');
+    const old = await signIn(u.email);
+    await prisma.user.update({ where: { id: u.id }, data: { sessionVersion: { increment: 1 } } });
+    await prisma.refreshToken.updateMany({ where: { userId: u.id }, data: { revokedAt: new Date() } });
+    // Shaped as setCompanyActive writes it, but in another company.
+    await prisma.auditLog.create({
+      data: {
+        companyId: otherCid, userRole: 'operator', action: 'update', entityType: 'company', entityId: otherCid,
+        changesBefore: { isActive: true },
+        changesAfter: {
+          isActive: false, event: 'company_suspended', reason: 'Another company',
+          sessionsEnded: 0, pushDevicesRemoved: 0, linksEnded: 0, sessionVersionsEnded: { [u.id]: 0 },
+        },
+      },
+    });
+    const current = await signIn(u.email);
+    const v = await version(u.id);
+
+    expect((await refresh(old.refreshToken)).statusCode).toBe(401);
+    await expectAllEnded(u, current, v);
+  });
+
+  it('a version ended because reuse was detected before a suspension: replaying its token afterwards still ends every session', async () => {
+    const co = (await createTestCompany(app, 'ended-susp-after-reuse')).company.id;
+    const u = await newUser('iso-susp-after-reuse', co);
+    const first = await signIn(u.email);
+    expect((await refresh(first.refreshToken)).statusCode).toBe(200);
+    expect((await refresh(first.refreshToken)).statusCode).toBe(401); // reuse: version 0 ends
+    // The suspension ends (and records) version 1, not 0.
+    await setCompanyActive(co, false, 'After the reuse');
+    await setCompanyActive(co, true, 'Back');
+    const current = await signIn(u.email);
+    const v = await version(u.id);
+
+    expect((await refresh(first.refreshToken)).statusCode).toBe(401);
+    await expectAllEnded(u, current, v);
+    expect(await reuseAudits(u.id)).toHaveLength(2);
   });
 });
 

@@ -5,16 +5,19 @@
  * used, its devices get no notifications, a new live-update stream is
  * refused and an open one closes at its next session check. Signing out and
  * removing a push device still work, and what they end stays ended after
- * reactivation. Nothing is deleted, reactivating restores access with the
- * same sessions, and other companies are not affected. No API route lets a
+ * reactivation. Other companies are not affected. No API route lets a
  * company user change the company's status.
  *
  * Every route is walked with a suspended company's token in
  * security-route-walk.test.ts.
  *
- * The company is suspended here by setting companies.isActive directly; the
- * operator function that does it with an audit row is covered in
- * company-suspension-operator.test.ts.
+ * The company is suspended here by setting companies.isActive directly, which
+ * tests these checks on their own: a session that is otherwise current is
+ * refused while the flag is set, and the flag alone ends nothing. Suspending
+ * through the operator function, setCompanyActive, also ends every session of
+ * the company and its outstanding password-reset and setup links, and removes
+ * its push devices, so after a reactivation everyone signs in again and a new
+ * link is needed: company-suspension-operator.test.ts.
  */
 import { FastifyInstance } from 'fastify';
 import { buildApp } from '../src/server';
@@ -195,7 +198,7 @@ describe('existing access tokens', () => {
     }
   });
 
-  it('reactivation restores access with the same token, and nothing was deleted', async () => {
+  it('the flag alone ends nothing: once cleared, the same token works again, and nothing was deleted', async () => {
     const users = await prisma.user.count({ where: { companyId: cid } });
     const projects = await prisma.project.count({ where: { companyId: cid } });
     await suspend();
@@ -233,7 +236,7 @@ describe('sign-in and refresh', () => {
     expect(wrong.body).not.toContain('suspended');
   });
 
-  it('a refresh token from before the suspension is refused, and works again after reactivation', async () => {
+  it('a refresh token is refused while the flag is set and not used up: it works once the flag is cleared', async () => {
     const first = await login(supervisor.email);
     expect(first.statusCode).toBe(200);
     const refreshToken = first.json().refreshToken as string;

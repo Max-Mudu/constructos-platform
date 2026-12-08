@@ -20,7 +20,8 @@
  *    prints it, the password or any token.
  *  - Running it again with the same details changes nothing and exits 0.
  *    --resend-setup-email then sends a fresh link if the administrator has
- *    not set a password yet (the previous link stops working).
+ *    not set a password yet (the previous link stops working), and refuses
+ *    while the company is suspended.
  *  - It refuses to create a company when any company already exists, unless
  *    --allow-existing-companies is given.
  *  - It always shows the target database as host:port/name (never the user,
@@ -45,11 +46,15 @@ import { env } from '../utils/env';
 import { isValidTimeZone } from '../utils/time-zone';
 import { generateToken, hashPassword, hashToken } from '../utils/hash';
 import { emailService } from '../services/email.service';
+import { COMPANY_LOCK_TX_OPTIONS, lockActiveCompany } from '../services/company.service';
 
 /** Same window as admin-created users' setup links (user.service). */
 export const SETUP_LINK_EXPIRES_MINUTES = 60;
 
 const AUDIT_SOURCE = 'create-first-company';
+
+const COMPANY_SUSPENDED_REFUSAL =
+  'The company is suspended: no link was sent. Reactivate the company first, then run this again.';
 
 export const EXIT = { OK: 0, REFUSED: 1, USAGE: 2, EMAIL_FAILED: 3 } as const;
 
@@ -267,7 +272,7 @@ async function findExisting(options: CliOptions, slug: string) {
     where:  { email: options.adminEmail },
     select: {
       id: true, role: true, isActive: true, lastLoginAt: true, companyId: true,
-      company: { select: { id: true, slug: true, name: true, currency: true, country: true, timezone: true } },
+      company: { select: { id: true, slug: true, name: true, currency: true, country: true, timezone: true, isActive: true } },
     },
   });
   const company = await prisma.company.findUnique({ where: { slug }, select: { id: true } });
@@ -287,6 +292,11 @@ export async function resendSetupLink(
 ): Promise<SetupLink> {
   return prisma.$transaction(async (tx) => {
     await lockOnboarding(tx);
+    // The company's share lock, as the API takes it before a setup link
+    // (lockActiveCompany): a suspension in progress is waited for, and one
+    // that starts later waits for this link and then ends it. Taken before
+    // the user's row lock, the order in which a suspension takes them.
+    if (!(await lockActiveCompany(tx, companyId))) throw new Refusal(COMPANY_SUSPENDED_REFUSAL);
     // Same row lock as the API's re-issue (user.service reissueSetupLink), so
     // the two serialise and only the later link works.
     await tx.$queryRaw`SELECT id FROM users WHERE id = ${userId} FOR UPDATE`;
@@ -326,7 +336,7 @@ export async function resendSetupLink(
       },
     });
     return link;
-  });
+  }, COMPANY_LOCK_TX_OPTIONS);
 }
 
 async function createCompanyAndAdmin(options: CliOptions, slug: string, appUrl: string) {
@@ -493,6 +503,8 @@ export async function runCreateFirstCompany(
       }
       io.out(`Already set up: company ${user.company.id} (${slug}) with administrator ${user.id}. Nothing was changed.`);
       if (!options.resendSetupEmail) return EXIT.OK;
+      // Checked again under the company's lock when the link is issued.
+      if (!user.company.isActive) throw new Refusal(COMPANY_SUSPENDED_REFUSAL);
       if (!deps.smtpConfigured) {
         throw new Refusal('--resend-setup-email: SMTP is not configured, so no link could be delivered. Nothing was changed.');
       }

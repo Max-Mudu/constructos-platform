@@ -1,8 +1,11 @@
 /**
  * Operator commercial administration (scripts/company-admin.ts): list,
  * subscription (with per-active-site pricing, recorded only), suspend /
- * reactivate (through setCompanyActive, which the API enforces), invite
- * another company admin and send them a new setup link.
+ * reactivate (through setCompanyActive, which the API enforces; a suspension
+ * ends the users' sessions, so they sign in again after the reactivation),
+ * invite another company admin (refused while the company is suspended, also
+ * when the suspension commits while the invitation waits for it) and send
+ * them a new setup link.
  * Same safety rules as create-first-company: the target database is shown
  * and must be confirmed, production needs --confirm-production, every change
  * writes an audit row naming the operator, and nothing secret is printed.
@@ -32,6 +35,20 @@ async function cli(argv: string[], o: object = {}, confirm = true) {
     [...argv, '--operator', 'ops-test', ...(confirm ? ['--confirm-database', TARGET] : [])],
     { out: (l) => lines.push(l), err: (l) => lines.push(`ERR ${l}`) }, deps(o));
   return { code, text: lines.join('\n') };
+}
+
+/** Whether another connection waits for a lock within timeoutMs. */
+async function lockWaitSeen(timeoutMs: number): Promise<boolean> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    const rows = await prisma.$queryRaw<unknown[]>`
+      SELECT 1 FROM pg_stat_activity
+      WHERE datname = current_database() AND wait_event_type = 'Lock' AND pid <> pg_backend_pid()
+    `;
+    if (rows.length > 0) return true;
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  }
+  return false;
 }
 
 beforeAll(async () => {
@@ -181,29 +198,36 @@ describe('subscription and list', () => {
 });
 
 describe('suspend and reactivate', () => {
-  it('changes the status once through setCompanyActive, which the API enforces at once, and says what is enforced', async () => {
+  it('changes the status once through setCompanyActive, which ends the sessions from before (also after the reactivation), and says what is enforced', async () => {
     const { company, admin } = await createTestCompany(app, 'ops-susp');
-    const me = () => app.inject({ method: 'GET', url: '/api/v1/auth/me', headers: { authorization: `Bearer ${admin.accessToken}` } });
-    expect((await me()).statusCode).toBe(200);
+    const me = (token: string) => app.inject({ method: 'GET', url: '/api/v1/auth/me', headers: { authorization: `Bearer ${token}` } });
+    const signIn = () => app.inject({ method: 'POST', url: '/api/v1/auth/login', payload: { email: admin.email, password: 'TestPass1' } });
+    expect((await me(admin.accessToken)).statusCode).toBe(200);
 
     const s = await cli(['suspend', '--company', 'ops-susp', '--reason', 'Unpaid since November']);
     expect(s.code).toBe(EXIT.OK);
     expect(s.text).toContain(
-      'ops-susp is now suspended. Its users can no longer sign in, use the API or use setup and password-reset links, ' +
-      'and no push notifications are sent to them; open live-update streams close within about 25 seconds. ' +
-      'Its data is kept: reactivate gives the access back.');
+      "ops-susp is now suspended. Its users' open sessions, outstanding setup and password-reset links and registered " +
+      'push devices have ended; they can no longer sign in or use the API, and no push notifications are sent to them. ' +
+      'Open live-update streams close within about 25 seconds. Its data is kept: after reactivate, its users sign in again.');
     expect((await prisma.company.findUniqueOrThrow({ where: { id: company.id } })).isActive).toBe(false);
-    const refused = await me();
-    expect([refused.statusCode, refused.json().code]).toEqual([403, 'COMPANY_SUSPENDED']);
+    // The admin's session from before the suspension has ended; signing in is refused while suspended.
+    expect((await me(admin.accessToken)).statusCode).toBe(401);
+    const suspendedSignIn = await signIn();
+    expect([suspendedSignIn.statusCode, suspendedSignIn.json().code]).toEqual([403, 'COMPANY_SUSPENDED']);
     const again = await cli(['suspend', '--company', 'ops-susp', '--reason', 'again']);
     expect(again.code).toBe(EXIT.OK);
     expect(again.text).toContain('ops-susp is already suspended. Nothing was changed.');
 
     const back = await cli(['reactivate', '--company', 'ops-susp', '--reason', 'Paid']);
     expect(back.code).toBe(EXIT.OK);
-    expect(back.text).toContain('ops-susp is now active: its users have access again.');
+    expect(back.text).toContain('ops-susp is now active: its users sign in again to get access back.');
     expect((await prisma.company.findUniqueOrThrow({ where: { id: company.id } })).isActive).toBe(true);
-    expect((await me()).statusCode).toBe(200);
+    // The session from before stays ended; a new sign-in works.
+    expect((await me(admin.accessToken)).statusCode).toBe(401);
+    const fresh = await signIn();
+    expect(fresh.statusCode).toBe(200);
+    expect((await me(fresh.json().accessToken)).statusCode).toBe(200);
 
     const audits = await prisma.auditLog.findMany({ where: { companyId: company.id, entityType: 'company' }, orderBy: { createdAt: 'asc' } });
     expect(audits.map((a) => [a.userRole, (a.changesAfter as { event: string }).event])).toEqual([
@@ -227,6 +251,27 @@ describe('suspend and reactivate', () => {
 });
 
 describe('invite-admin', () => {
+  it('an invitation that waits for a suspension in progress is refused, and adds no administrator or link', async () => {
+    const { company } = await createTestCompany(app, 'ops-inv-wait');
+    const tokens = await prisma.passwordResetToken.count();
+    let invite: ReturnType<typeof cli> | undefined;
+    let waited = false;
+    // Stands in for a suspension in progress: it holds the company's row and commits it suspended.
+    await prisma.$transaction(async (tx) => {
+      await tx.$executeRaw`UPDATE companies SET "isActive" = false WHERE id = ${company.id}`;
+      invite = cli(['invite-admin', '--company', 'ops-inv-wait', '--email', 'waiting@ops.test', '--first-name', 'Wai', '--last-name', 'Ting']);
+      waited = await lockWaitSeen(3_000);
+    }, { timeout: 15_000 });
+    const res = await invite!;
+    expect(res.code).toBe(EXIT.REFUSED);
+    expect(res.text).toContain('ops-inv-wait is suspended, so a setup link could not be used.');
+    expect(sent).toHaveLength(0);
+    expect(await prisma.user.count({ where: { email: 'waiting@ops.test' } })).toBe(0);
+    expect(await prisma.passwordResetToken.count()).toBe(tokens);
+    // Refused under the company's lock: the command waited for it.
+    expect(waited).toBe(true);
+  });
+
   it('adds a company admin who sets a password through the setup link; never prints the link', async () => {
     const { company } = await createTestCompany(app, 'ops-inv');
     const res = await cli(['invite-admin', '--company', 'ops-inv', '--email', 'second@ops.test', '--first-name', 'Sam', '--last-name', 'Second']);

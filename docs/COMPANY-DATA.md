@@ -68,7 +68,7 @@ Who may ask for a deletion, and how the request is checked: **OWNER DECISION**. 
    ```sh
    company-admin suspend --company <slug> --reason "Deletion requested on <date>"
    ```
-   From then on the company's users can no longer sign in, use the API or use setup and password-reset links, and no push notifications are sent to them; open live-update streams close within about 25 seconds. Nothing is deleted by this step: `reactivate` gives the access back.
+   This ends the company's users' open sessions, their outstanding setup and password-reset links and their registered push devices. From then on they can no longer sign in or use the API, and no push notifications are sent to them; open live-update streams close within about 25 seconds. No data is deleted by this step: after `reactivate`, the users sign in again (and ask for a new setup or reset link if they need one).
 2. Take a database backup now ([BACKUP-RESTORE.md](BACKUP-RESTORE.md) §5, step 8) and note its name, for example `daily/<stamp>`.
 3. Check, then delete. `--confirm-delete` must repeat the slug; `--backup-reference` is the backup's name and goes into the audit row.
    ```sh
