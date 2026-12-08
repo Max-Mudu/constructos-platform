@@ -65,10 +65,14 @@ printf 'subjectAltName=DNS:%s\n' "$DB_HOST" > pgtls/san.ext
 openssl x509 -req -in pgtls/server.csr -CA pgtls/ca.crt -CAkey pgtls/ca.key -CAcreateserial -days 2 -extfile pgtls/san.ext -out pgtls/server.crt 2>/dev/null
 chmod 0644 pgtls/server.crt pgtls/server.key
 echo "127.0.0.1 $DB_HOST" | sudo tee -a /etc/hosts > /dev/null
+# The image trusts every local TCP connection by default. Here, as on the
+# provider, TCP needs TLS and a password; only the container's own socket is trusted.
+docker pull --quiet postgres:16-alpine > /dev/null
 docker run -d --name setup-pg --network host -e PGPORT=25060 -e POSTGRES_PASSWORD="$(openssl rand -hex 16)" \
   -v "$WORK/pgtls:/tls:ro" --entrypoint sh postgres:16-alpine -c \
   'install -o postgres -m 600 /tls/server.key /tmp/k && install -o postgres -m 644 /tls/server.crt /tmp/c &&
-   exec docker-entrypoint.sh postgres -c listen_addresses=127.0.0.1 -c ssl=on -c ssl_cert_file=/tmp/c -c ssl_key_file=/tmp/k' > /dev/null
+   printf "local all all trust\nhostssl all all 127.0.0.1/32 scram-sha-256\n" > /tmp/hba && chmod 644 /tmp/hba &&
+   exec docker-entrypoint.sh postgres -c listen_addresses=127.0.0.1 -c ssl=on -c ssl_cert_file=/tmp/c -c ssl_key_file=/tmp/k -c hba_file=/tmp/hba' > /dev/null
 trap 'docker rm -f setup-pg > /dev/null 2>&1 || true' EXIT
 for _ in $(seq 90); do
   if docker exec setup-pg pg_isready -q -h 127.0.0.1; then break; fi
@@ -183,9 +187,16 @@ for t in db files check; do
 done
 
 # ── The roles sign in with the generated passwords ───────────────────────────
+# Controls first: the test database refuses a wrong password and a connection without TLS.
+if login doadmin "wrong-$DOADMIN_PASSWORD" > /dev/null 2>&1; then bad "control: a wrong password was accepted"; fi
+if PGPASSWORD="$DOADMIN_PASSWORD" psql -X -w "host=$DB_HOST port=25060 dbname=constructos user=doadmin sslmode=disable" -c 'SELECT 1' > /dev/null 2>&1; then
+  bad "control: a connection without TLS was accepted"
+fi
+equals "control: doadmin signs in with its password" "$(login doadmin "$DOADMIN_PASSWORD")" doadmin
+pass "controls: a wrong password and a connection without TLS are refused"
 equals "cos_app signs in with the password in api.env" "$(login cos_app "$COS_PW")" cos_app
-if login cos_app "wrong-$COS_PW" > /dev/null 2>&1; then bad "control: a wrong password was accepted"; fi
-pass "control: a wrong password is refused"
+if login cos_app "wrong-$COS_PW" > /dev/null 2>&1; then bad "a wrong cos_app password was accepted"; fi
+pass "a wrong cos_app password is refused"
 equals "constructos_backup signs in with the password in pgpass" "$(login constructos_backup "$BACKUP_PW")" constructos_backup
 equals "the backup account signs in through its own files, read-only" \
   "$(as_backup "SELECT current_user || ' ' || current_setting('default_transaction_read_only')")" "constructos_backup on"
