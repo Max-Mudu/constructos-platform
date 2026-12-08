@@ -6,10 +6,33 @@
 # them" and comes first in the screen tree, and Maestro tapped it for both
 # "below" alone and "below" with index 1 (run 47937039724). Only the dialog's
 # button lies both below "Delete them" and above "Cancel".
+#
+# Create Entry (run 47969932576, first attempt, here and in flow 21b): UIKit
+# delivered the tap on the button, but the app sent no request and showed no
+# alert, and the form stayed open; flow 19b's identical tap in the same job
+# worked, and so did both flows on the re-run. Cause not established. As in
+# flow 09b, the flow records it (screenshot 20b-tap-retry-1-*) and taps once
+# more (20b-tap-retry-2-* if that saved the entry); smoke.sh prints a
+# "TAP RETRY 20b" line either way, so a retry never passes unnoticed. An
+# answer the app did show (an error, for example) is never retried.
 appId: com.constructos.app
 ---
 - assertVisible: "New Labour Entry"
 - tapOn: "Create Entry"
+- extendedWaitUntil:
+    visible: "(Saved Offline|Error|Validation|Not saved)"
+    timeout: 20000
+    optional: true
+- runFlow:
+    when:
+      notVisible: "(Saved Offline|Error|Validation|Not saved)"
+    commands:
+      - takeScreenshot: 20b-tap-retry-1-first-tap-not-acted-on
+      - tapOn: "Create Entry"
+      - extendedWaitUntil:
+          visible: "Saved Offline"
+          timeout: 45000
+      - takeScreenshot: 20b-tap-retry-2-retry-saved-offline
 - extendedWaitUntil:
     visible: "Saved Offline"
     timeout: 45000

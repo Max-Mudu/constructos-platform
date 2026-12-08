@@ -120,6 +120,26 @@ report_tab_retry() {
   fi
 }
 
+# The same documented single retry for a tap in flows 20b and 21b (Create
+# Entry) and 21d (Retry); see those flows. report_tap_retry <flow> <button>
+# <what the first tap should have done> prints nothing for a flow that did
+# not run.
+report_tap_retry() {
+  local flow="$1" button="$2" effect="$3" id first second
+  id="${flow%%-*}"
+  [ -d "$OUT/maestro/$flow" ] || return 0
+  first="$(find "$OUT" -name "$id-tap-retry-1-*.png" 2>/dev/null | head -n 1)"
+  second="$(find "$OUT" -name "$id-tap-retry-2-*.png" 2>/dev/null | head -n 1)"
+  if [ -z "$first" ]; then
+    echo "TAP RETRY $id: not needed (the first tap on $button $effect)"
+  elif [ -n "$second" ]; then
+    echo "TAP RETRY $id: NEEDED - the first tap on $button had not $effect in time; after one more tap it had"
+    echo "::warning::Flow $id needed its documented retry of the tap on $button (the first tap had not $effect in time; the retry worked)"
+  else
+    echo "TAP RETRY $id: NEEDED - the first tap on $button had not $effect in time, and one more tap did not help"
+  fi
+}
+
 # check <name> <command ...>: an API-side check; a failure fails the step.
 check() {
   local name="$1"
@@ -629,12 +649,14 @@ offline_owner_flows() {
 
   if check queue-worker ci worker-add --first Zawadi --last Queue --trade Painter \
      && run_flow 20a-two-users-prepare && outage_flow 20b-restart-logout-offline; then
+    report_tap_retry 20b-restart-logout-offline "Create Entry" "got an answer from the app"
     run_flow 20c-second-user
     # Longer than the app's 30 s automatic sync.
     check second-user-sends-nothing ci worker-labour --first Zawadi --expect 0 --hold 45
     run_flow 20d-owner-returns
     check owner-entry-once ci worker-labour --first Zawadi --expect 1 --hold 45 --by-supervisor yes
   else
+    report_tap_retry 20b-restart-logout-offline "Create Entry" "got an answer from the app"
     skip_flow 20c-second-user "no offline entry was kept"
     skip_flow 20d-owner-returns "no offline entry was kept"
   fi
@@ -648,15 +670,18 @@ pay_period_flows() {
      && run_flow 21a-period-prepare \
      && check period-close ci pay-period --action close --through "$ENTRY_DATE" \
      && outage_flow 21b-period-queue; then
+    report_tap_retry 21b-period-queue "Create Entry" "got an answer from the app"
     run_flow 21c-period-rejected
     check period-nothing-saved ci worker-labour --first Neema --expect 0
     if check period-reopen ci pay-period --action reopen --through none; then
       run_flow 21d-period-reopened
+      report_tap_retry 21d-period-reopened "Retry" "cleared the failed entry"
       check period-saved-once ci worker-labour --first Neema --expect 1 --hold 15 --by-supervisor yes
     else
       skip_flow 21d-period-reopened "the period could not be reopened"
     fi
   else
+    report_tap_retry 21b-period-queue "Create Entry" "got an answer from the app"
     skip_flow 21c-period-rejected "the late entry could not be prepared"
     skip_flow 21d-period-reopened "the late entry could not be prepared"
   fi
