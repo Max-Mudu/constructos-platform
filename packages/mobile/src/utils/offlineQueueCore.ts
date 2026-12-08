@@ -473,7 +473,8 @@ export function describeEntry(entry: QueueEntry): string {
   switch (entry.type) {
     case 'labour_create':     return `Labour entry · ${str(d['date'])} · ${str(d['hoursWorked'])}h`;
     case 'attendance_create': return `Attendance · ${str(d['date'])} · ${str(d['status'])}`;
-    case 'attendance_self':   return `Check-in · ${entry.createdAt.slice(0, 10)}`;
+    // The day on the phone's calendar, as the stale-day check uses (not the UTC day).
+    case 'attendance_self':   return `Check-in · ${localDay(Date.parse(entry.createdAt))}`;
   }
 }
 

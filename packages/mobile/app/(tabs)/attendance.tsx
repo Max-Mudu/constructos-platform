@@ -10,6 +10,7 @@ import {
   KeyboardAvoidingView, Platform,
 } from 'react-native';
 import { useAuthStore } from '../../src/store/auth.store';
+import { businessToday } from '../../src/utils/businessDate';
 import { attendanceApi } from '../../src/api/attendance';
 import { projectsApi } from '../../src/api/projects';
 import { workersApi } from '../../src/api/workers';
@@ -336,7 +337,7 @@ function MarkAttendanceModal({
       return;
     }
     setSaving(true);
-    const today = new Date().toISOString().split('T')[0]!;
+    const today = businessToday();
     const data = {
       workerId,
       date:       today,
