@@ -74,12 +74,16 @@ export interface AuthUser {
   defaultSiteId: string | null;
 }
 
+// "deleted" and "deleted-..." are left to the tombstones of deleted companies
+// (slug deleted-<id>, company-data.service.ts): such a slug gets "company-" in
+// front, so no new company holds a tombstone's slug before its deletion.
 function slugify(name: string): string {
-  return name
+  const slug = name
     .toLowerCase()
     .replace(/[^a-z0-9]+/g, '-')
     .replace(/(^-|-$)/g, '')
     .substring(0, 60);
+  return /^deleted(-|$)/.test(slug) ? `company-${slug}`.substring(0, 60).replace(/-$/, '') : slug;
 }
 
 async function generateUniqueSlug(name: string): Promise<string> {
