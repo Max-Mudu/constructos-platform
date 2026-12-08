@@ -1,0 +1,26 @@
+# App Store screenshots, part 2 of 4, API stopped: the labour entry is saved
+# on the phone and the Labour screen shows it waiting to sync. The tap on
+# Create Entry is retried once, as in flow 20b, if the app showed nothing.
+appId: com.constructos.app
+---
+- assertVisible: "New Labour Entry"
+- tapOn: "Create Entry"
+- extendedWaitUntil:
+    visible: "(Saved Offline|Error|Validation|Not saved)"
+    timeout: 20000
+    optional: true
+- runFlow:
+    when:
+      notVisible: "(Saved Offline|Error|Validation|Not saved)"
+    commands:
+      - takeScreenshot: shots-tap-retry
+      - tapOn: "Create Entry"
+- extendedWaitUntil:
+    visible: "Saved Offline"
+    timeout: 45000
+- tapOn: "OK"
+- extendedWaitUntil:
+    visible: "1 entry waiting to sync"
+    timeout: 15000
+- waitForAnimationToEnd
+- takeScreenshot: shot-04-offline-waiting

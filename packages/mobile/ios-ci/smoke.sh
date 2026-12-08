@@ -61,10 +61,11 @@ known_issues=""
 
 maestro_run() {
   maestro --device "$SIM_UDID" test \
-    --debug-output "$OUT/maestro/$1" --flatten-debug-output \
+    --debug-output "$OUT/maestro/$1${PASS_SUFFIX:-}" --flatten-debug-output \
     -e SMOKE_EMAIL="$SMOKE_EMAIL" -e SMOKE_PASSWORD="$SMOKE_PASSWORD" \
     -e PM_EMAIL="${PM_EMAIL:-}" -e SUP_EMAIL="${SUP_EMAIL:-}" \
     -e NEW_PASSWORD="${NEW_PASSWORD:-}" -e ENTRY_DATE="${ENTRY_DATE:-}" \
+    -e SHOT_WRITE="${SHOT_WRITE:-}" -e SHOT_WORKER="${SHOT_WORKER:-}" \
     "$HERE/maestro/$1.yaml"
 }
 
@@ -90,8 +91,8 @@ run_flow() {
       failed="$failed $flow"
     fi
     runner_snapshot "after $flow did not pass"
-    xcrun simctl io "$SIM_UDID" screenshot "$OUT/screenshots/$flow-at-failure.png" || true
-    maestro --device "$SIM_UDID" hierarchy > "$OUT/maestro/$flow-hierarchy-at-failure.json" 2>/dev/null || true
+    xcrun simctl io "$SIM_UDID" screenshot "$OUT/screenshots/$flow${PASS_SUFFIX:-}-at-failure.png" || true
+    maestro --device "$SIM_UDID" hierarchy > "$OUT/maestro/$flow${PASS_SUFFIX:-}-hierarchy-at-failure.json" 2>/dev/null || true
   fi
   echo "::endgroup::"
   return "$rc"
@@ -791,6 +792,128 @@ sessions_suite() {
   echo "::endgroup::"
 }
 
+# ── App Store screenshots (SUITE=screenshots) ────────────────────────────────
+# The demo seed's company (packages/api/prisma/seed.ts), on two simulators:
+# the iPhone 17 (Dynamic Island, medium display: 1206 x 2622, the size App
+# Store Connect requires) and an iPhone 17 Pro Max (large display). Flows 30
+# to 33; the shots are copied to app-store/<size>/ in the artifact.
+
+# Seeds the demo company into this runner's database and gives its project
+# manager and site supervisor this run's generated password.
+demo_seed() {
+  echo "::group::Demo seed"
+  if ( set -a; . "$RUNNER_TEMP/api.env"; set +a
+       cd "$API_REPO_ROOT/packages/api" || exit 1
+       npx --no-install tsx prisma/seed.ts > "$OUT/logs/demo-seed.log" 2>&1 || { tail -n 30 "$OUT/logs/demo-seed.log"; exit 1; }
+       node "$HERE/demo-accounts.mjs" "$API_REPO_ROOT/packages/api" ); then
+    echo "Demo seed: done ($(grep -c '' "$OUT/logs/demo-seed.log") log lines)"
+    echo "::endgroup::"
+  else
+    echo "::endgroup::"
+    echo "::error::The demo seed failed"
+    return 1
+  fi
+}
+
+# What App Store Connect and the export questions read from the build.
+build_facts() {
+  local ent
+  echo "::group::Build facts for the submission"
+  echo "ITSAppUsesNonExemptEncryption = $(/usr/libexec/PlistBuddy -c 'Print :ITSAppUsesNonExemptEncryption' "$APP_PATH/Info.plist" 2>&1)"
+  echo "UIBackgroundModes = $(/usr/libexec/PlistBuddy -c 'Print :UIBackgroundModes' "$APP_PATH/Info.plist" 2>&1 | tr -s ' \n' ' ')"
+  echo "UIRequiredDeviceCapabilities = $(/usr/libexec/PlistBuddy -c 'Print :UIRequiredDeviceCapabilities' "$APP_PATH/Info.plist" 2>&1 | tr -s ' \n' ' ')"
+  echo "UIDeviceFamily = $(/usr/libexec/PlistBuddy -c 'Print :UIDeviceFamily' "$APP_PATH/Info.plist" 2>&1 | tr -s ' \n' ' ')"
+  echo "--- usage descriptions"
+  plutil -p "$APP_PATH/Info.plist" | grep -E 'UsageDescription' || echo "(none)"
+  ent="$(find "$HERE/../ios" -maxdepth 2 -name '*.entitlements' | head -n 1)"
+  echo "--- entitlements file from expo prebuild: ${ent#"$HERE/../"}"
+  cat "$ent" 2>/dev/null || echo "(none)"
+  echo "--- privacy manifests in the app: $(find "$APP_PATH" -name PrivacyInfo.xcprivacy | wc -l | tr -d ' ')"
+  find "$APP_PATH" -name PrivacyInfo.xcprivacy | sed "s|^$APP_PATH/||"
+  echo "--- the app's own privacy manifest"
+  plutil -p "$APP_PATH/PrivacyInfo.xcprivacy" 2>/dev/null || echo "(none at the top level)"
+  echo "::endgroup::"
+}
+
+# 9:41, full battery and signal, as in Apple's own screenshots.
+clean_status_bar() {
+  xcrun simctl status_bar "$1" override --time "9:41" --dataNetwork wifi --wifiMode active --wifiBars 3 \
+    --cellularMode active --cellularBars 4 --batteryState charged --batteryLevel 100 \
+    || echo "::warning::Could not override the status bar on $1"
+}
+
+# shots_pass <size label> <write: yes|no> <worker for the offline entry>
+shots_pass() {
+  PASS_SUFFIX="-$1"; SHOT_WRITE="$2"; SHOT_WORKER="$3"
+  echo "Screenshots, $1 display, on $(xcrun simctl list devices | grep "$SIM_UDID" | sed 's/^ *//')"
+  clean_status_bar "$SIM_UDID"
+  fresh_install "screenshots $1: site supervisor"
+  if run_flow 30-shots-supervisor; then
+    outage_flow 31-shots-offline && run_flow 32-shots-synced
+  else
+    skip_flow 31-shots-offline "flow 30 did not pass ($1)"
+  fi
+  fresh_install "screenshots $1: project manager"
+  run_flow 33-shots-pm
+  PASS_SUFFIX=""
+}
+
+# Moves to a large-display iPhone on the same iOS runtime (the medium one is
+# shut down to free the runner).
+large_simulator() {
+  local pick
+  pick="$(xcrun simctl list devices available -j | python3 -c '
+import json, sys
+devices = json.load(sys.stdin)["devices"]
+current = sys.argv[1]
+runtime = next((rt for rt, ds in devices.items() if any(d["udid"] == current for d in ds)), None)
+for name in ("iPhone 17 Pro Max", "iPhone 16 Pro Max", "iPhone Air"):
+    for d in devices.get(runtime, []):
+        if d["name"] == name:
+            print(d["udid"] + "\t" + name)
+            sys.exit(0)
+' "$SIM_UDID")"
+  if [ -z "$pick" ]; then
+    echo "::warning::No large-display iPhone simulator on this runtime"
+    return 1
+  fi
+  echo "Large display: ${pick#*$'\t'}"
+  xcrun simctl shutdown "$SIM_UDID" || true
+  SIM_UDID="${pick%%$'\t'*}"
+  xcrun simctl boot "$SIM_UDID"
+  perl -e 'alarm shift; exec @ARGV' 600 xcrun simctl bootstatus "$SIM_UDID" -b 2>&1 | tail -n 2 || true
+  xcrun simctl install "$SIM_UDID" "$APP_PATH"
+}
+
+# Copies the shots to app-store/<size>/ and prints each one's size and alpha.
+collect_shots() {
+  local size f dest
+  for size in medium large; do
+    dest="$OUT/app-store/$size"; mkdir -p "$dest"
+    find "$OUT/maestro" -path "*-$size/*" -name 'shot-*.png' -exec cp {} "$dest/" ;
+    echo "--- app-store/$size"
+    for f in "$dest"/*.png; do
+      [ -e "$f" ] || { echo "(none)"; continue; }
+      echo "$(basename "$f"): $(sips -g pixelWidth -g pixelHeight -g hasAlpha "$f" | awk 'NR>1 {printf "%s=%s ", $1, $2}')"
+    done
+  done
+}
+
+store_screenshots() {
+  if ! demo_seed; then
+    failed="$failed demo-seed"
+    return
+  fi
+  build_facts
+  shots_pass medium yes "David Otieno"
+  if large_simulator; then
+    shots_pass large no "Grace Wanjiku"
+  else
+    failed="$failed large-simulator"
+  fi
+  collect_shots
+}
+
 # ── Run ───────────────────────────────────────────────────────────────────────
 
 echo "Suite: $SUITE (signing: ${SIGNING:-?}); runner clock $(now_iso), time zone offset $(date +%z), $(sysctl -n hw.ncpu) CPUs"
@@ -806,6 +929,8 @@ if [ "${SIGNING:-}" = "disabled" ]; then
   # unsigned build installs, launches and reaches the login screen.
   echo "::notice::Signing disabled: launch flow only. Sign-in needs the keychain entitlement an unsigned build does not have; the adhoc jobs cover it."
   regression_suite "01-launch"
+elif [ "$SUITE" = screenshots ]; then
+  store_screenshots
 elif [ "$SUITE" = offline ]; then
   regression_suite "01-launch"
   offline_suite

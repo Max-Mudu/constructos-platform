@@ -1,0 +1,24 @@
+# Records today's attendance for one demo worker (env WORKER, as listed in
+# the picker), with the status the form starts with. Same steps as flow 05.
+appId: com.constructos.app
+---
+- tapOn: ".*Mark Attendance.*"
+- extendedWaitUntil:
+    visible: "Select worker and status"
+    timeout: 15000
+- extendedWaitUntil:
+    visible: ".*${WORKER}.*"
+    timeout: 20000
+- tapOn: ".*${WORKER}.*"
+- extendedWaitUntil:
+    visible: "Change"
+    timeout: 10000
+- scrollUntilVisible:
+    element:
+      text: "Save Attendance"
+    direction: DOWN
+- tapOn: "Save Attendance"
+- extendedWaitUntil:
+    notVisible: "Select worker and status"
+    timeout: 30000
+- assertNotVisible: "Error"

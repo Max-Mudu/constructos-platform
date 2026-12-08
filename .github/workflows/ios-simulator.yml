@@ -64,17 +64,10 @@ jobs:
         #                   Locally", identity "-"): no certificate, team or profile.
         # suite: which flows smoke.sh runs. The operational flows have their
         # own job so that neither job comes near the 90-minute limit.
+        # Scratch branch for App Store screenshots: one job only (flows 30-33).
         include:
-          - signing: disabled
-            suite: launch
           - signing: adhoc
-            suite: regression
-          - signing: adhoc
-            suite: operations
-          - signing: adhoc
-            suite: sessions
-          - signing: adhoc
-            suite: offline
+            suite: screenshots
     defaults:
       run:
         shell: bash

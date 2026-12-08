@@ -1,0 +1,17 @@
+# App Store screenshots, part 3 of 4, API running again: the entry is sent
+# and the Labour screen lists it.
+appId: com.constructos.app
+---
+- runFlow:
+    when:
+      visible: "Sync now"
+    commands:
+      - tapOn: "Sync now"
+- extendedWaitUntil:
+    notVisible: ".*waiting to sync.*"
+    timeout: 90000
+- extendedWaitUntil:
+    visible: ".*${SHOT_WORKER}.*"
+    timeout: 30000
+- waitForAnimationToEnd
+- takeScreenshot: shot-05-labour

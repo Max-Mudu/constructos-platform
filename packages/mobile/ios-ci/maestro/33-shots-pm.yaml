@@ -1,0 +1,39 @@
+# App Store screenshots, part 4 of 4: the demo seed's project manager.
+# Dashboard (with today's attendance from flow 30), projects, labour cost
+# and reports.
+appId: com.constructos.app
+---
+- runFlow:
+    file: subflows/ensure-signed-in.yaml
+    env:
+      EMAIL: pm@demo.com
+      PASSWORD: ${SMOKE_PASSWORD}
+      TAB: "Dashboard, tab.*"
+- extendedWaitUntil:
+    visible: ".*Westlands Office Complex.*"
+    timeout: 30000
+- waitForAnimationToEnd
+- takeScreenshot: shot-01-dashboard
+
+- tapOn: "Projects, tab.*"
+- extendedWaitUntil:
+    visible: ".*Westlands Office Complex.*"
+    timeout: 30000
+- waitForAnimationToEnd
+- takeScreenshot: shot-07-projects
+
+- tapOn: "Labour, tab.*"
+- extendedWaitUntil:
+    visible: ".*${SHOT_WORKER}.*"
+    timeout: 30000
+    optional: true
+- waitForAnimationToEnd
+- takeScreenshot: shot-08-labour-cost
+
+- tapOn: "Reports, tab.*"
+- extendedWaitUntil:
+    visible: ".*Labour Report.*"
+    timeout: 30000
+    optional: true
+- waitForAnimationToEnd
+- takeScreenshot: shot-09-reports

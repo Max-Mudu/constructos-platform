@@ -1,0 +1,77 @@
+# App Store screenshots, part 1 of 4: the demo seed's site supervisor
+# (packages/api/prisma/seed.ts; smoke.sh gave the account this run's
+# password). My Day, attendance and the schedule, then a labour entry for
+# SHOT_WORKER is filled in; smoke.sh stops the API before flow 31 saves it.
+# SHOT_WRITE=yes records today's attendance for three demo workers (the
+# first screen size only; the second size shows the same records).
+appId: com.constructos.app
+---
+- runFlow:
+    file: subflows/ensure-signed-in.yaml
+    env:
+      EMAIL: supervisor@demo.com
+      PASSWORD: ${SMOKE_PASSWORD}
+      TAB: "Home, tab.*"
+- extendedWaitUntil:
+    visible: ".*Good .*, Site.*"
+    timeout: 20000
+- waitForAnimationToEnd
+- takeScreenshot: shot-02-my-day
+
+- tapOn: "Attendance, tab.*"
+- extendedWaitUntil:
+    visible: ".*Main Building Site.*"
+    timeout: 30000
+- runFlow:
+    when:
+      true: ${SHOT_WRITE == 'yes'}
+    file: subflows/shot-mark-present.yaml
+    env:
+      WORKER: "Peter Kamau"
+- runFlow:
+    when:
+      true: ${SHOT_WRITE == 'yes'}
+    file: subflows/shot-mark-present.yaml
+    env:
+      WORKER: "John Odhiambo"
+- runFlow:
+    when:
+      true: ${SHOT_WRITE == 'yes'}
+    file: subflows/shot-mark-present.yaml
+    env:
+      WORKER: "Samuel Njoroge"
+- extendedWaitUntil:
+    visible: "Crew Roster"
+    timeout: 20000
+- extendedWaitUntil:
+    visible: ".*Samuel Njoroge.*"
+    timeout: 20000
+- waitForAnimationToEnd
+- takeScreenshot: shot-03-attendance
+
+- tapOn: "Schedule, tab.*"
+- extendedWaitUntil:
+    visible: ".*Foundation & Ground Slab.*"
+    timeout: 30000
+    optional: true
+- waitForAnimationToEnd
+- takeScreenshot: shot-06-schedule
+
+- tapOn: "Labour, tab.*"
+- extendedWaitUntil:
+    visible: '\+ Add'
+    timeout: 30000
+- tapOn: '\+ Add'
+- extendedWaitUntil:
+    visible: "New Labour Entry"
+    timeout: 15000
+- scrollUntilVisible:
+    element:
+      text: '.*${SHOT_WORKER} \(.*\).*'
+    direction: DOWN
+- tapOn: '.*${SHOT_WORKER} \(.*\).*'
+- scrollUntilVisible:
+    element:
+      text: "Create Entry"
+    direction: DOWN
+- takeScreenshot: shots-labour-form
