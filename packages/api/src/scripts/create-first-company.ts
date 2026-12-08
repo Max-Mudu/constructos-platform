@@ -161,9 +161,13 @@ export function parseArgs(argv: string[]): { options: CliOptions } | { errors: s
   return { options: parsed.data };
 }
 
-/** Same slug rule as self-registration (auth.service). */
+/**
+ * Same slug rule as self-registration (auth.service), including "company-" in
+ * front of a slug that tombstones use ("deleted", "deleted-...").
+ */
 export function companySlug(name: string): string {
-  return name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/(^-|-$)/g, '').substring(0, 60);
+  const slug = name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/(^-|-$)/g, '').substring(0, 60);
+  return /^deleted(-|$)/.test(slug) ? `company-${slug}`.substring(0, 60).replace(/-$/, '') : slug;
 }
 
 /**

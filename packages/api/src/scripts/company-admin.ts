@@ -42,16 +42,19 @@
  *      id); pass it as --backup-reference. It is written to the audit row.
  *   3. Run `delete`. In one transaction it exports the company to --out,
  *      deletes its rows and leaves a tombstone (the company row without its
- *      name, inactive); then it deletes the company's stored files: every key
- *      the export lists and everything under the company's own storage
- *      prefixes. The audit log is always kept: the API's database role cannot
- *      remove audit rows. --retain financial keeps invoices, budgets, finance
+ *      name, inactive); right after, it deletes rows that requests added
+ *      while it ran (deleteLateRows); then it deletes the company's stored
+ *      files: every key the export lists (upload keys only in the upload
+ *      layout) and everything under the company's own storage prefixes. The
+ *      audit log is always kept: the API's database role cannot remove audit
+ *      rows. --retain financial keeps invoices, budgets, finance
  *      inflows and pay-period locks with every project and site (the users
  *      are then anonymised, not deleted, and the company keeps its name);
  *      `delete` run again on the tombstone's slug removes them.
  *   4. Exit code 4, or a run that stopped after the rows were deleted: run
  *      `delete-files` with the export's manifest until nothing is left.
- *   5. Store the export as the retention policy says, then delete it.
+ *   5. Encrypt the export as soon as the command has finished, store it as
+ *      the retention policy says, then delete it (docs/COMPANY-DATA.md).
  *
  * Safety: every command shows the target database (host:port/name only).
  * Every command but `list` needs --confirm-database repeating it, and
@@ -81,8 +84,8 @@ import {
 } from './create-first-company';
 import { setCompanyActive } from '../services/company.service';
 import {
-  CompanyActiveError, companyPrefixes, deleteCompanyData, DeleteResult, deleteStoredFiles, distinctFileCount,
-  exportCompanyData, FileStore, FileStores, newExportDir, RETENTION_OPTIONS, Retention,
+  causeOf, CompanyActiveError, companyPrefixes, deleteCompanyData, deleteLateRows, DeleteResult, deleteStoredFiles,
+  distinctFileCount, exportCompanyData, FileStore, FileStores, LateRowsResult, newExportDir, RETENTION_OPTIONS, Retention,
 } from '../services/company-data.service';
 import { getStorageDriver } from '../services/storage';
 import { legacyLocalUploadDriver } from '../services/upload.service';
@@ -497,12 +500,17 @@ async function fileStep(
         event: 'company_files_deleted', deleted: report.deleted, failed: report.failed.length,
         listed: report.listed, foundUnderPrefixes: report.found,
         failedKeys: report.failed.slice(0, 100).map((f) => f.key), unlistedPrefixes: report.unlisted.map((u) => u.prefix),
+        skipped: report.skipped.length, skippedKeys: report.skipped.slice(0, 100).map((s) => s.key),
         retry, operator: c.operator, source: SOURCE,
       },
     },
   });
   io.out(`Stored files deleted: ${report.deleted} of ${report.listed + report.found} (${report.listed} listed in the export, ` +
     `${report.found} more found under ${companyPrefixes(companyId).map((p) => p.prefix).join(' and ')}).`);
+  for (const s of report.skipped) {
+    io.err(`Not deleted: ${s.key} is not an upload key (uploads are photos/, documents/, drawings/ or instructions/ ` +
+      'and a random id), so it may not be this company\'s file. Check it by hand.');
+  }
   for (const f of report.failed) io.err(`Could not delete stored file ${f.key} (${f.store}: ${f.cause}).`);
   for (const u of report.unlisted) io.err(`Could not list ${u.prefix} (${u.cause}): what is under it is not deleted.`);
   if (report.failed.length > 0 || report.unlisted.length > 0) {
@@ -547,10 +555,39 @@ async function deleteCommand(o: Record<string, unknown>, c: Common, io: CliIo, d
   const total = Object.values(result.deleted).reduce((n, x) => n + x, 0);
   io.out(`Deleted ${total} rows of ${company.slug}${result.kept.length ? `; kept: ${result.kept.join(', ')}` : ''}` +
     `${result.anonymisedUsers ? `; ${result.anonymisedUsers} users anonymised` : ''}. A tombstone remains: company ${company.id}, slug deleted-${company.id}.`);
-  return fileStep(company.id, exported.files, exported.manifestPath, c, io, deps, false);
+
+  // Rows that requests added while it ran are not in its snapshot: deleted now.
+  let late: LateRowsResult = { deleted: {}, anonymisedUsers: 0, files: [] };
+  let lateLeft = false;
+  try {
+    late = await deleteLateRows(company.id, retain, {
+      operator: c.operator!, source: SOURCE, exportManifestSha256: exported.manifestSha256,
+    });
+    io.out(lateRowsText(late));
+  } catch (err) {
+    lateLeft = true;
+    io.err(`Rows added while the deletion ran could not be deleted (${causeOf(err)}). The deletion itself is complete. ` +
+      `To delete them, run delete again with --company deleted-${company.id} --confirm-delete deleted-${company.id} ` +
+      'and otherwise the same options.');
+  }
+  const code = await fileStep(company.id, [...exported.files, ...late.files], exported.manifestPath, c, io, deps, false);
+  return lateLeft && code === EXIT.OK ? EXIT.REFUSED : code;
 }
 
-/** Repeats the file step of a deletion, from the manifest that deletion recorded. */
+function lateRowsText(late: LateRowsResult): string {
+  const rows = Object.values(late.deleted).reduce((n, x) => n + x, 0);
+  if (rows === 0 && late.anonymisedUsers === 0) return 'Rows added while the deletion ran: none.';
+  const files = distinctFileCount(late.files);
+  return `Rows added while the deletion ran, deleted right after it: ${rows}` +
+    `${rows ? ` (${Object.entries(late.deleted).map(([table, n]) => `${table} ${n}`).join(', ')})` : ''}` +
+    `${late.anonymisedUsers ? `; ${late.anonymisedUsers} users anonymised` : ''}` +
+    `${files ? `; they name ${files} stored file${files === 1 ? '' : 's'}, deleted with the export's below` : ''}.`;
+}
+
+/**
+ * Repeats the file step of a deletion, from the manifest that deletion
+ * recorded and the files of rows added while it ran (deleteLateRows).
+ */
 async function deleteFilesCommand(o: Record<string, unknown>, c: Common, io: CliIo, deps: AdminDeps): Promise<number> {
   const company = await findCompany(o.company as string);
   if (o.confirmDelete !== company.slug) {
@@ -571,7 +608,10 @@ async function deleteFilesCommand(o: Record<string, unknown>, c: Common, io: Cli
   const recorded = await prisma.auditLog.findFirst({
     where: {
       companyId: company.id, entityType: 'company', action: 'delete',
-      changesAfter: { path: ['exportManifestSha256'], equals: sha256 },
+      AND: [
+        { changesAfter: { path: ['event'], equals: 'company_data_deleted' } },
+        { changesAfter: { path: ['exportManifestSha256'], equals: sha256 } },
+      ],
     },
     select: { id: true },
   });
@@ -586,8 +626,26 @@ async function deleteFilesCommand(o: Record<string, unknown>, c: Common, io: Cli
   if (manifest.company?.id !== company.id || files.length !== listed.length) {
     throw new Refusal(`${manifestPath} does not describe the stored files of ${company.slug}. Nothing was changed.`);
   }
+  // And the files of rows that were added while that deletion ran (recorded by deleteLateRows).
+  const late = await prisma.auditLog.findMany({
+    where: {
+      companyId: company.id, entityType: 'company', action: 'delete',
+      AND: [
+        { changesAfter: { path: ['event'], equals: 'company_late_rows_deleted' } },
+        { changesAfter: { path: ['exportManifestSha256'], equals: sha256 } },
+      ],
+    },
+    select: { changesAfter: true },
+  });
+  for (const row of late) {
+    const named = (row.changesAfter as { storedFiles?: Array<{ store?: unknown; key?: unknown }> } | null)?.storedFiles ?? [];
+    for (const f of named) {
+      if ((f.store === 'uploads' || f.store === 'storage') && typeof f.key === 'string' && f.key !== '') files.push({ store: f.store, key: f.key });
+    }
+  }
   if (c.dryRun) {
-    io.out(`Dry run: would delete the ${distinctFileCount(files)} stored files the manifest lists and everything under ` +
+    io.out(`Dry run: would delete the ${distinctFileCount(files)} stored files the manifest lists` +
+      `${late.length ? ' (with those of rows added while the deletion ran)' : ''} and everything under ` +
       `${companyPrefixes(company.id).map((p) => p.prefix).join(' and ')}. Nothing was written.`);
     return EXIT.OK;
   }

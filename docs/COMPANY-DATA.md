@@ -6,11 +6,14 @@ Operator procedure for one customer company's data. There are no screens for it:
 
 It runs in a one-off container of the current API release: the same image, settings, database role (`cos_app`) and limits as the API ([VPS-DEPLOYMENT.md](VPS-DEPLOYMENT.md)), plus one directory of the server for exports. Exports never go to `/tmp`: in the container it is memory, counted against the container's memory limit, and gone when the container ends.
 
-Once per server, create the export directory. The API image runs as user `node` (uid 1000); only that user and root can open the directory:
+Once per server, create the export directory. The API image runs as user `node` (uid 1000), so the directory belongs to uid 1000; with mode 0700 only uid 1000 and root can open it:
 
 ```sh
 sudo install -d -m 0700 -o 1000 -g 1000 /var/lib/constructos/exports
+getent passwd 1000
 ```
+
+On the server, uid 1000 is the first account created after root. `bootstrap-vps.sh` creates `deploy` without choosing a uid, so on a server that had only root before it ([VPS-DEPLOYMENT.md](VPS-DEPLOYMENT.md), "Server set-up"), `getent passwd 1000` shows `deploy`. That is a login account (SSH key only): unencrypted exports can be read by root and by `deploy`, that is by whoever holds the root or the deploy SSH key (as a member of `docker`, `deploy` can become root anyway). If it shows another account (some images create one, for example `ubuntu`), that account can read them too. So an export stays unencrypted only until the command has finished (below).
 
 In each shell session, as the `deploy` user, define `company-admin`:
 
@@ -27,19 +30,22 @@ Inside the container the directory is `/exports`: pass `--out /exports`. A file 
 
 Every command prints the target database (`host:port/name`). Every command except `list` also needs `--operator <your name>` (written to the audit log) and `--confirm-database <the target as printed>`; in production every command needs `--confirm-production`. They are left out of the examples. `--dry-run` checks the request and writes nothing. Find the company's slug and id with `company-admin list`.
 
-Export and deletion each run in one database transaction that reads, and for a deletion deletes, every row of the company. For a large company this takes minutes; the command allows up to 30. The application keeps working meanwhile.
+Export and deletion each run in one database transaction that reads, and for a deletion deletes, every row of the company. For a large company this takes minutes; the command allows up to 30. The application keeps working meanwhile: a deletion does not hold up requests that add rows naming the company, such as the audit rows of its users' sign-in attempts.
 
 ### Protecting an export
 
-An export holds personal data (names, email addresses, phone numbers, wages). Encrypt it with [age](https://age-encryption.org) (Ubuntu package `age`), as the backups are, to the owner's public key, and remove the unencrypted copy. Keep the owner's public key or keys (`age1...`, one per line) in `/etc/constructos/export-recipients.txt`; the public half of the backup key ([BACKUP-RESTORE.md](BACKUP-RESTORE.md) §5, step 3) will do. The private key is never on the server. As root, with the directory name the command printed:
+An export holds personal data (names, email addresses, phone numbers, wages). As soon as the command has finished, encrypt it with [age](https://age-encryption.org) (Ubuntu package `age`), as the backups are, to the owner's public key, and remove the unencrypted files as soon as the encrypted file is written and checked. Keep the owner's public key or keys (`age1...`, one per line) in `/etc/constructos/export-recipients.txt`; the public half of the backup key ([BACKUP-RESTORE.md](BACKUP-RESTORE.md) §5, step 3) will do. The private key is never on the server. As root, with the directory name the command printed:
 
 ```sh
 cd /var/lib/constructos/exports
-tar -cf - <slug>-<time> | age -R /etc/constructos/export-recipients.txt -o <slug>-<time>.tar.age
-rm -rf <slug>-<time>
+d=<slug>-<time>
+( set -o pipefail; tar -cf - "$d" | age -R /etc/constructos/export-recipients.txt -o "$d.tar.age" ) \
+  && [ "$(head -c 21 "$d.tar.age")" = 'age-encryption.org/v1' ] \
+  && find "$d" -type f ! -name manifest.json -delete \
+  && ls -la "$d" "$d.tar.age"
 ```
 
-After a deletion, do this only once the stored files are deleted (§2, step 4): until then the file step may need the export's `manifest.json`. Hand an export over only through a channel agreed with the customer, and delete working copies once it is handed over or stored.
+The unencrypted files are removed only when `tar` and `age` both succeeded and the new file starts like every age file. Only `manifest.json` stays: the company's id and slug, row counts and stored-file keys, none of the exported rows. After an export, and after a `delete` that exited 0, remove it now with `rm -r "$d"`; after a `delete` that exited 4, `delete-files` needs it (§2, step 4): remove it once that exits 0. Hand an export over only through a channel agreed with the customer, and delete working copies once it is handed over or stored.
 
 ## 1. Export
 
@@ -69,22 +75,24 @@ Who may ask for a deletion, and how the request is checked: **OWNER DECISION**. 
    company-admin delete --company <slug> --out /exports --backup-reference <backup name> --confirm-delete <slug> --dry-run
    company-admin delete --company <slug> --out /exports --backup-reference <backup name> --confirm-delete <slug>
    ```
-   In one transaction (all or nothing) it writes the export, deletes the company's rows and leaves a tombstone; its audit row records the export's manifest SHA-256. Then it deletes the stored files: every key the export lists, then everything under the company's own storage prefixes (below). It prints the export's directory and SHA-256, the rows deleted, the tombstone's company id and slug (`deleted-<id>`), and `Stored files deleted: <deleted> of <found>`.
+   In one transaction (all or nothing) it writes the export, deletes the company's rows and leaves a tombstone; its audit row records the export's manifest SHA-256. Right after, it deletes the company's rows that requests added while it ran, which that transaction could not see (with the company suspended there are few or none), and prints how many (`Rows added while the deletion ran: ...`); an audit row (`company_late_rows_deleted`) records them and the stored files they name. Audit rows added meanwhile, for example of sign-in attempts by the company's users, are kept with the rest of its audit log: the command's database role cannot delete audit rows, and the owner removes them with the others (§3). Then it deletes the stored files: every key the export lists (and those of the rows added meanwhile), then everything under the company's own storage prefixes (below). It prints the export's directory and SHA-256, the rows deleted, the tombstone's company id and slug (`deleted-<id>`), and `Stored files deleted: <deleted> of <found>`.
 
-   If it stops before the transaction commits, for example because the company's data changed meanwhile, nothing was deleted and `company-admin list` still shows the slug: remove the unfinished export directory and run `delete` again.
+   If it stops before the transaction commits, for example because the company's data changed meanwhile (a sign-in attempt by one of the company's users while it runs is enough), nothing was deleted and `company-admin list` still shows the slug: remove the unfinished export directory and run `delete` again. If only the rows added meanwhile could not be deleted, it says so and exits 1: run the same `delete` again, with `--company deleted-<id> --confirm-delete deleted-<id>` and otherwise the same options.
+
+   As soon as it has finished, protect the export (above).
 4. Exit code 4 means the rows are deleted but some stored files are not; each is printed with the cause (for example `AccessDenied`). The same applies when the run stopped after the rows were deleted (`company-admin list` shows `deleted-<id>`) without reporting the stored files. Fix the cause, then repeat the file step from the export's manifest until it exits 0:
    ```sh
    company-admin delete-files --company deleted-<id> --manifest /exports/<slug>-<time>/manifest.json --confirm-delete deleted-<id>
    ```
-   It accepts only the manifest that the deletion recorded (its SHA-256 must match the deletion's audit row), and only for a deleted company. Each run deletes every key the manifest lists and everything under the company's prefixes again, and writes an audit row (`company_files_deleted`) with the counts and the keys left.
-5. Protect the export (above) and store it as §3 says.
+   It accepts only the manifest that the deletion recorded (its SHA-256 must match the deletion's audit row), and only for a deleted company. Each run deletes every key the manifest lists, the keys that `company_late_rows_deleted` recorded for that deletion, and everything under the company's prefixes again, and writes an audit row (`company_files_deleted`) with the counts and the keys left. Then remove `manifest.json` (Protecting an export, above).
+5. Store the encrypted export as §3 says.
 6. Record the deletion in the **deletion register**, which is kept outside the database (§4 explains why): date and time, company id and former slug, who asked, operator, backup name, the export's SHA-256, whether `--retain financial` was used, and whether `delete-files` was needed.
 
 ### Where the stored files are
 
 | Files | Key | Deleted |
 |---|---|---|
-| Delivery photos and documents, drawing revisions, instruction attachments | `photos/`, `documents/`, `drawings/` or `instructions/` and a random id: no company in the key | by the keys that the company's rows name |
+| Delivery photos and documents, drawing revisions, instruction attachments | `photos/`, `documents/`, `drawings/` or `instructions/` and a random id: no company in the key | by the keys that the company's rows name, only keys of that form: any other key a row names (a worker's photo link can name any) is printed as `Not deleted: <key> ...`, recorded in the audit row and left for a check by hand |
 | Daily-report photos and PDFs | `daily-reports/<company id>/<report id>/...` | by key, then everything under `daily-reports/<company id>/`: also photos removed from a reopened report but kept for a finalised revision, and PDFs that no report row points at |
 | Logo | `companies/<company id>/...` (no screen sets one yet) | by key, then everything under `companies/<company id>/` |
 
@@ -95,8 +103,8 @@ With `STORAGE_DRIVER=s3`, all of them are in the application bucket, and the buc
 | | |
 |---|---|
 | Deleted | Every row of the company: users with their sessions, devices and reset links; projects, sites, workers, attendance, labour, deliveries, inventory, daily reports, drawings, instructions, schedules, budgets, invoices and payments, pay-period locks, notifications, suppliers and contractors; the subscription record. Then the stored files. |
-| Kept: tombstone | The company row: name replaced by "Deleted company", slug `deleted-<id>`, inactive, no country or logo. It is never reactivated: a `reactivate` is refused, also one that was already waiting while the deletion finished. |
-| Kept: audit log | Every audit row of the company, including the ones that record the deletion. They contain names, email addresses, IP addresses, device descriptions and the changes made. Their link to a deleted user is cleared. `cos_app` can add audit rows but never change or remove them; the database owner removes them at the end of their retention period (§3). |
+| Kept: tombstone | The company row: name replaced by "Deleted company", slug `deleted-<id>`, inactive, no country or logo. It is never reactivated: a `reactivate` is refused, also one that was already waiting while the deletion finished. No new company gets a slug that starts with `deleted-` (registration and `create-first-company` put `company-` in front), so that slug is always free for the tombstone. |
+| Kept: audit log | Every audit row of the company, including the ones that record the deletion and any written while it ran (for example of sign-in attempts). They contain names, email addresses, IP addresses, device descriptions and the changes made. Their link to a deleted user is cleared. `cos_app` can add audit rows but never change or remove them; the database owner removes them at the end of their retention period (§3). |
 | Kept with `--retain financial` | Invoices with their lines and payments; budgets with their lines, marketing and consultant cost entries and variation orders; finance inflows; pay-period locks (which pay periods were closed or reopened, by whom and why); and **every** project and site of the company, with their names, locations, addresses and GPS positions, whether or not a financial record names them. The users are anonymised ("Deleted user", an address at `deleted.invalid`, no phone, cannot sign in), not deleted. The company keeps its name. Everything else is deleted as above, including suppliers, contractors, deliveries and labour entries: a kept invoice's link to its supplier, contractor, delivery or labour entry is emptied (the vendor name written on the invoice stays). Whether this is the right set to keep is an **OWNER DECISION**. `--retain` accepts only `financial`. |
 | Not touched | Backups (§4), the export, and copies outside the system (the customer's own, sent emails). |
 
@@ -112,7 +120,7 @@ The periods are an owner and legal decision. Until they are set, keep everything
 | Deletion register | **OWNER DECISION** | |
 | Backups | [BACKUP-RESTORE.md](BACKUP-RESTORE.md) §8, to be agreed with this policy | `prune-backups.js` |
 
-Removing a deleted company's audit rows, as the owner role (the `MIGRATION_DATABASE_URL` connection) in psql. It deletes nothing unless the company is a tombstone:
+Removing a deleted company's audit rows, as the owner role (the `MIGRATION_DATABASE_URL` connection) in psql. It removes every audit row of the company, those written while the deletion ran included, and deletes nothing unless the company is a tombstone:
 
 ```sql
 BEGIN;

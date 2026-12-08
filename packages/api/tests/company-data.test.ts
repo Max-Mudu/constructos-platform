@@ -20,10 +20,22 @@
  *    under the company's own prefixes, the other company's objects stay; a
  *    driver failure is reported with exit code 4 and delete-files repeats the
  *    step from the manifest; financial records are kept only when asked, with
- *    exactly the links stated in docs/COMPANY-DATA.md, until a second run.
+ *    exactly the links stated in docs/COMPANY-DATA.md, until a second run;
+ *    from the upload store only keys in the upload layout are deleted, any
+ *    other key a row names is reported and left (one shared bucket here).
+ *  - while a deletion runs (paused at a row another transaction holds): a row
+ *    that names the company is not held up (an insert with a 2 s lock timeout
+ *    succeeds); rows added meanwhile that name only the company are deleted
+ *    right after it, with the files they name, and counted, while an audit
+ *    row added meanwhile is kept and the owner's purge selects it (when that
+ *    step fails, the command says what to run and exits 1); a sign-in
+ *    by one of its users is answered at once and stops the deletion with
+ *    nothing deleted, and a second run completes.
  *  - a deleted company is never reactivated: setCompanyActive refuses its
- *    tombstone, also for a reactivation that was waiting for the company row
- *    while the deletion committed.
+ *    tombstone, also for a reactivation that waited for the company row while
+ *    the deletion ran.
+ *  - no new company gets a slug that starts with deleted- (registration and
+ *    create-first-company), so a deletion always gets its tombstone slug.
  *  - pay_period_locks and company_subscriptions are SQL tables (no generated
  *    model): checked through SQL where the database has them.
  */
@@ -39,9 +51,11 @@ import {
   COMPANY_TABLES, CREDENTIAL_TABLES, csvCell, FILE_FIELDS, NOT_COMPANY_TABLES, NOT_FILE_FIELDS, SQL_MODELS, SQL_TABLES,
   keptTables,
 } from '../src/services/company-data.service';
+import * as companyData from '../src/services/company-data.service';
 import { MemoryStorageDriver } from '../src/services/storage/memory';
 import { LocalStorageDriver } from '../src/services/storage/local';
 import { EXIT, runCompanyAdmin } from '../src/scripts/company-admin';
+import { companySlug } from '../src/scripts/create-first-company';
 import { setCompanyActive } from '../src/services/company.service';
 import {
   clearDatabase, createTestCompany, createTestUser, createTestProject, createTestSite, createTestWorker,
@@ -219,7 +233,9 @@ async function world(slug: string) {
     instructionId: instruction.id, companyId: company.id, fileUrl: `/uploads/${attachment}`, fileKey: attachment,
     fileName: 'instruction.pdf', fileSizeBytes: 10, fileType: 'application/pdf', uploadedById: admin.id,
   } });
-  const drawingFile = (await prisma.drawingRevision.findUniqueOrThrow({ where: { id: revision.id }, select: { fileKey: true } })).fileKey;
+  // In the upload service's layout (the shared fixture's key is not), like every upload key here.
+  const drawingFile = uploadKey('drawings', 'pdf');
+  await prisma.drawingRevision.update({ where: { id: revision.id }, data: { fileKey: drawingFile, fileUrl: `/uploads/${drawingFile}` } });
   const report = await createTestDailyReport(company.id, project.id, site.id, admin.id);
   const reportDir = `daily-reports/${company.id}/${report.id}`;
   const reportPhoto = `${reportDir}/photos/${randomUUID()}.jpg`;
@@ -436,10 +452,10 @@ describe('export', () => {
 
 // ─── Deletion ────────────────────────────────────────────────────────────────
 
-describe('delete', () => {
-  const deleteArgs = (slug: string, extra: string[] = []) =>
-    ['delete', '--company', slug, '--out', out, '--backup-reference', 'pg-dump-2026-12-08', '--confirm-delete', slug, ...extra];
+const deleteArgs = (slug: string, extra: string[] = []) =>
+  ['delete', '--company', slug, '--out', out, '--backup-reference', 'pg-dump-2026-12-08', '--confirm-delete', slug, ...extra];
 
+describe('delete', () => {
   it('refuses without both confirmations, while active, and without a backup reference', async () => {
     const a = await world('del-guard');
     const before = await snapshot(a.company.id);
@@ -617,6 +633,38 @@ describe('delete', () => {
     expect(await local.storage.list(`daily-reports/${a.company.id}/`)).toEqual([]);
   });
 
+  it('deletes only upload keys in the upload layout; any other key a row names is reported and left', async () => {
+    // One bucket for uploads and daily reports, as with STORAGE_DRIVER=s3.
+    const bucket = new FakeStore();
+    const s = { uploads: bucket, storage: bucket };
+    const { company } = await createTestCompany(app, 'keys-a');
+    const other = await createTestCompany(app, 'keys-b');
+    const upload = `photos/${randomUUID()}.jpg`;
+    const othersPhoto = `daily-reports/${other.company.id}/${randomUUID()}/photos/${randomUUID()}.jpg`;
+    const notRandom = 'photos/not-a-random-id.jpg';
+    for (const [i, key] of [upload, othersPhoto, notRandom].entries()) {
+      await bucket.put(key, Buffer.from(key), { contentType: 'image/jpeg' });
+      // A worker photo is a link, /uploads/<key>, and no route checks what it names.
+      const worker = await createTestWorker(company.id, { firstName: `keys-${i}` });
+      await prisma.worker.update({ where: { id: worker.id }, data: { photoUrl: `/uploads/${key}` } });
+    }
+    await prisma.company.update({ where: { id: company.id }, data: { isActive: false } });
+
+    const res = await cli(deleteArgs('keys-a'), deps(s));
+    expect(res.code).toBe(EXIT.OK);
+    expect(res.text).toContain('Stored files deleted: 1 of 3 (3 listed in the export, 0 more found under');
+    expect(bucket.objects.has(upload)).toBe(false);
+    for (const key of [othersPhoto, notRandom]) {
+      expect(res.text).toContain(`ERR Not deleted: ${key} is not an upload key (uploads are photos/, documents/, drawings/ or instructions/ and a random id)`);
+      expect([key, bucket.objects.has(key)]).toEqual([key, true]);
+    }
+    const audit = await prisma.auditLog.findFirstOrThrow({
+      where: { companyId: company.id, changesAfter: { path: ['event'], equals: 'company_files_deleted' } },
+    });
+    expect(audit.changesAfter).toMatchObject({ deleted: 1, failed: 0, skipped: 2 });
+    expect([...(audit.changesAfter as { skippedKeys: string[] }).skippedKeys].sort()).toEqual([othersPhoto, notRandom].sort());
+  });
+
   it('keeps the financial records with every project and site when asked, emptying the links to what it deletes; a second run removes them', async () => {
     expect(keptTables([])).toEqual(['audit_logs']);
     expect(keptTables(['financial'])).toEqual(expect.arrayContaining(['audit_logs', 'pay_period_locks', 'invoices', 'budgets', 'users', 'projects', 'job_sites']));
@@ -702,15 +750,198 @@ describe('delete', () => {
   });
 });
 
-describe('a deleted company is never reactivated', () => {
-  const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
-  /** Sessions of this database waiting for a row lock (nothing else uses the test database meanwhile). */
-  async function rowLockWaits(): Promise<number> {
-    const [row] = await prisma.$queryRaw<Array<{ n: number }>>`
-      SELECT count(*)::int AS n FROM pg_locks l JOIN pg_stat_activity a ON a.pid = l.pid
-      WHERE a.datname = current_database() AND l.granted = false AND l.locktype IN ('transactionid', 'tuple')`;
-    return row?.n ?? 0;
+// ─── While a deletion runs ───────────────────────────────────────────────────
+
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+/** Sessions of this database waiting for a row lock (nothing else uses the test database meanwhile). */
+async function rowLockWaits(): Promise<number> {
+  const [row] = await prisma.$queryRaw<Array<{ n: number }>>`
+    SELECT count(*)::int AS n FROM pg_locks l JOIN pg_stat_activity a ON a.pid = l.pid
+    WHERE a.datname = current_database() AND l.granted = false AND l.locktype IN ('transactionid', 'tuple')`;
+  return row?.n ?? 0;
+}
+
+async function untilWaiting(n: number, what: string): Promise<void> {
+  const end = Date.now() + 8000;
+  while ((await rowLockWaits()) < n) {
+    if (Date.now() > end) throw new Error(`${what} never waited for a row lock`);
+    await sleep(10);
   }
+}
+
+/** `p` if it settles within `ms`, otherwise 'still waiting'. */
+const within = <T>(ms: number, p: Promise<T>): Promise<T | 'still waiting'> =>
+  Promise.race([p, sleep(ms).then(() => 'still waiting' as const)]);
+
+/**
+ * A suspended company (administrator, project manager, supplier) whose
+ * deletion stops at its supplier row, which another transaction holds (FOR
+ * SHARE) until release(). By then the deletion holds the company row and has
+ * exported and deleted every table before suppliers; no tombstone yet.
+ */
+async function pausedCompany(slug: string) {
+  const { company } = await createTestCompany(app, slug);
+  const pm = await createTestUser(app, company.id, 'project_manager', `${slug}-pm`);
+  const supplier = await createTestSupplier(company.id, { name: `${slug} supplier` });
+  await prisma.company.update({ where: { id: company.id }, data: { isActive: false } });
+  let release!: () => void;
+  const released = new Promise<void>((r) => { release = r; });
+  let held!: () => void;
+  const isHeld = new Promise<void>((r) => { held = r; });
+  const holder = prisma.$transaction(async (tx) => {
+    await tx.$queryRaw`SELECT 1 FROM "suppliers" WHERE "id" = ${supplier.id} FOR SHARE`;
+    held();
+    await released;
+  }, { timeout: 30000, maxWait: 10000 });
+  await isHeld;
+  return { company, pm, slug, tomb: `deleted-${company.id}`, release: async () => { release(); await holder; } };
+}
+
+const signIn = (email: string) =>
+  app.inject({ method: 'POST', url: '/api/v1/auth/login', payload: { email, password: 'TestPass1' } });
+
+describe('while a deletion runs', () => {
+  it('rows that name the company are not held up: an insert with a 2 s lock timeout succeeds while the deletion holds its row', async () => {
+    const p = await pausedCompany('run-lock');
+    const deletion = cli(deleteArgs(p.slug), deps(fakeStores()));
+    let tookMs = -1;
+    let added = '';
+    let error: unknown;
+    try {
+      await untilWaiting(1, 'the deletion');
+      const started = Date.now();
+      added = await prisma.$transaction(async (tx) => {
+        await tx.$executeRawUnsafe(`SET LOCAL lock_timeout = '2s'`);
+        // Like the audit row of a sign-in attempt, which names the company.
+        return (await tx.auditLog.create({ data: { companyId: p.company.id, action: 'login', entityType: 'auth' } })).id;
+      });
+      tookMs = Date.now() - started;
+    } catch (err) {
+      error = err;
+    } finally {
+      await p.release();
+    }
+    const res = await deletion;
+    if (error) throw error;
+    expect(tookMs).toBeLessThan(1500);
+    expect(res.code).toBe(EXIT.OK);
+    expect(await prisma.company.findUniqueOrThrow({ where: { id: p.company.id } })).toMatchObject({ slug: p.tomb, isActive: false });
+    // An audit row: kept with the company's audit log.
+    expect(await prisma.auditLog.findUnique({ where: { id: added } })).not.toBeNull();
+  });
+
+  it('rows added meanwhile that name only the company are deleted right after it, with the files they name, and counted', async () => {
+    const s = fakeStores();
+    const p = await pausedCompany('run-late');
+    const latePhoto = `photos/${randomUUID()}.jpg`;
+    await s.uploads.put(latePhoto, Buffer.from('jpg'), { contentType: 'image/jpeg' });
+    s.uploads.failing.add(latePhoto);  // refused at first: delete-files repeats it below
+    const deletion = cli(deleteArgs(p.slug), deps(s));
+    let lateAudit = '';
+    let error: unknown;
+    try {
+      await untilWaiting(1, 'the deletion');
+      // Not in the deletion's snapshot.
+      await createTestSupplier(p.company.id, { name: 'Late supplier' });
+      const worker = await createTestWorker(p.company.id, { firstName: 'Late' });
+      await prisma.worker.update({ where: { id: worker.id }, data: { photoUrl: `/uploads/${latePhoto}` } });
+      lateAudit = (await prisma.auditLog.create({ data: { companyId: p.company.id, action: 'login', entityType: 'auth' } })).id;
+    } catch (err) {
+      error = err;
+    } finally {
+      await p.release();
+    }
+    const res = await deletion;
+    if (error) throw error;
+
+    expect(res.text).toContain('Rows added while the deletion ran, deleted right after it: 2 (workers 1, suppliers 1); ' +
+      "they name 1 stored file, deleted with the export's below.");
+    expect(await prisma.supplier.count({ where: { companyId: p.company.id } })).toBe(0);
+    expect(await prisma.worker.count({ where: { companyId: p.company.id } })).toBe(0);
+    const manifestPath = path.join(exportDir(), 'manifest.json');
+    const late = await prisma.auditLog.findFirstOrThrow({
+      where: { companyId: p.company.id, changesAfter: { path: ['event'], equals: 'company_late_rows_deleted' } },
+    });
+    expect(late.changesAfter).toMatchObject({
+      deleted: { workers: 1, suppliers: 1 }, anonymisedUsers: 0, storedFiles: [{ store: 'uploads', key: latePhoto }],
+      operator: 'ops-test', exportManifestSha256: sha256Of(manifestPath),
+    });
+    // The audit row added meanwhile is kept: the command's role cannot delete audit rows. The owner's
+    // removal of a deleted company's audit rows (docs/COMPANY-DATA.md §3) selects it with the others.
+    const [purge] = await prisma.$queryRaw<Array<{ ids: string[] }>>`
+      SELECT array_agg(a."id") AS ids FROM "audit_logs" a JOIN "companies" c ON a."companyId" = c."id"
+      WHERE c."id" = ${p.company.id} AND c."slug" = 'deleted-' || c."id" AND NOT c."isActive"`;
+    expect(purge!.ids).toContain(lateAudit);
+
+    // The late photo was refused (exit 4); delete-files deletes it from the deletion's record.
+    expect(res.code).toBe(EXIT.FILES_LEFT);
+    expect(res.text).toContain(`ERR Could not delete stored file ${latePhoto} (uploads: AccessDenied).`);
+    s.uploads.failing.clear();
+    const again = await cli(['delete-files', '--company', p.tomb, '--manifest', manifestPath, '--confirm-delete', p.tomb], deps(s));
+    expect(again.code).toBe(EXIT.OK);
+    expect(s.uploads.objects.has(latePhoto)).toBe(false);
+  });
+
+  it('if those rows cannot be deleted, it says so and what to run, still deletes the stored files and exits 1', async () => {
+    const { company } = await createTestCompany(app, 'run-sweep');
+    await prisma.company.update({ where: { id: company.id }, data: { isActive: false } });
+    const tomb = `deleted-${company.id}`;
+    const sweep = jest.spyOn(companyData, 'deleteLateRows')
+      .mockRejectedValueOnce(Object.assign(new Error('conflict'), { code: 'P2034' }));
+    let res: { code: number; text: string };
+    try {
+      res = await cli(deleteArgs('run-sweep'), deps(fakeStores()));
+    } finally {
+      sweep.mockRestore();
+    }
+    expect(res.text).toContain('ERR Rows added while the deletion ran could not be deleted (P2034). The deletion itself is complete. ' +
+      `To delete them, run delete again with --company ${tomb} --confirm-delete ${tomb} and otherwise the same options.`);
+    expect(res.text).toContain('Stored files deleted: 0 of 0 (0 listed in the export');
+    expect(res.code).toBe(EXIT.REFUSED);
+    expect((await prisma.company.findUniqueOrThrow({ where: { id: company.id } })).slug).toBe(tomb);
+    // As it says.
+    const again = await cli(['delete', '--company', tomb, '--out', out, '--backup-reference', 'pg-dump-2026-12-08', '--confirm-delete', tomb], deps(fakeStores()));
+    expect(again.text).toContain('Rows added while the deletion ran: none.');
+    expect(again.code).toBe(EXIT.OK);
+  });
+
+  it('a sign-in by one of its users is answered at once; the deletion then stops with nothing deleted, and a second run completes', async () => {
+    const p = await pausedCompany('run-signin');
+    const deletion = cli(deleteArgs(p.slug), deps(fakeStores()));
+    let login: ReturnType<typeof signIn> | undefined;
+    let early: unknown;
+    let error: unknown;
+    try {
+      await untilWaiting(1, 'the deletion');
+      login = signIn(p.pm.email);
+      early = await within(2000, login);
+    } catch (err) {
+      error = err;
+    } finally {
+      await p.release();
+    }
+    const first = await deletion;
+    const answer = login && await login;
+    if (error) throw error;
+    // Answered while the deletion held the company row.
+    expect(early).not.toBe('still waiting');
+    expect(answer?.statusCode).toBe(403);
+    // Its audit row names the user, whom the deletion then deletes: rather than miss that row, the
+    // deletion stops, and nothing is deleted.
+    expect(first.code).toBe(EXIT.REFUSED);
+    expect(first.text).toContain('Refused: the data changed while this command ran (a write conflict)');
+    expect(await prisma.company.findUniqueOrThrow({ where: { id: p.company.id } })).toMatchObject({ slug: p.slug, isActive: false });
+    expect(await prisma.user.count({ where: { companyId: p.company.id } })).toBe(2);
+    expect(await prisma.supplier.count({ where: { companyId: p.company.id } })).toBe(1);
+    // Run again, as the command says.
+    const second = await cli(deleteArgs(p.slug), deps(fakeStores()));
+    expect(second.code).toBe(EXIT.OK);
+    expect(await prisma.user.count({ where: { companyId: p.company.id } })).toBe(0);
+  });
+});
+
+describe('a deleted company is never reactivated', () => {
   const suspended = async (slug: string) => {
     const { company } = await createTestCompany(app, slug);
     await prisma.company.update({ where: { id: company.id }, data: { isActive: false } });
@@ -731,44 +962,60 @@ describe('a deleted company is never reactivated', () => {
     expect(await prisma.auditLog.count({ where: { companyId: company.id } })).toBe(audits);
   });
 
-  it('a reactivation already waiting for the company row when the deletion commits is refused too', async () => {
-    const company = await suspended('react-race');
-    const tomb = `deleted-${company.id}`;
-    const audits = await prisma.auditLog.count({ where: { companyId: company.id } });
-
-    // Stands in for the deletion's transaction (deleteCompanyData): it holds the company row, turns it
-    // into the tombstone and commits only once the reactivation is waiting for that row.
-    let commit!: () => void;
-    const mayCommit = new Promise<void>((r) => { commit = r; });
-    let held!: () => void;
-    const isHeld = new Promise<void>((r) => { held = r; });
-    const deletion = prisma.$transaction(async (tx) => {
-      await tx.$queryRaw`SELECT "id" FROM "companies" WHERE "id" = ${company.id} FOR UPDATE`;
-      await tx.company.update({ where: { id: company.id }, data: { slug: tomb, name: 'Deleted company' } });
-      held();
-      await mayCommit;
-    }, { timeout: 30000, maxWait: 10000 });
+  it('a reactivation that waits for the company row while the deletion runs is refused when the deletion commits', async () => {
+    const p = await pausedCompany('react-race');
+    const deletion = cli(deleteArgs(p.slug), deps(fakeStores()));
+    let reactivation: Promise<{ code: number; text: string }> | undefined;
+    let error: unknown;
     try {
-      await isHeld;
-      // The command still finds the company by its old slug (the tombstone is not committed yet) and
-      // calls setCompanyActive, which waits for the row.
-      const reactivation = cli(['reactivate', '--company', 'react-race', '--reason', 'Paid'])
+      await untilWaiting(1, 'the deletion');
+      // The command still finds the company by its slug (no tombstone yet) and calls setCompanyActive,
+      // which waits for the row that the deletion holds.
+      reactivation = cli(['reactivate', '--company', p.slug, '--reason', 'Paid'])
         .catch((err: unknown) => ({ code: -1, text: String(err) }));
-      const end = Date.now() + 8000;
-      while ((await rowLockWaits()) < 1) {
-        if (Date.now() > end) throw new Error('the reactivation never waited for the company row');
-        await sleep(10);
-      }
-      commit();
-      await deletion;
-      const res = await reactivation;
-      expect(res.text).toContain('Refused: A deleted company cannot be reactivated. Nothing was changed.');
-      expect(res.code).toBe(EXIT.REFUSED);
+      await untilWaiting(2, 'the reactivation');
+    } catch (err) {
+      error = err;
     } finally {
-      commit();
-      await deletion.catch(() => undefined);
+      await p.release();
     }
-    expect(await prisma.company.findUniqueOrThrow({ where: { id: company.id } })).toMatchObject({ slug: tomb, isActive: false });
-    expect(await prisma.auditLog.count({ where: { companyId: company.id } })).toBe(audits);
+    const deleted = await deletion;
+    const res = reactivation && await reactivation;
+    if (error) throw error;
+    expect(deleted.code).toBe(EXIT.OK);
+    expect(res?.text).toContain('Refused: A deleted company cannot be reactivated. Nothing was changed.');
+    expect(res?.code).toBe(EXIT.REFUSED);
+    expect(await prisma.company.findUniqueOrThrow({ where: { id: p.company.id } })).toMatchObject({ slug: p.tomb, isActive: false });
+    expect(await prisma.auditLog.count({
+      where: { companyId: p.company.id, changesAfter: { path: ['event'], equals: 'company_reactivated' } },
+    })).toBe(0);
+  });
+});
+
+describe('tombstone slugs', () => {
+  it('no new company gets a slug that starts with deleted-, so a deletion always gets its tombstone slug', async () => {
+    const { company } = await createTestCompany(app, 'slug-a');
+    await prisma.company.update({ where: { id: company.id }, data: { isActive: false } });
+    const names = [`Deleted ${company.id}`, 'Deleted', 'deleted', `deleted-${company.id}`];
+    const slugs: string[] = [];
+    for (const [i, companyName] of names.entries()) {
+      const email = `owner-${i}@slug.test`;
+      const res = await app.inject({
+        method: 'POST', url: '/api/v1/auth/register',
+        payload: { email, password: 'SecurePass1', firstName: 'Owner', lastName: `Number ${i}`, companyName, currency: 'USD' },
+      });
+      expect([companyName, res.statusCode]).toEqual([companyName, 201]);
+      slugs.push((await prisma.user.findUniqueOrThrow({ where: { email }, select: { company: { select: { slug: true } } } })).company.slug);
+    }
+    expect(slugs).toEqual([`company-deleted-${company.id}`, 'company-deleted', 'company-deleted-1', `company-deleted-${company.id}-1`]);
+    // create-first-company: the same rule. Other slugs are unchanged.
+    for (const name of names) expect([name, companySlug(name).startsWith('deleted')]).toEqual([name, false]);
+    expect(companySlug(`Deleted ${company.id}`)).toBe(`company-deleted-${company.id}`);
+    expect(companySlug('Acme Deleted Builders')).toBe('acme-deleted-builders');
+    expect(companySlug('Deletedness Ltd')).toBe('deletedness-ltd');
+
+    const res = await cli(deleteArgs('slug-a'), deps(fakeStores()));
+    expect(res.code).toBe(EXIT.OK);
+    expect((await prisma.company.findUniqueOrThrow({ where: { id: company.id } })).slug).toBe(`deleted-${company.id}`);
   });
 });

@@ -19,13 +19,16 @@
  * Deletion: one REPEATABLE READ transaction that first writes the export, so
  * the export holds exactly the rows that are deleted and the stored-file keys
  * come from those rows; then it deletes table by table in COMPANY_TABLES
- * order, each limited to the company, leaves a tombstone and writes an audit
- * row with the export's manifest SHA-256. A row that another transaction
- * changes meanwhile, or adds under a row being deleted, makes the whole
- * deletion fail rather than be missed. The audit log is always kept: the
- * API's database role may add audit rows but never change or remove them
- * (deploy/db/grants.sql), and they record the deletion itself. The database
- * owner removes them when their retention period ends (docs/COMPANY-DATA.md).
+ * order, each limited to the company, writes an audit row with the export's
+ * manifest SHA-256 and leaves a tombstone. A row that another transaction
+ * changes meanwhile, or adds under a row being deleted (the audit row of a
+ * sign-in attempt names the user), makes the whole deletion fail rather than
+ * be missed. A row added meanwhile that names only the company is not in the
+ * transaction's snapshot: deleteLateRows deletes it right after the commit.
+ * The audit log is always kept: the API's database role may add audit rows
+ * but never change or remove them (deploy/db/grants.sql), and they record the
+ * deletion itself. The database owner removes them when their retention
+ * period ends (docs/COMPANY-DATA.md).
  * What else is kept:
  *  - by default nothing else: a tombstone remains, the company row with its
  *    name removed and inactive, plus the audit rows (their link to a deleted
@@ -42,7 +45,9 @@
  * the storage drivers, and every failure is counted, never swallowed: each key
  * the export lists, then everything under the company's own storage prefixes
  * (companyPrefixes). If that step does not finish, it is repeated from the
- * export's manifest ("delete-files").
+ * export's manifest ("delete-files"). From the upload store only keys in the
+ * upload service's layout are deleted (UPLOAD_KEY); any other key a row names
+ * is skipped and reported.
  */
 import { createWriteStream, WriteStream } from 'fs';
 import { mkdir } from 'fs/promises';
@@ -175,7 +180,8 @@ export const FILE_FIELDS: { model: Prisma.ModelName; field: string; store: FileS
   { model: 'DeliveryDocument',      field: 'fileKey',    store: 'uploads', kind: 'key' },
   { model: 'DrawingRevision',       field: 'fileKey',    store: 'uploads', kind: 'key' },
   { model: 'InstructionAttachment', field: 'fileKey',    store: 'uploads', kind: 'key' },
-  // No route stores a worker photo today; a link to an upload would name one.
+  // No route stores a worker photo today; a link to an upload would name one
+  // (deleted only when it is in the upload layout: UPLOAD_KEY).
   { model: 'Worker',                field: 'photoUrl',   store: 'uploads', kind: 'url' },
   { model: 'DailyReportPhoto',      field: 'fileKey',    store: 'storage', kind: 'key' },
   { model: 'DailyReport',           field: 'pdfFileKey', store: 'storage', kind: 'key' },
@@ -477,11 +483,68 @@ export function keptTables(retain: Retention[]): string[] {
 export const distinctFileCount = (files: { store: FileStore; key: string }[]): number =>
   new Set(files.map((f) => `${f.store}\u0000${f.key}`)).size;
 
+/** An anonymised user's email address ends with this. */
+const ANONYMISED_EMAIL_DOMAIN = '@deleted.invalid';
+
+/** The tables a deletion keeps, of those this database has, and the SQL tables it lacks. */
+async function keptHere(tx: Tx, retain: Retention[]): Promise<{ kept: string[]; absent: string[] }> {
+  const absent: string[] = [];
+  for (const { table } of SQL_TABLES) if (!(await tableExists(tx, table))) absent.push(table);
+  return { kept: keptTables(retain).filter((table) => !absent.includes(table)), absent };
+}
+
+/**
+ * Deletes the company's rows in every table that `kept` does not name,
+ * children first, then its users; when `kept` names the users, anonymises
+ * them instead (with `onlyNotAnonymised`, those not anonymised yet).
+ */
+async function removeRows(
+  tx: Tx, companyId: string, kept: string[], absent: string[], onlyNotAnonymised: boolean,
+): Promise<{ deleted: Record<string, number>; anonymisedUsers: number }> {
+  const deleted: Record<string, number> = {};
+  let anonymisedUsers = 0;
+  for (const { table } of SQL_TABLES) {
+    if (absent.includes(table) || kept.includes(table)) continue;
+    deleted[table] = await tx.$executeRawUnsafe(`DELETE FROM "${table}" WHERE "companyId" = $1`, companyId);
+  }
+  for (const spec of [...COMPANY_TABLES.slice(0, COMPANY_TABLES.findIndex((s) => s.model === 'User')), ...CREDENTIAL_TABLES]) {
+    if (kept.includes(spec.table)) continue;
+    deleted[spec.table] = (await delegate(tx, spec.model).deleteMany({ where: spec.where(companyId) })).count;
+  }
+  if (kept.includes('users')) {
+    // Financial records name these users: keep the rows, remove the person.
+    const users = await tx.user.findMany({
+      where: { companyId, ...(onlyNotAnonymised && { NOT: { email: { endsWith: ANONYMISED_EMAIL_DOMAIN } } }) },
+      select: { id: true },
+    });
+    for (const u of users) {
+      await tx.user.update({
+        where: { id: u.id },
+        data: {
+          email:          `deleted-${u.id}${ANONYMISED_EMAIL_DOMAIN}`,
+          firstName:      'Deleted',
+          lastName:       'user',
+          phone:          null,
+          passwordHash:   randomBytes(32).toString('hex'),
+          isActive:       false,
+          sessionVersion: { increment: 1 },
+          defaultProjectId: null,
+          defaultSiteId:    null,
+        },
+      });
+    }
+    anonymisedUsers = users.length;
+  } else {
+    deleted.users = (await tx.user.deleteMany({ where: { companyId } })).count;
+  }
+  return { deleted, anonymisedUsers };
+}
+
 /**
  * Exports the company into `dir` and deletes its data, in one transaction,
  * leaving a tombstone. Refuses (CompanyActiveError) unless the company is
- * suspended. The caller takes a backup first and deletes the stored files
- * after (deleteStoredFiles).
+ * suspended. The caller takes a backup first, then runs deleteLateRows and
+ * deletes the stored files (deleteStoredFiles).
  */
 export async function deleteCompanyData(
   companyId: string,
@@ -491,64 +554,21 @@ export async function deleteCompanyData(
 ): Promise<DeleteResult> {
   return prisma.$transaction(async (tx) => {
     await allowLongTransaction(tx);
-    // Locked until the commit, so the company cannot be reactivated while its
-    // data is deleted; a reactivation committed since this transaction began
-    // makes it fail.
+    // Held until the commit: setCompanyActive waits for it, so the company is
+    // not reactivated while its data is deleted, and a reactivation committed
+    // since this transaction began makes it fail. FOR NO KEY UPDATE rather
+    // than FOR UPDATE: a row added meanwhile that names the company (the audit
+    // row of a sign-in attempt) checks its foreign key with FOR KEY SHARE,
+    // which this does not block, so the API is not held up while this runs.
     const [company] = await tx.$queryRaw<Array<{ slug: string; isActive: boolean }>>`
-      SELECT "slug", "isActive" FROM "companies" WHERE "id" = ${companyId} FOR UPDATE`;
+      SELECT "slug", "isActive" FROM "companies" WHERE "id" = ${companyId} FOR NO KEY UPDATE`;
     if (!company) throw new Error('No such company');
     if (company.isActive) throw new CompanyActiveError();
 
     const exported = await writeExport(tx, companyId, company.slug, dir, { operator: audit.operator, purpose: 'deletion' });
+    const { kept, absent } = await keptHere(tx, retain);
+    const { deleted, anonymisedUsers } = await removeRows(tx, companyId, kept, absent, false);
 
-    const deleted: Record<string, number> = {};
-    let anonymisedUsers = 0;
-    const absent: string[] = [];
-    for (const { table } of SQL_TABLES) if (!(await tableExists(tx, table))) absent.push(table);
-    const kept = keptTables(retain).filter((table) => !absent.includes(table));
-    for (const { table } of SQL_TABLES) {
-      if (absent.includes(table) || kept.includes(table)) continue;
-      deleted[table] = await tx.$executeRawUnsafe(`DELETE FROM "${table}" WHERE "companyId" = $1`, companyId);
-    }
-    for (const spec of [...COMPANY_TABLES.slice(0, COMPANY_TABLES.findIndex((s) => s.model === 'User')), ...CREDENTIAL_TABLES]) {
-      if (kept.includes(spec.table)) continue;
-      deleted[spec.table] = (await delegate(tx, spec.model).deleteMany({ where: spec.where(companyId) })).count;
-    }
-    if (kept.includes('users')) {
-      // Financial records name these users: keep the rows, remove the person.
-      const users = await tx.user.findMany({ where: { companyId }, select: { id: true } });
-      for (const u of users) {
-        await tx.user.update({
-          where: { id: u.id },
-          data: {
-            email:          `deleted-${u.id}@deleted.invalid`,
-            firstName:      'Deleted',
-            lastName:       'user',
-            phone:          null,
-            passwordHash:   randomBytes(32).toString('hex'),
-            isActive:       false,
-            sessionVersion: { increment: 1 },
-            defaultProjectId: null,
-            defaultSiteId:    null,
-          },
-        });
-      }
-      anonymisedUsers = users.length;
-    } else {
-      deleted.users = (await tx.user.deleteMany({ where: { companyId } })).count;
-    }
-
-    const keepName = retain.includes('financial');
-    await tx.company.update({
-      where: { id: companyId },
-      data: {
-        ...(keepName ? {} : { name: 'Deleted company' }),
-        slug:     `deleted-${companyId}`,
-        country:  null,
-        logoKey:  null,
-        isActive: false,
-      },
-    });
     await tx.auditLog.create({
       data: {
         companyId,
@@ -561,8 +581,85 @@ export async function deleteCompanyData(
         } as Prisma.InputJsonValue,
       },
     });
+    // The last statement. A new slug changes a unique column, and that update
+    // makes the foreign-key checks of rows naming the company wait until the
+    // commit: last, they wait for this statement only.
+    const keepName = retain.includes('financial');
+    await tx.company.update({
+      where: { id: companyId },
+      data: {
+        ...(keepName ? {} : { name: 'Deleted company' }),
+        slug:     `deleted-${companyId}`,
+        country:  null,
+        logoKey:  null,
+        isActive: false,
+      },
+    });
     return { exported, deleted, anonymisedUsers, kept };
   }, TX_OPTIONS);
+}
+
+export interface LateRowsResult {
+  /** Rows deleted, per table that had any. */
+  deleted:         Record<string, number>;
+  anonymisedUsers: number;
+  /** Stored files those rows named, for the file step. */
+  files:           StoredFile[];
+}
+
+/** Stored files that the company's rows name, in the tables that `kept` does not name (its own row aside). */
+async function storedFilesOf(tx: Tx, companyId: string, kept: string[]): Promise<StoredFile[]> {
+  const files: StoredFile[] = [];
+  for (const f of FILE_FIELDS) {
+    const spec = COMPANY_TABLES.find((s) => s.model === f.model);
+    if (!spec || kept.includes(spec.table)) continue;
+    const rows = await delegate(tx, f.model).findMany({ where: spec.where(companyId), select: { [f.field]: true } });
+    for (const row of rows) {
+      for (const key of fileKeysIn(f.kind, row[f.field])) files.push({ table: spec.table, field: f.field, store: f.store, key });
+    }
+  }
+  return files;
+}
+
+/**
+ * Runs right after deleteCompanyData commits. A row that a request added to
+ * the company while the deletion ran, and that names no row it deleted, was
+ * not in the deletion's snapshot and is still there. In one short READ
+ * COMMITTED transaction this deletes such rows from the tables the deletion
+ * empties, in the same order (users kept with "financial" are anonymised if
+ * they are not yet), collects the stored files they name, and records what it
+ * found in an audit row (company_late_rows_deleted, none when nothing). Audit
+ * rows are never touched: the API's database role cannot delete them, and
+ * they stay with the company's audit log until the owner removes it.
+ */
+export async function deleteLateRows(
+  companyId: string,
+  retain: Retention[],
+  audit: { operator: string; exportManifestSha256: string } & Record<string, unknown>,
+): Promise<LateRowsResult> {
+  return prisma.$transaction(async (tx) => {
+    const company = await tx.company.findUnique({ where: { id: companyId }, select: { slug: true, isActive: true } });
+    if (!company || company.isActive || company.slug !== `deleted-${companyId}`) throw new Error('Not a deleted company');
+    const { kept, absent } = await keptHere(tx, retain);
+    const files = await storedFilesOf(tx, companyId, kept);
+    const removed = await removeRows(tx, companyId, kept, absent, true);
+    const deleted = Object.fromEntries(Object.entries(removed.deleted).filter(([, n]) => n > 0));
+    if (Object.keys(deleted).length > 0 || removed.anonymisedUsers > 0) {
+      await tx.auditLog.create({
+        data: {
+          companyId,
+          action:       'delete',
+          entityType:   'company',
+          entityId:     companyId,
+          changesAfter: {
+            ...audit, event: 'company_late_rows_deleted', retained: retain, deleted, anonymisedUsers: removed.anonymisedUsers,
+            storedFiles: files.map(({ store, key }) => ({ store, key })),
+          } as Prisma.InputJsonValue,
+        },
+      });
+    }
+    return { deleted, anonymisedUsers: removed.anonymisedUsers, files };
+  }, { isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted, timeout: 60 * 1000, maxWait: 60 * 1000 });
 }
 
 // ─── Stored files ────────────────────────────────────────────────────────────
@@ -577,7 +674,19 @@ export interface FileDeletionReport {
   failed:  Array<{ store: FileStore; key: string; cause: string }>;
   /** Prefixes that could not be listed. */
   unlisted: Array<{ store: FileStore; prefix: string; cause: string }>;
+  /** Listed upload keys outside the upload layout (UPLOAD_KEY): not deleted. */
+  skipped: Array<{ store: FileStore; key: string }>;
 }
+
+/**
+ * The keys the upload service writes (storeFile, upload.service.ts): one of
+ * its directories, a random UUID and the extension of the file type. Only such
+ * a key is deleted from the upload store. A row can name any other key (a
+ * worker's photoUrl is a link), and that key need not be this company's: with
+ * STORAGE_DRIVER=s3, uploads share the bucket with every company's daily
+ * reports.
+ */
+export const UPLOAD_KEY = /^(photos|documents|drawings|instructions)\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}(\.[a-z0-9]{1,10})?$/i;
 
 /** An error code or class name: never the message, which may repeat request details. */
 export function causeOf(err: unknown): string {
@@ -592,14 +701,15 @@ const PARALLEL_DELETES = 8;
 /**
  * Deletes the company's stored files: every listed key, then every object
  * under companyPrefixes. Uploads are also removed from the legacy local
- * directory. Driver errors are counted, never swallowed; a key is tried once.
+ * directory; a listed upload key outside UPLOAD_KEY is skipped and reported.
+ * Driver errors are counted, never swallowed; a key is tried once.
  */
 export async function deleteStoredFiles(
   companyId: string,
   files: Array<{ store: FileStore; key: string }>,
   stores: FileStores,
 ): Promise<FileDeletionReport> {
-  const report: FileDeletionReport = { deleted: 0, listed: 0, found: 0, failed: [], unlisted: [] };
+  const report: FileDeletionReport = { deleted: 0, listed: 0, found: 0, failed: [], unlisted: [], skipped: [] };
   const tried = new Set<string>();
   const removeAll = async (batch: Array<{ store: FileStore; key: string }>): Promise<number> => {
     const fresh = batch.filter((f) => {
@@ -610,6 +720,10 @@ export async function deleteStoredFiles(
     });
     for (let i = 0; i < fresh.length; i += PARALLEL_DELETES) {
       await Promise.all(fresh.slice(i, i + PARALLEL_DELETES).map(async ({ store, key }) => {
+        if (store === 'uploads' && !UPLOAD_KEY.test(key)) {
+          report.skipped.push({ store, key });
+          return;
+        }
         try {
           if (store === 'uploads') await deleteUploadedFile(key, stores.uploads);
           else await stores.storage.delete(key);
