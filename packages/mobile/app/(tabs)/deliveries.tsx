@@ -12,7 +12,7 @@ import * as ImagePicker from 'expo-image-picker';
 import * as Device from 'expo-device';
 import { cameraCanOpen } from '../../src/utils/camera';
 import { businessToday } from '../../src/utils/businessDate';
-import { acceptanceStatusLabel } from '../../src/utils/deliveryStatus';
+import { acceptanceStatusLabel, deliveryConditionLabel } from '../../src/utils/deliveryStatus';
 import { useModalTopInset } from '../../src/hooks/useAppBarInset';
 import { apiClient } from '../../src/api/client';
 import { getAccessToken } from '../../src/auth/secureStorage';
@@ -184,7 +184,7 @@ function DeliveryDetailView({
               : `${record.quantityAccepted} ${record.unitOfMeasure}`}
           />
         )}
-        <InfoRow label="Condition"        value={record.conditionOnArrival} />
+        <InfoRow label="Condition"        value={deliveryConditionLabel(record.conditionOnArrival)} />
         {record.driverName          ? <InfoRow label="Driver"   value={record.driverName}          /> : null}
         {record.deliveryNoteNumber  ? <InfoRow label="DN #"     value={record.deliveryNoteNumber}  /> : null}
         {record.purchaseOrderNumber ? <InfoRow label="PO #"     value={record.purchaseOrderNumber} /> : null}

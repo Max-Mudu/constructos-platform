@@ -1,6 +1,6 @@
 /**
  * Statuses are shown with their labels, never as the API value
- * (`partially_accepted`): the delivery cards and the delivery detail
+ * (`partially_accepted`, `partial`): the delivery cards and the delivery detail
  * (src/utils/deliveryStatus.ts, used by app/(tabs)/deliveries.tsx), and the
  * site list in app/(tabs)/projects.tsx. The screens import React Native, so
  * their wiring is checked in their source. Run with `npm test` in
@@ -11,18 +11,20 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import {
-  ACCEPTANCE_STATUS_LABEL, NO_ACCEPTANCE_LABEL, acceptanceStatusLabel,
+  ACCEPTANCE_STATUS_LABEL, DELIVERY_CONDITION_LABEL, NO_ACCEPTANCE_LABEL, acceptanceStatusLabel,
+  deliveryConditionLabel,
 } from '../src/utils/deliveryStatus.ts';
 
 const MOBILE = path.resolve(import.meta.dirname, '..');
 const source = (rel: string) => fs.readFileSync(path.join(MOBILE, rel), 'utf8');
 
-/** The AcceptanceStatus values, read from the shared type rather than repeated here. */
-function acceptanceValues(): string[] {
-  const m = /export type AcceptanceStatus\s*=\s*([^;]+);/.exec(source('src/types/index.ts'));
-  assert.ok(m, 'AcceptanceStatus type not found');
+/** The values of a union type in src/types, read from it rather than repeated here. */
+function unionValues(name: string): string[] {
+  const m = new RegExp(`export type ${name}\\s*=\\s*([^;]+);`).exec(source('src/types/index.ts'));
+  assert.ok(m, `${name} type not found`);
   return [...m[1]!.matchAll(/'([a-z_]+)'/g)].map((x) => x[1]!);
 }
+const acceptanceValues = () => unionValues('AcceptanceStatus');
 
 describe('delivery acceptance labels', () => {
   test('every acceptance status has its label, spelled out here', () => {
@@ -54,6 +56,23 @@ describe('delivery acceptance labels', () => {
   });
 });
 
+describe('delivery condition labels', () => {
+  test('every condition on arrival has its label, spelled out here', () => {
+    const values = unionValues('DeliveryCondition');
+    assert.deepEqual([...values].sort(), ['damaged', 'good', 'incorrect', 'partial']);
+    assert.deepEqual(Object.keys(DELIVERY_CONDITION_LABEL).sort(), [...values].sort());
+    assert.deepEqual(
+      values.map((v) => deliveryConditionLabel(v as never)),
+      values.map((v) => ({ good: 'Good', damaged: 'Damaged', partial: 'Partial', incorrect: 'Incorrect' } as Record<string, string>)[v]),
+    );
+  });
+
+  test('an unknown condition is shown in words; a missing one as a dash', () => {
+    assert.equal(deliveryConditionLabel('wrong_item' as never), 'Wrong item');
+    assert.equal(deliveryConditionLabel(null), '—');
+  });
+});
+
 describe('the screens show labels, not API values', () => {
   const deliveries = source('app/(tabs)/deliveries.tsx');
   const projects = source('app/(tabs)/projects.tsx');
@@ -69,8 +88,13 @@ describe('the screens show labels, not API values', () => {
     assert.match(deliveries, /label: 'Partial Accept'/);
   });
 
-  test('no status, role, type or condition value is rendered as text in deliveries.tsx', () => {
-    assert.doesNotMatch(deliveries, />\s*\{[\w.?]*\.(acceptanceStatus|inspectionStatus|condition|status)\}\s*</);
+  test('delivery detail: the condition row shows the condition label', () => {
+    assert.match(deliveries, /<InfoRow label="Condition"\s+value=\{deliveryConditionLabel\(record\.conditionOnArrival\)\}/);
+  });
+
+  test('no status or condition value is rendered as text or as a row value in deliveries.tsx', () => {
+    assert.doesNotMatch(deliveries, />\s*\{[\w.?]*\.(acceptanceStatus|inspectionStatus|conditionOnArrival|condition|status)\}\s*</);
+    assert.doesNotMatch(deliveries, /(label|value)=\{[\w.?]*\.(acceptanceStatus|inspectionStatus|conditionOnArrival|status)( \?\? '[^']*')?\}/);
   });
 
   test('site list: the badge shows the status label, as the site detail does', () => {
