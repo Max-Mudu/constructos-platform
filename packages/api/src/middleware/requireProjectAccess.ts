@@ -161,7 +161,8 @@ export async function getAccessibleSiteIds(
 /**
  * Site allow-list for project documents whose siteId is optional (drawings,
  * consultant instructions). null = no site filter.
- *  - SITE_SCOPE_STRICT off (default): always null — project membership alone.
+ *  - SITE_SCOPE_STRICT off (the default outside production): always null —
+ *    project membership alone.
  *  - on: getAccessibleSiteIds (site_supervisor, viewer, consultant). Callers
  *    keep records with siteId null (project-level documents) visible.
  */
