@@ -103,8 +103,10 @@ key the secrets hold and only prints its fingerprint for comparison (step 5).
 - `app.json` `expo.android.allowBackup` stays `false`, so the manifest has
   `android:allowBackup="false"`: Android cloud backup takes none of the app's data (the sign-in,
   offline entries waiting to sync, offline form lists). `tests/appConfig.test.ts` fails if it
-  changes. Device-to-device transfer on Android 12 and later follows the data-extraction rules that
-  `expo-secure-store` adds (shared preferences without the sign-in).
+  changes, and the release checks fail unless both built manifests (AAB and APK) have it
+  (`android-ci/check-allow-backup.js`, step 5). Device-to-device transfer on Android 12 and later
+  follows the data-extraction rules that `expo-secure-store` adds (shared preferences without the
+  sign-in).
 
 ## 5. Run it
 
@@ -123,9 +125,10 @@ With `ANDROID_UPLOAD_CERT_SHA256` set (step 3), the job compares them itself and
 mismatch.
 The checks (`android-ci/check-release.sh`, on the signed files) cover: the upload-key signer,
 package `com.constructos.app`, versionCode, targetSdk at least 36, no `android:gwpAsanMode`, no
-cleartext traffic (manifest and network security config, in the AAB and the APK), Hermes bundle
-with the API address and without the placeholder, `zipalign -P 16` and 16 KB ELF alignment of
-every 64-bit library, arm64 code in both files. The run uploads a 7-day artifact with:
+cleartext traffic (manifest and network security config, in the AAB and the APK),
+`android:allowBackup="false"` in both manifests, Hermes bundle with the API address and without
+the placeholder, `zipalign -P 16` and 16 KB ELF alignment of every 64-bit library, arm64 code in
+both files. The run uploads a 7-day artifact with:
 
 - `constructos-<version>-<code>-<sha8>.aab`: upload this to Play Console;
 - `...-arm64.apk`: for side-loading on 64-bit ARM test phones (signed with the upload key, so a
@@ -136,12 +139,14 @@ The artifact of this public repository can be downloaded by signed-in GitHub use
 delete it after the upload if that matters before launch.
 
 **Signing: `throwaway-test-key`** proves the workflow without secrets: fixture tests of the
-cleartext check (`android-ci/check-cleartext.test.js`), the same unsigned build, a key generated
-and deleted inside the job, the same signing script (pinned to that key's certificate, after
+cleartext and allowBackup checks (`android-ci/check-cleartext.test.js`,
+`android-ci/check-allow-backup.test.js`), the same unsigned build, a key generated and deleted
+inside the job, the same signing script (pinned to that key's certificate, after
 `android-ci/sign-release.test.sh` shows that a different pinned value stops it before signing) and
-checks, and a reserved example.com address; it uploads only the check report. Never upload anything built with it. It
-builds only a commit that is on a branch of this repository: pull request refs
-(`refs/pull/...`) and commits that are on no branch are refused before anything from them runs.
+checks, and a reserved example.com address; it uploads only the check report. Never upload
+anything built with it. It builds only a commit that is on a branch of this repository: pull
+request refs (`refs/pull/...`) and commits that are on no branch are refused before anything from
+them runs.
 
 ## versionCode
 

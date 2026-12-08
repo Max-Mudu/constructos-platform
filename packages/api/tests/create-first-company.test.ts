@@ -5,6 +5,8 @@
  *  - creates exactly one company and one administrator, who chooses their own
  *    password through the existing one-time setup link;
  *  - running it again with the same details changes nothing;
+ *  - --resend-setup-email is refused while the company is suspended, also
+ *    when the suspension commits while the command waits for it;
  *  - refuses when another company exists unless explicitly allowed;
  *  - refuses NODE_ENV=production without --confirm-production, and without
  *    working email settings;
@@ -16,6 +18,7 @@ import { buildApp } from '../src/server';
 import { prisma } from '../src/utils/prisma';
 import { env } from '../src/utils/env';
 import { emailService } from '../src/services/email.service';
+import { setCompanyActive } from '../src/services/company.service';
 import { clearDatabase, createTestCompany } from './helpers/fixtures';
 import {
   CliDeps,
@@ -106,6 +109,20 @@ async function runRaw(argv: string[], overrides: Partial<CliDeps> = {}): Promise
 }
 
 const tokenOf = (link: string) => new URL(link).searchParams.get('token')!;
+
+/** Whether another connection waits for a lock within timeoutMs. */
+async function lockWaitSeen(timeoutMs: number): Promise<boolean> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    const rows = await prisma.$queryRaw<unknown[]>`
+      SELECT 1 FROM pg_stat_activity
+      WHERE datname = current_database() AND wait_event_type = 'Lock' AND pid <> pg_backend_pid()
+    `;
+    if (rows.length > 0) return true;
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  }
+  return false;
+}
 
 async function counts() {
   return {
@@ -254,6 +271,41 @@ describe('running it again', () => {
     const live = await prisma.passwordResetToken.findMany({ where: { usedAt: null } });
     expect(live).toHaveLength(1);
     expect(live[0]!.tokenHash).not.toBe('other-reissue');
+  });
+
+  it('--resend-setup-email is refused while the company is suspended, also as a dry run, and changes nothing', async () => {
+    await run(ARGS);
+    const company = await prisma.company.findFirstOrThrow();
+    await setCompanyActive(company.id, false, 'Suspended before a resend');
+    const before = await counts();
+    for (const extra of [[], ['--dry-run']]) {
+      const r = await run([...ARGS, '--resend-setup-email', ...extra]);
+      expect(r.code).toBe(EXIT.REFUSED);
+      expect(r.text).toContain('Refused: The company is suspended: no link was sent.');
+      expect(r.sent).toHaveLength(0);
+    }
+    expect(await counts()).toEqual(before);
+  });
+
+  it('--resend-setup-email that waits for a suspension in progress is refused, and issues no link', async () => {
+    await run(ARGS);
+    const company = await prisma.company.findFirstOrThrow();
+    const before = await prisma.passwordResetToken.count();
+    let resend: Promise<Run> | undefined;
+    let waited = false;
+    // Stands in for a suspension in progress: it holds the company's row and commits it suspended.
+    await prisma.$transaction(async (tx) => {
+      await tx.$executeRaw`UPDATE companies SET "isActive" = false WHERE id = ${company.id}`;
+      resend = run([...ARGS, '--resend-setup-email']);
+      waited = await lockWaitSeen(3_000);
+    }, { timeout: 15_000 });
+    const r = await resend!;
+    expect(r.code).toBe(EXIT.REFUSED);
+    expect(r.text).toContain('Refused: The company is suspended: no link was sent.');
+    expect(r.sent).toHaveLength(0);
+    expect(await prisma.passwordResetToken.count()).toBe(before);
+    // Refused under the company's lock: the command waited for it.
+    expect(waited).toBe(true);
   });
 
   it('in production, --resend-setup-email without an https APP_URL is refused and the current link keeps working', async () => {

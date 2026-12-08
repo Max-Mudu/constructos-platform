@@ -20,7 +20,8 @@
  *    prints it, the password or any token.
  *  - Running it again with the same details changes nothing and exits 0.
  *    --resend-setup-email then sends a fresh link if the administrator has
- *    not set a password yet (the previous link stops working).
+ *    not set a password yet (the previous link stops working), and refuses
+ *    while the company is suspended.
  *  - It refuses to create a company when any company already exists, unless
  *    --allow-existing-companies is given.
  *  - It always shows the target database as host:port/name (never the user,
@@ -45,11 +46,15 @@ import { env } from '../utils/env';
 import { isValidTimeZone } from '../utils/time-zone';
 import { generateToken, hashPassword, hashToken } from '../utils/hash';
 import { emailService } from '../services/email.service';
+import { COMPANY_LOCK_TX_OPTIONS, lockActiveCompany } from '../services/company.service';
 
 /** Same window as admin-created users' setup links (user.service). */
 export const SETUP_LINK_EXPIRES_MINUTES = 60;
 
 const AUDIT_SOURCE = 'create-first-company';
+
+const COMPANY_SUSPENDED_REFUSAL =
+  'The company is suspended: no link was sent. Reactivate the company first, then run this again.';
 
 export const EXIT = { OK: 0, REFUSED: 1, USAGE: 2, EMAIL_FAILED: 3 } as const;
 
@@ -68,7 +73,7 @@ export interface CliDeps {
   sendSetupEmail:    (to: string, link: string) => Promise<boolean>;
 }
 
-function defaultDeps(): CliDeps {
+export function defaultDeps(): CliDeps {
   return {
     isProduction:   env.isProduction,
     smtpConfigured: env.SMTP_HOST.trim() !== '',
@@ -161,9 +166,13 @@ export function parseArgs(argv: string[]): { options: CliOptions } | { errors: s
   return { options: parsed.data };
 }
 
-/** Same slug rule as self-registration (auth.service). */
+/**
+ * Same slug rule as self-registration (auth.service), including "company-" in
+ * front of a slug that tombstones use ("deleted", "deleted-...").
+ */
 export function companySlug(name: string): string {
-  return name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/(^-|-$)/g, '').substring(0, 60);
+  const slug = name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/(^-|-$)/g, '').substring(0, 60);
+  return /^deleted(-|$)/.test(slug) ? `company-${slug}`.substring(0, 60).replace(/-$/, '') : slug;
 }
 
 /**
@@ -190,7 +199,7 @@ function setupLinkProblems(deps: CliDeps): string[] {
   return problems;
 }
 
-function refuseUnusableSetupLink(deps: CliDeps): void {
+export function refuseUnusableSetupLink(deps: CliDeps): void {
   const problems = setupLinkProblems(deps);
   if (problems.length > 0) {
     throw new Refusal(
@@ -232,15 +241,15 @@ async function lockOnboarding(tx: Prisma.TransactionClient): Promise<void> {
   await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${'create-first-company'}::text, 0))`;
 }
 
-class Refusal extends Error {
+export class Refusal extends Error {
   constructor(message: string, readonly exitCode: number = EXIT.REFUSED) {
     super(message);
   }
 }
 
-interface SetupLink { userId: string; email: string; link: string }
+export interface SetupLink { userId: string; email: string; link: string }
 
-async function issueSetupLink(
+export async function issueSetupLink(
   tx: Prisma.TransactionClient,
   userId: string,
   email: string,
@@ -263,16 +272,31 @@ async function findExisting(options: CliOptions, slug: string) {
     where:  { email: options.adminEmail },
     select: {
       id: true, role: true, isActive: true, lastLoginAt: true, companyId: true,
-      company: { select: { id: true, slug: true, name: true, currency: true, country: true, timezone: true } },
+      company: { select: { id: true, slug: true, name: true, currency: true, country: true, timezone: true, isActive: true } },
     },
   });
   const company = await prisma.company.findUnique({ where: { slug }, select: { id: true } });
   return { user, company };
 }
 
-async function resendSetupLink(userId: string, companyId: string, email: string, appUrl: string): Promise<SetupLink> {
+/**
+ * A new setup link for an administrator who has not set a password or signed
+ * in yet; earlier links stop working. Also used by company-admin invite-admin.
+ */
+export async function resendSetupLink(
+  userId: string,
+  companyId: string,
+  email: string,
+  appUrl: string,
+  audit: { source: string; operator?: string } = { source: AUDIT_SOURCE },
+): Promise<SetupLink> {
   return prisma.$transaction(async (tx) => {
     await lockOnboarding(tx);
+    // The company's share lock, as the API takes it before a setup link
+    // (lockActiveCompany): a suspension in progress is waited for, and one
+    // that starts later waits for this link and then ends it. Taken before
+    // the user's row lock, the order in which a suspension takes them.
+    if (!(await lockActiveCompany(tx, companyId))) throw new Refusal(COMPANY_SUSPENDED_REFUSAL);
     // Same row lock as the API's re-issue (user.service reissueSetupLink), so
     // the two serialise and only the later link works.
     await tx.$queryRaw`SELECT id FROM users WHERE id = ${userId} FOR UPDATE`;
@@ -305,11 +329,14 @@ async function resendSetupLink(userId: string, companyId: string, email: string,
         action:       'update',
         entityType:   'user',
         entityId:     userId,
-        changesAfter: { event: 'setup_link_reissued', setupTokensInvalidated: invalidated.count, source: AUDIT_SOURCE },
+        changesAfter: {
+          event: 'setup_link_reissued', setupTokensInvalidated: invalidated.count, source: audit.source,
+          ...(audit.operator !== undefined && { operator: audit.operator }),
+        },
       },
     });
     return link;
-  });
+  }, COMPANY_LOCK_TX_OPTIONS);
 }
 
 async function createCompanyAndAdmin(options: CliOptions, slug: string, appUrl: string) {
@@ -379,7 +406,7 @@ function existingCompaniesMessage(count: number): string {
 }
 
 /** Sends the setup email and reports the outcome. Never prints the link. */
-async function deliverSetupLink(setup: SetupLink, io: CliIo, deps: CliDeps): Promise<number> {
+export async function deliverSetupLink(setup: SetupLink, io: CliIo, deps: CliDeps): Promise<number> {
   if (!deps.smtpConfigured) {
     io.out(
       'SMTP is not configured, so no setup email was sent. Once SMTP works, run this command again with ' +
@@ -476,6 +503,8 @@ export async function runCreateFirstCompany(
       }
       io.out(`Already set up: company ${user.company.id} (${slug}) with administrator ${user.id}. Nothing was changed.`);
       if (!options.resendSetupEmail) return EXIT.OK;
+      // Checked again under the company's lock when the link is issued.
+      if (!user.company.isActive) throw new Refusal(COMPANY_SUSPENDED_REFUSAL);
       if (!deps.smtpConfigured) {
         throw new Refusal('--resend-setup-email: SMTP is not configured, so no link could be delivered. Nothing was changed.');
       }

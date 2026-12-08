@@ -26,17 +26,18 @@ name: Android release build
 # Test run (signing = throwaway-test-key, and pull requests from this
 # repository that change the workflow or its helpers): one job, no
 # environment, no secrets. Builds only a commit that is on a branch of this
-# repository. Runs the cleartext check's fixture tests, then the same
-# unsigned build; signs it with a key generated in the job using the sign
-# job's script (android-ci/sign-release.sh), pinned to that key's certificate
-# after checking that other pinned values are refused; runs the same checks;
-# deletes the key and uploads only the check report. Its AAB and APK never
-# leave the runner: a bundle signed with a throwaway key must never reach
-# Play.
+# repository. Runs the fixture tests of the cleartext and allowBackup checks,
+# then the same unsigned build; signs it with a key generated in the job
+# using the sign job's script (android-ci/sign-release.sh), pinned to that
+# key's certificate after checking that other pinned values are refused; runs
+# the same checks; deletes the key and uploads only the check report. Its AAB
+# and APK never leave the runner: a bundle signed with a throwaway key must
+# never reach Play.
 #
 # Google holds the app signing key (Play App Signing); this workflow only ever
 # sees the upload key. GWP-ASan stays at the platform default: the checks fail
-# if either manifest sets android:gwpAsanMode.
+# if either manifest sets android:gwpAsanMode. They also fail unless both
+# manifests set android:allowBackup to false (app.json expo.android.allowBackup).
 on:
   workflow_dispatch:
     inputs:
@@ -286,6 +287,11 @@ jobs:
       # config, resource references), before the build.
       - name: Cleartext check fixtures
         run: node packages/mobile/android-ci/check-cleartext.test.js
+
+      # check-allow-backup.js on small APKs and AABs (false, true, not set,
+      # resource references, false only elsewhere), before the build.
+      - name: allowBackup check fixtures
+        run: node packages/mobile/android-ci/check-allow-backup.test.js
 
       - uses: ./.github/actions/android-release
         with:
