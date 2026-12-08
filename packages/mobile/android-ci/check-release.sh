@@ -57,6 +57,10 @@ echo "--- Cleartext traffic (manifest and network security config)"
 AAPT2="$BT/aapt2" node "$HERE/check-cleartext.js" "$APK" || fail "the APK allows cleartext traffic or could not be checked"
 AAPT2="$BT/aapt2" node "$HERE/check-cleartext.js" "$AAB" || fail "the AAB allows cleartext traffic or could not be checked"
 
+echo "--- Backup: android:allowBackup false (app.json expo.android.allowBackup)"
+AAPT2="$BT/aapt2" node "$HERE/check-allow-backup.js" "$APK" || fail "the APK manifest does not set android:allowBackup to false"
+AAPT2="$BT/aapt2" node "$HERE/check-allow-backup.js" "$AAB" || fail "the AAB manifest does not set android:allowBackup to false"
+
 echo "--- JS bundle"
 for pair in "AAB:base/assets/index.android.bundle:$AAB" "APK:assets/index.android.bundle:$APK"; do
   name="${pair%%:*}"; rest="${pair#*:}"; entry="${rest%%:*}"; file="${rest#*:}"

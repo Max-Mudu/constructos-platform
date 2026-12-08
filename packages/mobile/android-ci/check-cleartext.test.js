@@ -5,35 +5,19 @@
 // failing variants, each checked as an APK and as an AAB. Also checks how
 // references resolve on a resource table written out here.
 // Usage: node check-cleartext.test.js [path of check-cleartext.js]
-// aapt2 and android.jar come from the newest build-tools and platform in
-// ANDROID_HOME, or from AAPT2 and ANDROID_JAR. Needs the JDK's jar tool.
+// Fixtures: test-fixtures.js (aapt2 and android.jar from ANDROID_HOME, or
+// AAPT2 and ANDROID_JAR; the JDK's jar tool).
 // Ends with "CLEARTEXT FIXTURES: PASS"; exits 1 on any unexpected result.
 'use strict';
-const { execFileSync, spawnSync } = require('child_process');
+const { spawnSync } = require('child_process');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
+const { findTools, build, runCheck } = require('./test-fixtures.js');
 
 const script = path.resolve(process.argv[2] || path.join(__dirname, 'check-cleartext.js'));
-const byVersion = (a, b) => a.localeCompare(b, 'en', { numeric: true });
-
-function newest(dir, accept) {
-  const names = fs.existsSync(dir) ? fs.readdirSync(dir).sort(byVersion).reverse() : [];
-  for (const n of names) {
-    const found = accept(path.join(dir, n));
-    if (found) return found;
-  }
-  return null;
-}
-const home = process.env.ANDROID_HOME || process.env.ANDROID_SDK_ROOT || '';
-const exe = process.platform === 'win32' ? '.exe' : '';
-const AAPT2 = process.env.AAPT2 || newest(path.join(home, 'build-tools'), (d) => (fs.existsSync(path.join(d, `aapt2${exe}`)) ? path.join(d, `aapt2${exe}`) : null));
-const ANDROID_JAR = process.env.ANDROID_JAR || newest(path.join(home, 'platforms'), (d) => (fs.existsSync(path.join(d, 'android.jar')) ? path.join(d, 'android.jar') : null));
-if (!AAPT2 || !ANDROID_JAR) {
-  console.log('FAIL: aapt2 or android.jar not found (set ANDROID_HOME, or AAPT2 and ANDROID_JAR)');
-  process.exit(1);
-}
-console.log(`aapt2: ${AAPT2}\nandroid.jar: ${ANDROID_JAR}\nchecking: ${script}`);
+const tools = findTools();
+console.log(`aapt2: ${tools.AAPT2}\nandroid.jar: ${tools.ANDROID_JAR}\nchecking: ${script}`);
 
 const NSC = 'android:networkSecurityConfig="@xml/network_security_config"';
 const config = (body) => `<network-security-config>${body}</network-security-config>`;
@@ -80,46 +64,14 @@ const CASES = [
   },
 ];
 
-const tool = (cmd, args, cwd) => execFileSync(cmd, args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 64 * 1024 * 1024 });
-function write(file, text) {
-  fs.mkdirSync(path.dirname(file), { recursive: true });
-  fs.writeFileSync(file, text);
-}
-
-// One case as an APK (binary resources) and an AAB (base module, protobuf).
-function build(c, root) {
-  const dir = path.join(root, c.name);
-  write(
-    path.join(dir, 'AndroidManifest.xml'),
-    `<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.example.cleartext">\n` +
-      `  <application android:label="@string/app_name" ${c.app}/>\n</manifest>\n`,
-  );
-  write(path.join(dir, 'res/values/strings.xml'), '<resources><string name="app_name">Fixture</string></resources>\n');
-  write(path.join(dir, 'res/xml/fixture_info.xml'), '<fixture-info kind="test"/>\n');
-  if (c.nsc) write(path.join(dir, 'res/xml/network_security_config.xml'), `${c.nsc}\n`);
-  if (c.values) write(path.join(dir, 'res/values/bools.xml'), `<resources>${c.values}</resources>\n`);
-  if (c.valuesV28) write(path.join(dir, 'res/values-v28/bools.xml'), `<resources>${c.valuesV28}</resources>\n`);
-  if (c.valuesNight) write(path.join(dir, 'res/values-night/bools.xml'), `<resources>${c.valuesNight}</resources>\n`);
-  const compiled = path.join(dir, 'compiled.zip');
-  tool(AAPT2, ['compile', '--dir', path.join(dir, 'res'), '-o', compiled]);
-  const link = ['link', '-I', ANDROID_JAR, '--manifest', path.join(dir, 'AndroidManifest.xml'), '--min-sdk-version', '24', '--target-sdk-version', '36'];
-  const apk = path.join(root, `${c.name}.apk`);
-  tool(AAPT2, [...link, '-o', apk, compiled]);
-  const proto = path.join(dir, 'proto.apk');
-  tool(AAPT2, [...link, '--proto-format', '-o', proto, compiled]);
-  // AAB layout: base/manifest/AndroidManifest.xml, base/resources.pb, base/res/.
-  const x = path.join(dir, 'proto-x');
-  fs.mkdirSync(x);
-  tool('jar', ['--extract', '--file', proto], x);
-  const b = path.join(dir, 'aab');
-  fs.mkdirSync(path.join(b, 'base/manifest'), { recursive: true });
-  fs.renameSync(path.join(x, 'AndroidManifest.xml'), path.join(b, 'base/manifest/AndroidManifest.xml'));
-  fs.renameSync(path.join(x, 'resources.pb'), path.join(b, 'base/resources.pb'));
-  fs.renameSync(path.join(x, 'res'), path.join(b, 'base/res'));
-  write(path.join(b, 'BundleConfig.pb'), '');
-  const aab = path.join(root, `${c.name}.aab`);
-  tool('jar', ['--create', '--no-manifest', '--file', aab, '-C', b, '.']);
-  return { apk, aab };
+// The files under res/ that a case needs.
+function resOf(c) {
+  const res = {};
+  if (c.nsc) res['xml/network_security_config.xml'] = c.nsc;
+  if (c.values) res['values/bools.xml'] = `<resources>${c.values}</resources>`;
+  if (c.valuesV28) res['values-v28/bools.xml'] = `<resources>${c.valuesV28}</resources>`;
+  if (c.valuesNight) res['values-night/bools.xml'] = `<resources>${c.valuesNight}</resources>`;
+  return res;
 }
 
 let bad = 0;
@@ -132,17 +84,11 @@ const report = (ok, text) => {
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'cleartext-fixtures-'));
 try {
   for (const c of CASES) {
-    const files = build(c, root);
+    const files = build({ root, name: c.name, application: c.app, res: resOf(c) }, tools);
     for (const [kind, file] of [['APK', files.apk], ['AAB', files.aab]]) {
-      const r = spawnSync(process.execPath, [script, file], { encoding: 'utf8', env: { ...process.env, AAPT2 } });
-      const out = `${r.stdout || ''}${r.stderr || ''}`.trim();
-      const base = path.basename(file);
-      const ok =
-        c.want === 'pass'
-          ? r.status === 0 && out.startsWith(`OK ${kind} ${base}: no cleartext traffic`)
-          : r.status === 1 && out.startsWith(`FAIL: ${kind} ${base}: `) && out.includes(c.want);
+      const r = runCheck(script, file, kind, c.want, 'no cleartext traffic', tools.AAPT2);
       runs++;
-      report(ok, `${base}: expected ${c.want === 'pass' ? 'pass' : `failure "${c.want}"`}; exit ${r.status}: ${out}`);
+      report(r.ok, r.line);
     }
   }
 } finally {

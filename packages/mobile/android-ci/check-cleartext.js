@@ -182,4 +182,5 @@ if (require.main === module) {
   }
 }
 
-module.exports = { attributes, cleanValue, isFalse, resourceTable, lookup, filesOf, boolValues, judge };
+// Also used by check-allow-backup.js (reading APKs and AABs, resolving references).
+module.exports = { CheckFailed, run, readableApk, attributes, cleanValue, isFalse, resourceTable, lookup, filesOf, boolValues, judge };
