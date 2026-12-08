@@ -20,6 +20,7 @@ import * as Sharing from 'expo-sharing';
 import { getAccessToken } from '../../src/auth/secureStorage';
 import { apiClient } from '../../src/api/client';
 import { drawingPdfFileName } from '../../src/utils/drawingFile';
+import { businessToday } from '../../src/utils/businessDate';
 import { projectsApi } from '../../src/api/projects';
 import { drawingsApi } from '../../src/api/drawings';
 import { instructionsApi } from '../../src/api/instructions';
@@ -137,7 +138,7 @@ function InstructionCreateForm({
   const [title,       setTitle]       = useState('');
   const [priority,    setPriority]    = useState<InstructionPriority>('medium');
   const [description, setDescription] = useState('');
-  const [issuedDate,  setIssuedDate]  = useState(new Date().toISOString().split('T')[0]!);
+  const [issuedDate,  setIssuedDate]  = useState(() => businessToday());
   const [saving,      setSaving]      = useState(false);
 
   const TYPES: InstructionType[] = ['instruction', 'recommendation'];
@@ -270,7 +271,7 @@ export default function ProjectsScreen() {
       return;
     }
     try {
-      const today = new Date().toISOString().split('T')[0]!;
+      const today = businessToday();
       const summary = await attendanceApi.list(project.id, site.id, { date: today });
       const counts: Record<string, number> = {};
 
