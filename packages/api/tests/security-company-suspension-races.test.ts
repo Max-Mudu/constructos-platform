@@ -12,9 +12,11 @@
  *
  * Links issued at the same moment as another request: a reset request whose
  * transaction fails gets the answer an unknown address gets; a reset request
- * and a setup link sent again for the same member both complete; and a new
- * member is refused when the admin's session ended while the request was in
- * flight.
+ * waits for a deactivation in progress, and one that meets a deactivated
+ * user gets that answer too, with no link; a reset request, or a link being
+ * completed, and a setup link sent again for the same member both take the
+ * member's row first and both complete; and a new member is refused when the
+ * admin's session ended while the request was in flight.
  *
  * Each held case stops one side at a chosen point (a Prisma middleware waits
  * until the test lets it go on), so the interleaving is the same on every
@@ -471,6 +473,95 @@ describe('a link being issued while the company is suspended', () => {
 // ─── a link being issued at the same moment as another request ─────────────
 
 describe('a link being issued at the same moment as another request', () => {
+  it('forgot password: a deactivation that commits after the request\'s first check gets the same answer, and no link is created', async () => {
+    const { companyId, admin } = await newCompany('forgot-deactivated');
+    const session = await signIn(admin.email);
+    const u = await newUser(companyId, 'forgot-deactivated');
+
+    // Held after the lookup that found the user active.
+    const hold = holdAt((p) => p.model === 'User' && p.action === 'findUnique' && p.args?.where?.email === u.email, true);
+    const pending = forgot(u.email);
+    try {
+      await hold.reached;
+      expect((await setStatus(session.accessToken, u.id, false)).statusCode).toBe(200);
+    } finally {
+      hold.release();
+    }
+    const res = await pending;
+
+    expect(res.statusCode).toBe(200);
+    expect(res.json()).toEqual({ message: GENERIC });
+    expect(await linkRows(u.id)).toBe(0);
+    // Nothing to use after a reactivation either.
+    expect((await setStatus(session.accessToken, u.id, true)).statusCode).toBe(200);
+    expect(await liveLinks(companyId)).toBe(0);
+  });
+
+  it('forgot password: a deactivation in progress is waited for, then the request gets the same answer, and no link is created', async () => {
+    const { companyId, admin } = await newCompany('forgot-deactivating');
+    const session = await signIn(admin.email);
+    const u = await newUser(companyId, 'forgot-deactivating');
+
+    // The deactivation is held once it has ended the user's links, before it commits.
+    const hold = holdAt((p) => p.model === 'PasswordResetToken' && p.action === 'updateMany' &&
+      p.args?.where?.userId === u.id, true);
+    const deactivation = setStatus(session.accessToken, u.id, false);
+    let pending: ReturnType<typeof forgot> | undefined;
+    let waiting = '';
+    try {
+      await hold.reached;
+      pending = forgot(u.email);
+      waiting = await statementWaitingForALock();
+    } finally {
+      hold.release();
+    }
+    expect((await deactivation).statusCode).toBe(200);
+    const res = await pending!;
+
+    expect(res.statusCode).toBe(200);
+    expect(res.json()).toEqual({ message: GENERIC });
+    expect(await linkRows(u.id)).toBe(0);
+    // The request waited for the user's row.
+    expect(waiting).toMatch(/users[\s\S]*FOR SHARE/);
+    expect((await setStatus(session.accessToken, u.id, true)).statusCode).toBe(200);
+    expect(await liveLinks(companyId)).toBe(0);
+  });
+
+  it('a setup link completed while the same member\'s link is sent again: both take the member\'s row first, so neither fails', async () => {
+    const { admin } = await newCompany('complete-reissue');
+    const session = await signIn(admin.email);
+    seq += 1;
+    const email = `race-complete-reissue-${seq}@test.com`;
+    const created = await createMember(session.accessToken, email);
+    expect(created.statusCode).toBe(201);
+    const member = created.json() as { user: { id: string }; setupLink: string };
+    const link = await prisma.passwordResetToken.findFirstOrThrow({ where: { userId: member.user.id } });
+
+    // The completion is held once it has claimed the link; then the setup link is sent again.
+    const hold = holdAt((p) => p.model === 'PasswordResetToken' && p.action === 'updateMany' &&
+      p.args?.where?.id === link.id, true);
+    const completion = resetWith(tokenOf(member.setupLink));
+    let reissued: ReturnType<typeof reissue> | undefined;
+    let waiting = '';
+    try {
+      await hold.reached;
+      reissued = reissue(session.accessToken, member.user.id);
+      waiting = await statementWaitingForALock();
+    } finally {
+      hold.release();
+    }
+    const [completed, again] = await Promise.all([completion, reissued!]);
+
+    expect(completed.statusCode).toBe(200);
+    // The member has chosen a password, so no new setup link is issued.
+    expect(again.statusCode).toBe(409);
+    expect(again.json().error).toBe('This user has already set a password. They can reset it themselves with "Forgot password"');
+    // The re-issue waited for the member's row, before touching a link.
+    expect(waiting).toMatch(/FOR UPDATE/);
+    expect(await linkRows(member.user.id)).toBe(1);
+    await signIn(email, NEW_PASSWORD);
+  });
+
   it.each([
     ['a deadlock', '40P01', () => new Prisma.PrismaClientUnknownRequestError(
       'Error occurred during query execution: ConnectorError(ConnectorError { user_facing_error: None, ' +
@@ -665,42 +756,42 @@ describe('sessions and devices while the company is suspended', () => {
     });
     expect(reuse).toBe(0);
   });
-});
 
-// ─── the suspension's transaction is run again after a lock conflict ───────
-
-describe('a suspension ended by a deadlock or a write conflict runs again', () => {
-  it('a password reset completing at the same moment: the suspension loses the deadlock, runs again and both complete', async () => {
-    const { companyId } = await newCompany('deadlock-reset');
-    const u = await newUser(companyId, 'deadlock-reset');
+  it('a password reset completing while the suspension runs: the suspension waits for the user\'s row, then both complete', async () => {
+    const { companyId } = await newCompany('reset-suspension');
+    const u = await newUser(companyId, 'reset-suspension');
     const linkRes = await forgot(u.email);
     const token = tokenOf((linkRes.json() as { devLink: string }).devLink);
     const before = await versionOf(u.id);
 
-    // The reset holds its link's row and is stopped before it updates the
-    // user; the suspension then holds the user and waits for the link's row.
+    // The reset holds the user's row and its link's, and is stopped before it
+    // updates the user; the suspension then waits for the user's row.
     const hold = holdAt((p) => p.model === 'User' && p.action === 'update' && p.args?.where?.id === u.id);
     const reset = resetWith(token);
     let suspension: Promise<unknown> | undefined;
     try {
       await hold.reached;
-      suspension = setCompanyActive(companyId, false, 'Deadlock with a reset');
-      expect(await statementWaitingForALock()).toMatch(/password_reset_tokens/);
+      suspension = setCompanyActive(companyId, false, 'During a reset');
+      expect(await statementWaitingForALock()).toMatch(/FOR NO KEY UPDATE/);
     } finally {
       hold.release();
     }
 
     expect((await reset).statusCode).toBe(200);
     expect(await suspension).toEqual({ companyId, isActive: false, changed: true });
-    expect(warned.some((w) => w.includes('rolled back by the database (40P01'))).toBe(true);
-    const rows = await suspensionRows(companyId, 'Deadlock with a reset');
+    expect(warned.some((w) => w.includes('rolled back by the database'))).toBe(false);
+    const rows = await suspensionRows(companyId, 'During a reset');
     expect(rows).toHaveLength(1);
     expect((rows[0]!.changesAfter as { linksEnded: number }).linksEnded).toBe(0);
     expect(await versionOf(u.id)).toBe(before + 2);
     await setCompanyActive(companyId, true, 'Back');
     await signIn(u.email, NEW_PASSWORD);
   });
+});
 
+// ─── the suspension's transaction is run again after a lock conflict ───────
+
+describe('a suspension ended by a deadlock or a write conflict runs again', () => {
   it('a deactivation at the same moment: the suspension loses the deadlock on the users\' lock, runs again and both complete', async () => {
     const { companyId, admin } = await newCompany('deadlock-status');
     const session = await signIn(admin.email);
