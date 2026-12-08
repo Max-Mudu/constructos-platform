@@ -658,17 +658,23 @@ export async function requestPasswordReset(
   const tokenHash = hashToken(rawToken);
   const expiresAt = new Date(Date.now() + RESET_TOKEN_EXPIRES_MINUTES * 60 * 1000);
 
-  // One transaction: the company is checked again under a share lock (a
-  // suspension in progress is waited for), the new link is written, and the
-  // user's other live links are ended so only the newest works. A suspension
-  // that committed since the check above gets the same answer: no link is
-  // created or sent. The new link is written first: its insert locks the
-  // user's row (key share) before any link row is locked, the order in which
-  // a setup link sent again and a deactivation lock them.
+  // One transaction: the company and then the user are checked again under
+  // share locks (a suspension or a deactivation in progress is waited for),
+  // the new link is written, and the user's other live links are ended so
+  // only the newest works. A suspension or a deactivation that committed
+  // since the check above gets the same answer: no link is created or sent.
+  // The user's row is locked before any link row, the order in which every
+  // transaction that writes links takes them.
   let issued: boolean;
   try {
     issued = await prisma.$transaction(async (tx) => {
       if (!(await lockActiveCompany(tx, user.companyId))) return false;
+
+      // A deactivation that starts later waits for this link and then ends it.
+      const stillActive = await tx.$queryRaw<unknown[]>`
+        SELECT 1 FROM users WHERE id = ${user.id} AND "isActive" FOR SHARE
+      `;
+      if (stillActive.length === 0) return false;
 
       const created = await tx.passwordResetToken.create({
         data:   { userId: user.id, tokenHash, expiresAt },
@@ -755,6 +761,12 @@ export async function resetPassword(
   const passwordHash = await hashPassword(newPassword);
 
   await prisma.$transaction(async (tx) => {
+    // The user's row first, then the link's: every transaction that writes
+    // links takes them in this order (a reset request, a setup link sent
+    // again, a deactivation, a suspension). A deactivation that committed
+    // meanwhile has ended the link, so the claim below refuses it.
+    await tx.$queryRaw`SELECT id FROM users WHERE id = ${resetToken.userId} FOR NO KEY UPDATE`;
+
     // Claim the token atomically: the checks above ran before the (slow)
     // bcrypt hash, so two concurrent requests could both pass them. Only the
     // request whose conditional update matches the still-unused, unexpired
