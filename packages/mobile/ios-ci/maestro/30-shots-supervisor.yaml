@@ -13,7 +13,7 @@ appId: com.constructos.app
       PASSWORD: ${SMOKE_PASSWORD}
       TAB: "Home, tab.*"
 - extendedWaitUntil:
-    visible: ".*Good .*, Site.*"
+    visible: ".*Good .*, Joseph.*"
     timeout: 20000
 - waitForAnimationToEnd
 - takeScreenshot: shot-02-my-day
@@ -51,6 +51,10 @@ appId: com.constructos.app
 
 - tapOn: "Schedule, tab.*"
 - extendedWaitUntil:
+    visible: "All Tasks"
+    timeout: 30000
+- tapOn: "All Tasks"
+- extendedWaitUntil:
     visible: ".*Foundation & Ground Slab.*"
     timeout: 30000
     optional: true
@@ -65,6 +69,15 @@ appId: com.constructos.app
 - extendedWaitUntil:
     visible: "New Labour Entry"
     timeout: 15000
+# This account has no default site: choose the project, then the site.
+- extendedWaitUntil:
+    visible: "Westlands Office Complex"
+    timeout: 20000
+- tapOn: "Westlands Office Complex"
+- extendedWaitUntil:
+    visible: "Main Building Site"
+    timeout: 20000
+- tapOn: "Main Building Site"
 - scrollUntilVisible:
     element:
       text: '.*${SHOT_WORKER} \(.*\).*'

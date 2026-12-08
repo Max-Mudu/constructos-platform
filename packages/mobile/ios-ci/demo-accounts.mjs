@@ -17,10 +17,15 @@ if (!password) {
   process.exit(1);
 }
 const prisma = new PrismaClient();
-const result = await prisma.user.updateMany({
-  where: { email: { in: ['pm@demo.com', 'supervisor@demo.com'] } },
-  data: { passwordHash: await bcrypt.hash(password, 10) },
-});
+// Invented first and last names for the greeting on the screenshots (the
+// seed's names are role words).
+const names = { 'pm@demo.com': ['Amina', 'Wekesa'], 'supervisor@demo.com': ['Joseph', 'Mutua'] };
+const passwordHash = await bcrypt.hash(password, 10);
+const result = { count: 0 };
+for (const [email, [firstName, lastName]] of Object.entries(names)) {
+  const r = await prisma.user.updateMany({ where: { email }, data: { passwordHash, firstName, lastName } });
+  result.count += r.count;
+}
 await prisma.$disconnect();
 console.log(`Demo accounts given this run's password: ${result.count} of 2`);
 process.exit(result.count === 2 ? 0 : 1);

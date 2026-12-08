@@ -892,7 +892,7 @@ collect_shots() {
   local size f dest
   for size in medium large; do
     dest="$OUT/app-store/$size"; mkdir -p "$dest"
-    find "$OUT/maestro" -path "*-$size/*" -name 'shot-*.png' -exec cp {} "$dest/" ;
+    find "$OUT/maestro" -path "*-$size/*" -name 'shot-*.png' -exec cp {} "$dest/" \;
     echo "--- app-store/$size"
     for f in "$dest"/*.png; do
       [ -e "$f" ] || { echo "(none)"; continue; }
