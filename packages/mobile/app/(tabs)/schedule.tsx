@@ -11,6 +11,8 @@ import { contractorsApi } from '../../src/api/contractors';
 import { addDays, businessToday, formatDayMonth, weekdayOf, weekOf } from '../../src/utils/businessDate';
 import { Project, JobSite, ScheduleTask, ScheduleTaskStatus, Contractor, ScheduleActivity } from '../../src/types';
 import { useAppBarInset, useModalTopInset } from '../../src/hooks/useAppBarInset';
+import { FieldNotice } from '../../src/components/FieldNotice';
+import { HEALTH_NOTICE } from '../../src/constants/privacyNotices';
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 
@@ -387,11 +389,13 @@ function UpdateTaskModal({
                   value={delayReason}
                   onChangeText={setDelayReason}
                   accessibilityLabel={status === 'blocked' ? 'Block reason' : 'Delay reason'}
+                  accessibilityHint={HEALTH_NOTICE}
                   placeholder="Describe the cause…"
                   placeholderTextColor="#1e3a5f"
                   multiline
                 />
               </View>
+              <FieldNotice text={HEALTH_NOTICE} />
             </View>
           ) : null}
 
@@ -404,11 +408,13 @@ function UpdateTaskModal({
                 value={comments}
                 onChangeText={setComments}
                 accessibilityLabel="Execution notes"
+                accessibilityHint={HEALTH_NOTICE}
                 placeholder="Site observations, materials used, issues…"
                 placeholderTextColor="#1e3a5f"
                 multiline
               />
             </View>
+            <FieldNotice text={HEALTH_NOTICE} />
           </View>
 
           {/* Actions */}

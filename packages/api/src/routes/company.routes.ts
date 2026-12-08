@@ -12,6 +12,7 @@ import {
 } from '../services/user.service';
 import { AppError } from '../utils/errors';
 import { BY_ADDRESS } from '../utils/rate-limit';
+import { sensitiveDataFields } from '../utils/sensitive-fields';
 
 // companyId, canViewFinance, password and isActive are intentionally absent:
 // Zod strips unknown keys, so a client cannot supply them. The company comes
@@ -68,14 +69,15 @@ const updateCompanySchema = z.object({
 });
 
 export async function companyRoutes(fastify: FastifyInstance): Promise<void> {
-  // GET /api/v1/companies/me — any authenticated user sees their company
+  // GET /api/v1/companies/me — any authenticated user sees their company, and
+  // the data-minimisation setting the web forms follow (utils/sensitive-fields.ts)
   fastify.get(
     '/me',
     { preHandler: [authenticate] },
     async (request, reply) => {
       try {
         const company = await companyService.getCompany(request.user.companyId);
-        return reply.send({ company });
+        return reply.send({ company, sensitiveDataFields: sensitiveDataFields() });
       } catch (err) {
         if (err instanceof AppError) {
           return reply.status(err.statusCode).send({ error: err.message, code: err.code });
@@ -105,7 +107,7 @@ export async function companyRoutes(fastify: FastifyInstance): Promise<void> {
           parsed.data,
           request.user,
         );
-        return reply.send({ company });
+        return reply.send({ company, sensitiveDataFields: sensitiveDataFields() });
       } catch (err) {
         if (err instanceof AppError) {
           return reply.status(err.statusCode).send({ error: err.message, code: err.code });

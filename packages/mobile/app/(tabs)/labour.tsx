@@ -28,6 +28,7 @@ import { Screen } from '../../src/components/Screen';
 import { Card } from '../../src/components/Card';
 import { Button } from '../../src/components/Button';
 import { Input } from '../../src/components/Input';
+import { HEALTH_NOTICE } from '../../src/constants/privacyNotices';
 import { LoadingSpinner } from '../../src/components/LoadingSpinner';
 import { EmptyState } from '../../src/components/EmptyState';
 import { enqueueOutcome, offlineQueue, shouldQueueAfterError } from '../../src/utils/offlineQueue';
@@ -318,6 +319,7 @@ function CreateLabourModal({
             onChangeText={setNotes}
             placeholder="Any notes..."
             multiline
+            hint={HEALTH_NOTICE}
           />
 
           <Button title="Create Entry" onPress={save} loading={saving} />

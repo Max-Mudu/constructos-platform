@@ -27,6 +27,8 @@ import { Badge } from '../../src/components/Badge';
 import { LoadingSpinner } from '../../src/components/LoadingSpinner';
 import { EmptyState } from '../../src/components/EmptyState';
 import { API_ORIGIN } from '../../src/constants/api';
+import { DELIVERY_PHOTO_NOTICE } from '../../src/constants/privacyNotices';
+import { FieldNotice } from '../../src/components/FieldNotice';
 import {
   DeliveryRecord, InspectionStatus, AcceptanceStatus, Project, JobSite,
 } from '../../src/types';
@@ -504,6 +506,7 @@ function CreateDeliveryModal({
           <Input label="Notes (optional)"    value={notes}        onChangeText={setNotes}        placeholder="Any notes…" multiline />
 
           <Text style={[styles.fieldLabel, { marginTop: 4 }]}>Delivery Photo (optional)</Text>
+          <FieldNotice text={DELIVERY_PHOTO_NOTICE} style={{ marginTop: 0, marginBottom: 8 }} />
           {photoUri ? (
             <View style={styles.photoWrap}>
               <Image source={{ uri: photoUri }} style={styles.photo} />
@@ -512,7 +515,7 @@ function CreateDeliveryModal({
               </TouchableOpacity>
             </View>
           ) : (
-            <TouchableOpacity style={styles.cameraBtn} onPress={pickPhoto}>
+            <TouchableOpacity style={styles.cameraBtn} onPress={pickPhoto} accessibilityHint={DELIVERY_PHOTO_NOTICE}>
               <Text style={styles.cameraBtnText}>📷  Take Photo</Text>
             </TouchableOpacity>
           )}

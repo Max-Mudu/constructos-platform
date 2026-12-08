@@ -16,12 +16,15 @@
  *    content, captions or model output.
  *  - This module never writes labour, attendance, inventory, delivery,
  *    schedule or finance tables.
+ *  - While SENSITIVE_DATA_FIELDS is disabled (utils/sensitive-fields.ts), no
+ *    new safety incident is stored: assertNoNewIncidents, draftToStore.
  */
 import { randomUUID } from 'crypto';
 import { Prisma, DailyReport } from '@prisma/client';
 import { prisma } from '../../utils/prisma';
 import { todayInTimeZone } from '../../utils/company-date';
 import { env } from '../../utils/env';
+import { FieldNotCollectedError, sensitiveFieldsEnabled } from '../../utils/sensitive-fields';
 import { RequestUser } from '../../types';
 import { getAccessibleSiteIds } from '../../middleware/requireProjectAccess';
 import { StorageDriver, SIGNED_URL_TTL_SECONDS } from '../storage/types';
@@ -93,6 +96,31 @@ function parseExpectedUpdatedAt(value: string): Date {
 
 function isUniqueViolation(err: unknown): boolean {
   return err instanceof Prisma.PrismaClientKnownRequestError && err.code === 'P2002';
+}
+
+// ─── Safety incidents (data-minimisation setting) ────────────────────────────
+
+const incidentKey = (i: { type: string; description: string }) => JSON.stringify([i.type, i.description]);
+
+/**
+ * While SENSITIVE_DATA_FIELDS is disabled, content.safety.incidents may keep
+ * only incidents already stored on this report (all, some or none of them);
+ * adding or changing one is refused with 400 FIELD_NOT_COLLECTED.
+ */
+function assertNoNewIncidents(next: DailyReportContentV1, storedContent: unknown): void {
+  if (sensitiveFieldsEnabled() || next.safety.incidents.length === 0) return;
+  const stored = DailyReportContentV1.safeParse(storedContent);
+  const pool = stored.success ? stored.data.safety.incidents.map(incidentKey) : [];
+  for (const incident of next.safety.incidents) {
+    const at = pool.indexOf(incidentKey(incident));
+    if (at === -1) throw new FieldNotCollectedError('content.safety.incidents');
+    pool.splice(at, 1);
+  }
+}
+
+/** The AI draft as stored: without incidents while SENSITIVE_DATA_FIELDS is disabled. */
+function draftToStore(draft: DailyReportDraftV1): DailyReportDraftV1 {
+  return sensitiveFieldsEnabled() ? draft : { ...draft, safety: { ...draft.safety, incidents: [] } };
 }
 
 async function audit(
@@ -434,6 +462,7 @@ export async function updateReport(
     if (!parsed.success) {
       throw validationError('Invalid report content', { details: parsed.error.flatten() });
     }
+    assertNoNewIncidents(parsed.data, report.content);
     data.content = parsed.data as Prisma.InputJsonValue;
   }
 
@@ -513,7 +542,7 @@ export async function extractDraft(
     // Defence in depth: never store a draft that does not match the schema.
     const parsed = DailyReportDraftV1.safeParse(result.draft);
     if (!parsed.success) code = 'AI_ERROR';
-    else result = { ...result, draft: parsed.data };
+    else result = { ...result, draft: draftToStore(parsed.data) };
   } catch (err) {
     code = err instanceof ExtractionError ? err.code : 'AI_ERROR';
   }
