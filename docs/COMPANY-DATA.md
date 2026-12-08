@@ -139,3 +139,25 @@ Record the date and the count in the register.
 - A deletion changes the live database and the live bucket only. Copies of the company's data stay in the encrypted backups until those backups expire ([BACKUP-RESTORE.md](BACKUP-RESTORE.md) §8, "Deleted data and backups"). Backups are never edited to remove one company.
 - The backup taken in step 2 holds the company as it was just before the deletion. It is kept and expires like any other backup.
 - If a backup made before a deletion is ever restored, the company is back in the restored copy. Before anyone uses the restored system, repeat every deletion from the register made after that backup's time: `suspend`, then `delete`, with the restore as the backup reference. The register lives outside the database because the restored audit log does not show deletions made after the backup.
+
+## 5. One person's data
+
+When one person asks for their data to be deleted, their account is anonymised and the records their employer must keep stay. The request comes from the company's administrator, or from the person by email from the account's own address. The privacy notice says how it is checked and how fast it is done. Tell the company's administrator, record the request in the deletion register (§2, step 6), then run:
+
+```sh
+company-admin anonymise-user --company <slug> --email <address> --confirm-anonymise <address> --dry-run
+company-admin anonymise-user --company <slug> --email <address> --confirm-anonymise <address>
+```
+
+- It takes only a user of that company. The address is matched ignoring capitals, and a user of another company is refused. It also refuses the company's only active administrator: another administrator is added first (by the company on the web, or with `invite-admin`). If the whole company is leaving, delete the company instead (§2).
+- In one transaction:
+  - the name becomes "Deleted user", the email address `deleted-<id>@deleted.invalid`, and the phone is removed, as with `--retain financial`;
+  - the account is deactivated and cannot sign in;
+  - its sessions, setup and password-reset links and push devices are deleted;
+  - one audit row (`user_anonymised`) records the operator and the counts. It holds no personal data, and the command prints counts only.
+- Kept unchanged:
+  - every record that names the user: attendance, labour, deliveries, invoices and payments, pay-period locks, daily reports, drawings, instructions, project memberships, notifications and the rest;
+  - a worker record linked to the account (the company corrects or removes a worker's details on the web);
+  - the audit log. Its earlier rows keep the email address, IP addresses and device descriptions for as long as the company's audit log is kept (§3).
+- Not touched: backups. Copies stay until the backups expire, at most about 13 months (§4). After restoring an older backup, run the command again for every anonymisation in the register made after that backup's time.
+- Then complete the register entry (date, company, operator, exit code 0) and tell the person and the administrator that it is done.

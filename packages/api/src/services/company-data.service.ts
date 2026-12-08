@@ -1,6 +1,8 @@
 /**
  * A company's data: export (read-only) and deletion, for operators
- * (scripts/company-admin.ts "export", "delete" and "delete-files").
+ * (scripts/company-admin.ts "export", "delete" and "delete-files"), and the
+ * anonymisation of one user at the person's request ("anonymise-user":
+ * anonymiseUser).
  *
  * Every table that holds company data is listed in COMPANY_TABLES, in an order
  * where a table comes before the tables it references, so the same list is
@@ -487,6 +489,30 @@ export const distinctFileCount = (files: { store: FileStore; key: string }[]): n
 /** An anonymised user's email address ends with this. */
 const ANONYMISED_EMAIL_DOMAIN = '@deleted.invalid';
 
+/** Whether this is the email address of an anonymised user. */
+export const isAnonymisedEmail = (email: string): boolean => email.endsWith(ANONYMISED_EMAIL_DOMAIN);
+
+/**
+ * What anonymising a user writes: the person is removed (name, email address
+ * and phone), the account can no longer sign in (an unknown password,
+ * inactive, every session version ended) and its default project and site are
+ * cleared. The row stays, because records name it. Used by a deletion that
+ * keeps the financial records and by anonymiseUser.
+ */
+export function anonymisedUserData(userId: string): Prisma.UserUncheckedUpdateInput {
+  return {
+    email:          `deleted-${userId}${ANONYMISED_EMAIL_DOMAIN}`,
+    firstName:      'Deleted',
+    lastName:       'user',
+    phone:          null,
+    passwordHash:   randomBytes(32).toString('hex'),
+    isActive:       false,
+    sessionVersion: { increment: 1 },
+    defaultProjectId: null,
+    defaultSiteId:    null,
+  };
+}
+
 /** The tables a deletion keeps, of those this database has, and the SQL tables it lacks. */
 async function keptHere(tx: Tx, retain: Retention[]): Promise<{ kept: string[]; absent: string[] }> {
   const absent: string[] = [];
@@ -519,20 +545,7 @@ async function removeRows(
       select: { id: true },
     });
     for (const u of users) {
-      await tx.user.update({
-        where: { id: u.id },
-        data: {
-          email:          `deleted-${u.id}${ANONYMISED_EMAIL_DOMAIN}`,
-          firstName:      'Deleted',
-          lastName:       'user',
-          phone:          null,
-          passwordHash:   randomBytes(32).toString('hex'),
-          isActive:       false,
-          sessionVersion: { increment: 1 },
-          defaultProjectId: null,
-          defaultSiteId:    null,
-        },
-      });
+      await tx.user.update({ where: { id: u.id }, data: anonymisedUserData(u.id) });
     }
     anonymisedUsers = users.length;
   } else {
@@ -665,6 +678,92 @@ export async function deleteLateRows(
     }
     return { deleted, anonymisedUsers: removed.anonymisedUsers, files };
   }, { ...TX_OPTIONS, isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted });
+}
+
+// ─── One person's data ───────────────────────────────────────────────────────
+
+/** The user is the company's only active administrator: nothing was changed. */
+export class OnlyActiveAdminError extends Error {
+  constructor() {
+    super("The user is the company's only active administrator");
+    this.name = 'OnlyActiveAdminError';
+  }
+}
+
+/** What anonymising a user deletes besides the person's details. */
+export interface UserCredentials {
+  /** Session records (refresh tokens, with the IP address and device description). */
+  sessions:     number;
+  /** Of those, the sessions still open. */
+  openSessions: number;
+  /** Setup and password-reset links. */
+  links:        number;
+  /** Devices registered for push notifications. */
+  pushDevices:  number;
+}
+
+/** Counts what anonymiseUser would delete for this user. Writes nothing. */
+export async function userCredentialCounts(userId: string): Promise<UserCredentials> {
+  const [sessions, openSessions, links, pushDevices] = await Promise.all([
+    prisma.refreshToken.count({ where: { userId } }),
+    prisma.refreshToken.count({ where: { userId, revokedAt: null, expiresAt: { gt: new Date() } } }),
+    prisma.passwordResetToken.count({ where: { userId } }),
+    prisma.pushToken.count({ where: { userId } }),
+  ]);
+  return { sessions, openSessions, links, pushDevices };
+}
+
+/**
+ * Anonymises one user of the company at the person's request, in one
+ * transaction: their name, email address and phone are replaced as a deletion
+ * that keeps the financial records replaces them (anonymisedUserData), so the
+ * account can no longer sign in; their sessions, setup and password-reset
+ * links and push devices are deleted. Every row that names the user is kept
+ * unchanged (attendance, labour, deliveries, invoices, pay-period locks, the
+ * audit log and the rest). One audit row records it, with counts only.
+ *
+ * The company's active administrators are locked first, in the order
+ * setCompanyUserStatus locks them, so a deactivation at the same time cannot
+ * leave the company without one: OnlyActiveAdminError when the user is its
+ * only active administrator. Returns null, writing nothing, when the user is
+ * anonymised already.
+ */
+export async function anonymiseUser(
+  companyId: string,
+  userId: string,
+  audit: { operator: string; source: string },
+): Promise<UserCredentials | null> {
+  return prisma.$transaction(async (tx) => {
+    const admins = await tx.$queryRaw<Array<{ id: string }>>`
+      SELECT id FROM users
+      WHERE "companyId" = ${companyId} AND role = 'company_admin'::"UserRole" AND "isActive" = true
+      ORDER BY id
+      FOR UPDATE`;
+    const [user] = await tx.$queryRaw<Array<{ email: string; isActive: boolean }>>`
+      SELECT email, "isActive" FROM users WHERE id = ${userId} AND "companyId" = ${companyId} FOR UPDATE`;
+    if (!user) throw new Error('No such user in the company');
+    if (isAnonymisedEmail(user.email)) return null;
+    if (admins.length === 1 && admins[0]!.id === userId) throw new OnlyActiveAdminError();
+
+    const openSessions = await tx.refreshToken.count({ where: { userId, revokedAt: null, expiresAt: { gt: new Date() } } });
+    const sessions = (await tx.refreshToken.deleteMany({ where: { userId } })).count;
+    const links = (await tx.passwordResetToken.deleteMany({ where: { userId } })).count;
+    const pushDevices = (await tx.pushToken.deleteMany({ where: { userId } })).count;
+    await tx.user.update({ where: { id: userId }, data: anonymisedUserData(userId) });
+    const counts = { sessions, openSessions, links, pushDevices };
+    await tx.auditLog.create({
+      data: {
+        companyId,
+        userRole:      'operator',
+        action:        'update',
+        entityType:    'user',
+        entityId:      userId,
+        changesBefore: { isActive: user.isActive },
+        changesAfter:  { event: 'user_anonymised', isActive: false, ...counts, operator: audit.operator, source: audit.source },
+      },
+    });
+    return counts;
+  }, { isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted, maxWait: 10_000, timeout: 30_000 });
 }
 
 // ─── Stored files ────────────────────────────────────────────────────────────
