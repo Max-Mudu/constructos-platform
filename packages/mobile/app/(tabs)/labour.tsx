@@ -18,6 +18,7 @@ import {
   KeyboardAvoidingView, Platform,
 } from 'react-native';
 import { useAuthStore } from '../../src/store/auth.store';
+import { businessToday, periodUpToToday } from '../../src/utils/businessDate';
 import { useModalTopInset } from '../../src/hooks/useAppBarInset';
 import { labourApi, LabourListResponse } from '../../src/api/labour';
 import { attendanceApi } from '../../src/api/attendance';
@@ -33,12 +34,10 @@ import { enqueueOutcome, offlineQueue, shouldQueueAfterError } from '../../src/u
 import { OfflineSyncPanel } from '../../src/components/OfflineSyncPanel';
 import { formatLabourCost, labourCostTotals } from '../../src/utils/labourCost';
 import { bookableWorkers } from '../../src/utils/workers';
+import { formCache, offlineListNote, type ProjectOption, type SiteOption, type WorkerOption } from '../../src/utils/formCache';
 import { useOfflineQueue } from '../../src/hooks/useOfflineQueue';
 import {
   LabourEntry,
-  Worker,
-  Project,
-  JobSite,
   AttendanceRecord,
   AttendanceStatus,
 } from '../../src/types';
@@ -127,30 +126,32 @@ function CreateLabourModal({
     ['super_admin', 'company_admin', 'finance_officer'].includes(authUser.role)
     || (authUser.role === 'project_manager' && authUser.canViewFinance === true)
   );
-  const [projects, setProjects] = useState<Project[]>([]);
-  const [sites, setSites] = useState<JobSite[]>([]);
-  const [workers, setWorkers] = useState<Worker[]>([]);
+  const [projects, setProjects] = useState<ProjectOption[]>([]);
+  const [sites, setSites] = useState<SiteOption[]>([]);
+  const [workers, setWorkers] = useState<WorkerOption[]>([]);
   const [projectId, setProjectId] = useState(defProjId ?? '');
   const [siteId, setSiteId] = useState(defSiteId ?? '');
   const [workerId, setWorkerId] = useState('');
-  const [date, setDate] = useState(new Date().toISOString().split('T')[0] ?? '');
+  const [date, setDate] = useState(() => businessToday());
   const [hours, setHours] = useState('8');
   const [rate, setRate] = useState('');
   const [notes, setNotes] = useState('');
   const [saving, setSaving] = useState(false);
+  // Set when the lists come from this phone (no connection): how old they are.
+  const [listNote, setListNote] = useState<string | null>(null);
 
   useEffect(() => {
+    setListNote(null);
     if (!visible) return;
-    setDate(new Date().toISOString().split('T')[0] ?? '');
+    setDate(businessToday());
     // Labour cannot be recorded for an inactive worker, so only active ones are offered.
-    if (hasDefaultContext) {
-      workersApi.list().then((w) => setWorkers(bookableWorkers(w))).catch(() => {});
-    } else {
-      Promise.all([projectsApi.list(), workersApi.list()])
-        .then(([p, w]) => {
-          setProjects(p);
-          setWorkers(bookableWorkers(w));
-        })
+    // Only those are kept for offline use.
+    formCache.load('workers', 'worker', async () => bookableWorkers(await workersApi.list()))
+      .then((r) => { setWorkers(r.value); if (r.fromCache) setListNote(offlineListNote(r.savedAt)); })
+      .catch(() => {});
+    if (!hasDefaultContext) {
+      formCache.load('projects', 'project', () => projectsApi.list())
+        .then((r) => { setProjects(r.value); if (r.fromCache) setListNote(offlineListNote(r.savedAt)); })
         .catch(() => {});
     }
   }, [visible]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -160,7 +161,7 @@ function CreateLabourModal({
     setSiteId('');
 
     try {
-      setSites(await projectsApi.listSites(pid));
+      setSites((await formCache.load(`sites:${pid}`, 'site', () => projectsApi.listSites(pid))).value);
     } catch {
       setSites([]);
     }
@@ -269,6 +270,7 @@ function CreateLabourModal({
             </>
           )}
 
+          {listNote && <Text style={styles.emptyText}>{listNote}</Text>}
           <Text style={[styles.fieldLabel, { marginTop: hasDefaultContext ? 0 : 12 }]}>Worker *</Text>
           {workers.length === 0 ? (
             <Text style={styles.emptyText}>No workers found</Text>
@@ -334,25 +336,9 @@ const DATE_FILTERS: Array<{ label: string; value: DateFilter }> = [
 ];
 
 function getDateRange(filter: DateFilter): { startDate?: string; endDate?: string } {
-  const now = new Date();
-  const fmt = (d: Date) => d.toISOString().split('T')[0] ?? '';
-
-  if (filter === 'today') {
-    return { startDate: fmt(now), endDate: fmt(now) };
-  }
-
-  if (filter === 'week') {
-    const start = new Date(now);
-    start.setDate(now.getDate() - now.getDay());
-    return { startDate: fmt(start), endDate: fmt(now) };
-  }
-
-  if (filter === 'month') {
-    const start = new Date(now.getFullYear(), now.getMonth(), 1);
-    return { startDate: fmt(start), endDate: fmt(now) };
-  }
-
-  return {};
+  if (filter === 'all') return {};
+  // This list's weeks start on Sunday, as before.
+  return periodUpToToday(filter, businessToday(), 0);
 }
 
 // ─── Labour List ──────────────────────────────────────────────────────────────

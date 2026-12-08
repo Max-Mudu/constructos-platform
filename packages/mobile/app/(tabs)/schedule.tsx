@@ -8,6 +8,7 @@ import { useAuthStore } from '../../src/store/auth.store';
 import { projectsApi } from '../../src/api/projects';
 import { schedulesApi } from '../../src/api/schedules';
 import { contractorsApi } from '../../src/api/contractors';
+import { addDays, businessToday, formatDayMonth, weekdayOf, weekOf } from '../../src/utils/businessDate';
 import { Project, JobSite, ScheduleTask, ScheduleTaskStatus, Contractor, ScheduleActivity } from '../../src/types';
 import { useAppBarInset, useModalTopInset } from '../../src/hooks/useAppBarInset';
 
@@ -57,7 +58,7 @@ function normalizeDate(value: string | null | undefined) {
 }
 
 function todayString() {
-  return new Date().toISOString().split('T')[0] ?? '';
+  return businessToday();
 }
 
 function getStatusConfig(status: ScheduleTaskStatus) {
@@ -90,27 +91,19 @@ function isOnDay(task: ScheduleTaskWithContext, day: string) {
   return false;
 }
 
-function getWeekDays(): { date: string; day: string; dayNum: number }[] {
-  const today     = new Date();
-  const dayOfWeek = today.getDay();
-  const monday    = new Date(today);
-  monday.setDate(today.getDate() - (dayOfWeek === 0 ? 6 : dayOfWeek - 1));
+/** The days of today's week, Monday first. */
+function getWeekDays(today: string): { date: string; day: string; dayNum: number }[] {
   const labels = ['Su', 'Mo', 'Tu', 'We', 'Th', 'Fr', 'Sa'];
-  return Array.from({ length: 7 }, (_, i) => {
-    const d = new Date(monday);
-    d.setDate(monday.getDate() + i);
-    return {
-      date:   d.toISOString().split('T')[0]!,
-      day:    labels[d.getDay()] ?? 'Mo',
-      dayNum: d.getDate(),
-    };
-  });
+  return weekOf(today, 1).map((date) => ({
+    date,
+    day:    labels[weekdayOf(date)] ?? 'Mo',
+    dayNum: Number(date.slice(8, 10)),
+  }));
 }
 
-function fmtDate(iso: string | null | undefined): string {
-  if (!iso) return '—';
-  const d = new Date(iso);
-  return d.toLocaleDateString('en-GB', { day: 'numeric', month: 'short' });
+/** Every value shown with this is a calendar date (a date-only field or a day of the week strip). */
+function fmtDate(value: string | null | undefined): string {
+  return formatDayMonth(value);
 }
 
 function fmtTimeAgo(iso: string): string {
@@ -678,8 +671,8 @@ export default function ScheduleScreen() {
   const [selectedTask, setSelectedTask] = useState<ScheduleTaskWithContext | null>(null);
   const [showUpdate,   setShowUpdate]   = useState(false);
 
-  const weekDays = useMemo(() => getWeekDays(), []);
   const todayStr = todayString();
+  const weekDays = useMemo(() => getWeekDays(todayStr), [todayStr]);
 
   async function load() {
     try {
@@ -789,9 +782,7 @@ export default function ScheduleScreen() {
   }, [filter, selectedDay, tasks]);
 
   const upcomingDeadlines = useMemo(() => {
-    const week = new Date();
-    week.setDate(week.getDate() + 7);
-    const weekStr = week.toISOString().split('T')[0]!;
+    const weekStr = addDays(todayStr, 7);
     return tasks
       .filter((t) => {
         const end = normalizeDate(t.plannedEndDate);

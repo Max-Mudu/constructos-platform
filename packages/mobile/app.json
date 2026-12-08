@@ -49,6 +49,7 @@
       },
       "package": "com.constructos.app",
       "versionCode": 1,
+      "allowBackup": false,
       "permissions": [
         "CAMERA",
         "WRITE_EXTERNAL_STORAGE",
