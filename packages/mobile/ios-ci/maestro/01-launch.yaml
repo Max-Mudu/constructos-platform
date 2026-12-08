@@ -9,3 +9,9 @@ appId: com.constructos.app
 - assertVisible: "Sign in to your workspace"
 - assertNotVisible: ".*no server address configured.*"
 - takeScreenshot: 01-login-screen
+# The privacy policy link (EXPO_PUBLIC_PRIVACY_URL is set for this build).
+- scrollUntilVisible:
+    element:
+      text: "Privacy policy"
+    direction: DOWN
+- assertVisible: "Privacy policy"
