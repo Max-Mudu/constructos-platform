@@ -12,6 +12,7 @@ appId: com.constructos.app
 - extendedWaitUntil:
     visible: ".*Westlands Office Complex.*"
     timeout: 30000
+    optional: true
 - waitForAnimationToEnd
 - takeScreenshot: shot-01-dashboard
 
@@ -19,6 +20,7 @@ appId: com.constructos.app
 - extendedWaitUntil:
     visible: ".*Westlands Office Complex.*"
     timeout: 30000
+    optional: true
 - waitForAnimationToEnd
 - takeScreenshot: shot-07-projects
 

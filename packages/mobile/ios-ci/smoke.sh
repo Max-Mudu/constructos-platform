@@ -805,7 +805,7 @@ demo_seed() {
   if ( set -a; . "$RUNNER_TEMP/api.env"; set +a
        cd "$API_REPO_ROOT/packages/api" || exit 1
        npx --no-install tsx prisma/seed.ts > "$OUT/logs/demo-seed.log" 2>&1 || { tail -n 30 "$OUT/logs/demo-seed.log"; exit 1; }
-       node "$HERE/demo-accounts.mjs" "$API_REPO_ROOT/packages/api" ); then
+       SMOKE_PASSWORD="$SMOKE_PASSWORD" node "$HERE/demo-accounts.mjs" "$API_REPO_ROOT/packages/api" ); then
     echo "Demo seed: done ($(grep -c '' "$OUT/logs/demo-seed.log") log lines)"
     echo "::endgroup::"
   else
@@ -823,6 +823,8 @@ build_facts() {
   echo "UIBackgroundModes = $(/usr/libexec/PlistBuddy -c 'Print :UIBackgroundModes' "$APP_PATH/Info.plist" 2>&1 | tr -s ' \n' ' ')"
   echo "UIRequiredDeviceCapabilities = $(/usr/libexec/PlistBuddy -c 'Print :UIRequiredDeviceCapabilities' "$APP_PATH/Info.plist" 2>&1 | tr -s ' \n' ' ')"
   echo "UIDeviceFamily = $(/usr/libexec/PlistBuddy -c 'Print :UIDeviceFamily' "$APP_PATH/Info.plist" 2>&1 | tr -s ' \n' ' ')"
+  echo "--- scene manifest (UIKit scene life cycle)"
+  plutil -p "$APP_PATH/Info.plist" | grep -A 12 "UIApplicationSceneManifest" || echo "(none)"
   echo "--- usage descriptions"
   plutil -p "$APP_PATH/Info.plist" | grep -E 'UsageDescription' || echo "(none)"
   ent="$(find "$HERE/../ios" -maxdepth 2 -name '*.entitlements' | head -n 1)"
