@@ -1,7 +1,8 @@
 /**
  * Operator commercial administration (scripts/company-admin.ts): list,
  * subscription (with per-active-site pricing, recorded only), suspend /
- * reactivate, invite another company admin and send them a new setup link.
+ * reactivate (through setCompanyActive, which the API enforces), invite
+ * another company admin and send them a new setup link.
  * Same safety rules as create-first-company: the target database is shown
  * and must be confirmed, production needs --confirm-production, every change
  * writes an audit row naming the operator, and nothing secret is printed.
@@ -180,20 +181,48 @@ describe('subscription and list', () => {
 });
 
 describe('suspend and reactivate', () => {
-  it('changes the status once, audits it with the reason and operator, and says what is enforced', async () => {
-    const { company } = await createTestCompany(app, 'ops-susp');
+  it('changes the status once through setCompanyActive, which the API enforces at once, and says what is enforced', async () => {
+    const { company, admin } = await createTestCompany(app, 'ops-susp');
+    const me = () => app.inject({ method: 'GET', url: '/api/v1/auth/me', headers: { authorization: `Bearer ${admin.accessToken}` } });
+    expect((await me()).statusCode).toBe(200);
+
     const s = await cli(['suspend', '--company', 'ops-susp', '--reason', 'Unpaid since November']);
     expect(s.code).toBe(EXIT.OK);
-    expect(s.text).toContain('ops-susp is now suspended.');
-    expect(s.text).toContain('Warning: this build records the status only; signing in and API access are not yet blocked for a suspended company.');
+    expect(s.text).toContain(
+      'ops-susp is now suspended. Its users can no longer sign in, use the API or use setup and password-reset links, ' +
+      'and no push notifications are sent to them; open live-update streams close within about 25 seconds. ' +
+      'Its data is kept: reactivate gives the access back.');
     expect((await prisma.company.findUniqueOrThrow({ where: { id: company.id } })).isActive).toBe(false);
-    expect((await cli(['suspend', '--company', 'ops-susp', '--reason', 'again'])).text).toContain('already suspended');
-    expect((await cli(['reactivate', '--company', 'ops-susp', '--reason', 'Paid'])).code).toBe(EXIT.OK);
+    const refused = await me();
+    expect([refused.statusCode, refused.json().code]).toEqual([403, 'COMPANY_SUSPENDED']);
+    const again = await cli(['suspend', '--company', 'ops-susp', '--reason', 'again']);
+    expect(again.code).toBe(EXIT.OK);
+    expect(again.text).toContain('ops-susp is already suspended. Nothing was changed.');
+
+    const back = await cli(['reactivate', '--company', 'ops-susp', '--reason', 'Paid']);
+    expect(back.code).toBe(EXIT.OK);
+    expect(back.text).toContain('ops-susp is now active: its users have access again.');
     expect((await prisma.company.findUniqueOrThrow({ where: { id: company.id } })).isActive).toBe(true);
+    expect((await me()).statusCode).toBe(200);
 
     const audits = await prisma.auditLog.findMany({ where: { companyId: company.id, entityType: 'company' }, orderBy: { createdAt: 'asc' } });
-    expect(audits.map((a) => (a.changesAfter as { event: string }).event)).toEqual(['company_suspended', 'company_reactivated']);
-    expect(audits[0]!.changesAfter).toMatchObject({ reason: 'Unpaid since November', operator: 'ops-test' });
+    expect(audits.map((a) => [a.userRole, (a.changesAfter as { event: string }).event])).toEqual([
+      ['operator', 'company_suspended'], ['operator', 'company_reactivated'],
+    ]);
+    expect(audits[0]!.changesAfter).toMatchObject({ isActive: false, reason: 'Unpaid since November', operator: 'ops-test', source: 'company-admin' });
+    expect(audits[1]!.changesAfter).toMatchObject({ isActive: true, reason: 'Paid', operator: 'ops-test', source: 'company-admin' });
+  });
+
+  it('refuses an empty reason or one over 500 characters, changing nothing', async () => {
+    const { company } = await createTestCompany(app, 'ops-reason');
+    const empty = await cli(['suspend', '--company', 'ops-reason', '--reason', '   ']);
+    expect(empty.code).toBe(EXIT.USAGE);
+    expect(empty.text).toContain('--reason must not be empty');
+    const long = await cli(['suspend', '--company', 'ops-reason', '--reason', 'x'.repeat(501)]);
+    expect(long.code).toBe(EXIT.USAGE);
+    expect(long.text).toContain('--reason must be at most 500 characters');
+    expect((await prisma.company.findUniqueOrThrow({ where: { id: company.id } })).isActive).toBe(true);
+    expect(await prisma.auditLog.count({ where: { companyId: company.id, entityType: 'company' } })).toBe(0);
   });
 });
 
@@ -272,6 +301,22 @@ describe('invite-admin', () => {
     expect(await prisma.passwordResetToken.count()).toBe(0);
     expect(sent).toHaveLength(0);
     expect(await prisma.user.count({ where: { companyId: company.id } })).toBe(1);
+  });
+
+  it('refuses a suspended company, whose setup links could not be used, for a new administrator and for a new link', async () => {
+    const { company } = await createTestCompany(app, 'ops-inv-susp');
+    expect((await cli(['suspend', '--company', 'ops-inv-susp', '--reason', 'Unpaid'])).code).toBe(EXIT.OK);
+    for (const args of [
+      ['--email', 'new@ops.test', '--first-name', 'N', '--last-name', 'N'],
+      ['--email', 'admin-ops-inv-susp@test.com', '--first-name', 'A', '--last-name', 'B', '--resend-setup-email'],
+    ]) {
+      const res = await cli(['invite-admin', '--company', 'ops-inv-susp', ...args]);
+      expect([args[1], res.code]).toEqual([args[1], EXIT.REFUSED]);
+      expect(res.text).toContain('ops-inv-susp is suspended, so a setup link could not be used. Reactivate it first. Nothing was changed.');
+    }
+    expect(await prisma.user.count({ where: { companyId: company.id } })).toBe(1);
+    expect(await prisma.passwordResetToken.count()).toBe(0);
+    expect(sent).toHaveLength(0);
   });
 });
 

@@ -16,12 +16,17 @@
  *       [--active-sites <n> --price-per-site <amount> --currency <ISO 4217 code>]
  *                              Per-active-site pricing: the three go together. Recorded only;
  *                              nothing is computed or charged.
- *   suspend | reactivate       --company <slug> --reason <text>
+ *   suspend | reactivate       --company <slug> --reason <text> (at most 500 characters)
+ *                              While a company is suspended its users cannot sign in or use the
+ *                              API, setup or password-reset links, and no push notifications are
+ *                              sent to them (services/company.service.ts setCompanyActive).
+ *                              Nothing is deleted; reactivate gives the access back.
  *   invite-admin               --company <slug> --email <email> --first-name <n> --last-name <n>
  *                              [--resend-setup-email]
  *                              The new administrator chooses a password through the emailed
  *                              setup link. The same command with --resend-setup-email sends a
  *                              new link while they have not used one; earlier links stop working.
+ *                              Refused while the company is suspended: the link could not be used.
  *   export                     --company <slug> --out <directory>
  *                              One JSON and one CSV file per table, plus manifest.json listing
  *                              row counts and stored-file keys. Read-only.
@@ -73,7 +78,7 @@ import {
   CliDeps, CliIo, defaultDeps, deliverSetupLink, describeDatabase, issueSetupLink, Refusal, refuseUnusableSetupLink,
   resendSetupLink,
 } from './create-first-company';
-import { COMPANY_SUSPENSION_ENFORCED, setCompanyActive } from '../services/company.service';
+import { setCompanyActive } from '../services/company.service';
 import {
   CompanyActiveError, companyPrefixes, deleteCompanyData, DeleteResult, deleteStoredFiles, distinctFileCount,
   exportCompanyData, FileStore, FileStores, newExportDir, RETENTION_OPTIONS, Retention,
@@ -141,8 +146,8 @@ const COMMANDS = {
       }
     }),
   },
-  suspend:      { values: { '--company': 'company', '--reason': 'reason' }, required: ['--company', '--reason'], schema: z.object({ company: text(255), reason: text(1000) }) },
-  reactivate:   { values: { '--company': 'company', '--reason': 'reason' }, required: ['--company', '--reason'], schema: z.object({ company: text(255), reason: text(1000) }) },
+  suspend:      { values: { '--company': 'company', '--reason': 'reason' }, required: ['--company', '--reason'], schema: z.object({ company: text(255), reason: text(500) }) },
+  reactivate:   { values: { '--company': 'company', '--reason': 'reason' }, required: ['--company', '--reason'], schema: z.object({ company: text(255), reason: text(500) }) },
   'invite-admin': {
     values: { '--company': 'company', '--email': 'email', '--first-name': 'firstName', '--last-name': 'lastName' },
     required: ['--company', '--email', '--first-name', '--last-name'],
@@ -362,17 +367,28 @@ async function setActive(isActive: boolean, o: Record<string, unknown>, c: Commo
     io.out(`Dry run: would ${isActive ? 'reactivate' : 'suspend'} ${company.slug}. Nothing was written.`);
     return EXIT.OK;
   }
-  await setCompanyActive(company.id, { isActive, reason: o.reason as string, actor: { operator: c.operator! }, source: SOURCE });
-  io.out(`${company.slug} is now ${isActive ? 'active' : 'suspended'}.`);
-  if (!COMPANY_SUSPENSION_ENFORCED) {
-    io.out('Warning: this build records the status only; signing in and API access are not yet blocked for a suspended company.');
+  // Writes the audit row (reason, operator, source) in the same transaction.
+  const result = await setCompanyActive(company.id, isActive, o.reason as string, { operator: c.operator!, source: SOURCE });
+  if (!result.changed) {
+    // Another run changed it between the check above and this one.
+    io.out(`${company.slug} is already ${isActive ? 'active' : 'suspended'}. Nothing was changed.`);
+    return EXIT.OK;
   }
+  io.out(isActive
+    ? `${company.slug} is now active: its users have access again.`
+    : `${company.slug} is now suspended. Its users can no longer sign in, use the API or use setup and password-reset links, ` +
+      'and no push notifications are sent to them; open live-update streams close within about 25 seconds. ' +
+      'Its data is kept: reactivate gives the access back.');
   return EXIT.OK;
 }
 
 async function inviteAdmin(o: Record<string, unknown>, c: Common, io: CliIo, deps: AdminDeps): Promise<number> {
   const company = await findCompany(o.company as string);
   refuseIfDeleted(company, 'inviting an administrator');
+  if (!company.isActive) {
+    // A suspended company's setup links are refused until it is reactivated.
+    throw new Refusal(`${company.slug} is suspended, so a setup link could not be used. Reactivate it first. Nothing was changed.`);
+  }
   const email = o.email as string;
   const existing = await prisma.user.findUnique({ where: { email }, select: { id: true, companyId: true, role: true } });
   const adminHere = existing !== null && existing.companyId === company.id && existing.role === 'company_admin';
