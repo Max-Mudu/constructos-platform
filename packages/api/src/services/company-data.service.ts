@@ -491,8 +491,9 @@ export async function deleteCompanyData(
 ): Promise<DeleteResult> {
   return prisma.$transaction(async (tx) => {
     await allowLongTransaction(tx);
-    // Locked until the commit: a reactivation waits for the deletion, and one
-    // made since this transaction began makes it fail.
+    // Locked until the commit, so the company cannot be reactivated while its
+    // data is deleted; a reactivation committed since this transaction began
+    // makes it fail.
     const [company] = await tx.$queryRaw<Array<{ slug: string; isActive: boolean }>>`
       SELECT "slug", "isActive" FROM "companies" WHERE "id" = ${companyId} FOR UPDATE`;
     if (!company) throw new Error('No such company');

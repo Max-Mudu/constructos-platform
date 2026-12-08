@@ -396,9 +396,9 @@ describe('export', () => {
       expect(SECRET.test(column.toLowerCase())).toBe(true);
     }
     const all = files.filter((f) => f !== 'manifest.json').map((f) => readFileSync(path.join(dir, f), 'utf8')).join('\n');
-    for (const leak of [b.company.id, b.admin.id, b.admin.email, b.slug, b.invoice.id, 'passwordHash',
+    for (const absent of [b.company.id, b.admin.id, b.admin.email, b.slug, b.invoice.id, 'passwordHash',
       'hash-exp-a-secret', 'refresh-exp-a-secret', 'push-exp-a-secret']) {
-      expect(all).not.toContain(leak);
+      expect(all).not.toContain(absent);
     }
 
     // CSV text is neutralised for spreadsheets; JSON keeps the value.
@@ -557,13 +557,13 @@ describe('delete', () => {
 
     const manifestPath = path.join(exportDir(), 'manifest.json');
     // Only the manifest this deletion recorded, only for the tombstone, with --confirm-delete.
-    const tampered = path.join(out, 'tampered.json');
-    const forged = JSON.parse(readFileSync(manifestPath, 'utf8'));
-    forged.files.push({ table: 'x', field: 'fileKey', store: 'uploads', key: 'photos/someone-else.jpg' });
-    writeFileSync(tampered, JSON.stringify(forged, null, 2));
-    const refusedTampered = await cli(['delete-files', '--company', tomb, '--manifest', tampered, '--confirm-delete', tomb], deps(s));
-    expect(refusedTampered.code).toBe(EXIT.REFUSED);
-    expect(refusedTampered.text).toContain('is not the manifest that a deletion of');
+    const editedPath = path.join(out, 'edited.json');
+    const edited = JSON.parse(readFileSync(manifestPath, 'utf8'));
+    edited.files.push({ table: 'x', field: 'fileKey', store: 'uploads', key: 'photos/someone-else.jpg' });
+    writeFileSync(editedPath, JSON.stringify(edited, null, 2));
+    const refusedEdited = await cli(['delete-files', '--company', tomb, '--manifest', editedPath, '--confirm-delete', tomb], deps(s));
+    expect(refusedEdited.code).toBe(EXIT.REFUSED);
+    expect(refusedEdited.text).toContain('is not the manifest that a deletion of');
     expect((await cli(['delete-files', '--company', tomb, '--manifest', manifestPath, '--confirm-delete', 'x'], deps(s))).code).toBe(EXIT.USAGE);
     const other = await world('del-live');
     const copy = path.join(out, 'copy.json');
