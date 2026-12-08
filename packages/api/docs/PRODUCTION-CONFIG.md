@@ -55,7 +55,7 @@ Run it once per secret. Never reuse a value across variables or environments.
 |---|---|---|---|
 | `TRUST_PROXY` | Recommended | trust none | The number of reverse-proxy hops between the client and the API, or a comma-separated list of proxy IPs/CIDRs (or `loopback`, `linklocal`, `uniquelocal`). `true` (trust everything) is rejected at boot. See §3. |
 | `SSE_ENABLED` | Optional | `false` in production, `true` elsewhere | Server-sent events at `GET /api/v1/events`. Keep it off for the pilot. With it off, the web and Android apps stop trying to connect after the first `404 SSE_DISABLED` answer and load fresh data when a page is opened or pulled to refresh; nothing updates in place, and the web sidebar shows the live-update status as disconnected. |
-| `SITE_SCOPE_STRICT` | Optional | `false` | Opt-in site scoping: it applies the membership site rule to more roles and modules. Turn it on only after reviewing project memberships. Only `true` or `false` is accepted. |
+| `SITE_SCOPE_STRICT` | Optional | `true` in production, `false` elsewhere | Site scoping: a site supervisor, viewer or consultant whose project membership names a site sees only that site, plus project-level drawings and instructions; a membership without a site covers the whole project. A person added on the Team page is a member of the site chosen there; for the whole project, remove them on the project's Members page and add them again with "All sites". Leave it unset in production. `false` turns it off, and the start-up log then warns. Only `true` or `false` is accepted. |
 
 ### Email (SMTP)
 
@@ -267,7 +267,7 @@ Work through this in order for each Railway environment (QA first, then producti
 | `DAILY_REPORT_AI_PROVIDER` | `disabled`, or `anthropic` after approval | |
 | `ANTHROPIC_API_KEY` | Only with `anthropic`: a spend-limited workspace key | |
 
-Optional, with sensible defaults: `SITE_SCOPE_STRICT` (`false`; turn it on only after reviewing project memberships), `JWT_EXPIRES_IN` (`15m`), `DAILY_REPORT_AI_MODEL`, `DAILY_REPORT_AI_TIMEOUT_MS`, `DAILY_REPORT_AI_DAILY_CAP_PER_COMPANY`.
+Optional, with sensible defaults: `SITE_SCOPE_STRICT` (on in production; leave it unset), `JWT_EXPIRES_IN` (`15m`), `DAILY_REPORT_AI_MODEL`, `DAILY_REPORT_AI_TIMEOUT_MS`, `DAILY_REPORT_AI_DAILY_CAP_PER_COMPANY`.
 
 Storage details, costs and the move from local disk are in [STORAGE-R2.md](STORAGE-R2.md).
 

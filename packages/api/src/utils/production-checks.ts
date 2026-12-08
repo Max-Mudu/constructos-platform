@@ -51,6 +51,7 @@ export function productionStartupErrors(input: StartupSecretsInput): string[] {
 export interface StartupWarningsInput {
   sseEnabled:         boolean;
   publicRegistration: boolean;
+  siteScopeStrict:    boolean;
   corsOrigin:         string;
 }
 
@@ -67,6 +68,12 @@ export function productionStartupWarnings(input: StartupWarningsInput): string[]
     warnings.push(
       'ALLOW_PUBLIC_REGISTRATION is on in production; confirm that this is intended for this deployment. ' +
       'Companies are normally created by an operator (docs/DEPLOYMENT.md).',
+    );
+  }
+  if (!input.siteScopeStrict) {
+    warnings.push(
+      'SITE_SCOPE_STRICT is off in production; confirm that this is intended for this deployment. ' +
+      'With it on (the production default), members assigned to one site see only that site and project-level records.',
     );
   }
   const cors = input.corsOrigin.trim();

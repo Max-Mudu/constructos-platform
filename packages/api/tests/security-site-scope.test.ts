@@ -1,15 +1,16 @@
 /**
- * SITE_SCOPE_STRICT — opt-in consistent site scoping.
+ * SITE_SCOPE_STRICT — consistent site scoping (on by default in production).
  *
  * Every case runs twice:
- *  - flag off (default): today's rules — only site_supervisor is limited by a
+ *  - flag off (the default outside production): only site_supervisor is limited by a
  *    site-scoped membership, and drawings/instructions are project-wide for
  *    every project member;
  *  - flag on: the Daily Report rule everywhere — site_supervisor, viewer and
  *    consultant with a membership naming a site see only that site; drawings
  *    and instructions are limited to their site plus project-level records
  *    (siteId null), plus instructions the actor issued. Project managers,
- *    contractors and finance officers are unchanged.
+ *    contractors, finance officers and company admins are unchanged. The
+ *    dashboard's delivery and instruction figures follow the same rules.
  *
  * World: one project with sites A and B. Site-limited users are members with
  * siteId = A; "*All" users are members with siteId = null. Records under test
@@ -220,7 +221,7 @@ function req(user: TestUser, method: 'GET' | 'POST' | 'PATCH', url: string, payl
 
 const ids = (rows: Array<{ id: string }>) => new Set(rows.map((r) => r.id));
 
-it('SITE_SCOPE_STRICT defaults to off', () => {
+it('SITE_SCOPE_STRICT defaults to off outside production', () => {
   expect(savedFlag).toBe(false);
 });
 
@@ -324,6 +325,36 @@ describe.each([false, true])('SITE_SCOPE_STRICT=%s', (flag) => {
       const bySite = await req(u(), 'GET', `/api/v1/reports/consultants?projectId=${w.projectId}&siteId=${w.siteB}`);
       expect(bySite.statusCode).toBe(!allowed ? 403 : siteScoped(a, flag) ? 404 : 200);
     });
+
+    it('dashboard: delivery and instruction figures follow the same rules', async () => {
+      const res = await req(u(), 'GET', '/api/v1/dashboard');
+      expect(res.statusCode).toBe(200);
+      const stats = res.json().stats;
+      // The one delivery is on site B.
+      expect(stats.deliveries.totalCount).toBe(siteScoped(a, flag) ? 0 : 1);
+      // Five open instructions: on A, on B, project-level, and the consultant's own on A and on B.
+      const open = a.role === 'contractor' ? 1 // only the one directed at them (on B)
+        : !docScoped(a, flag) ? 5
+        : a.role === 'consultant' ? 4           // loses only the admin's on B
+        : 3;                                    // on A, project-level, the consultant's on A
+      expect(stats.instructions.open).toBe(open);
+    });
+  });
+
+  // ── Company admin: never limited by a site ─────────────────────────────────
+  it('company admin sees every site, record, file and figure', async () => {
+    const admin = w.admin;
+    expect(ids((await req(admin, 'GET', `${P()}/sites`)).json().sites).has(w.siteB)).toBe(true);
+    expect((await req(admin, 'GET', `${P()}/sites/${w.siteB}/deliveries`)).statusCode).toBe(200);
+    expect((await req(admin, 'GET', `${P()}/sites/${w.siteB}/schedule/packages`)).statusCode).toBe(200);
+    expect((await req(admin, 'GET', `${P()}/drawings/${w.drawingB}`)).statusCode).toBe(200);
+    expect((await req(admin, 'GET', `${P()}/instructions/${w.instrB}`)).statusCode).toBe(200);
+    expect((await req(admin, 'GET', `/uploads/${w.revisionKeyB}`)).statusCode).toBe(200);
+    const report = await req(admin, 'GET', `/api/v1/reports/consultants?projectId=${w.projectId}&siteId=${w.siteB}`);
+    expect(report.statusCode).toBe(200);
+    const stats = (await req(admin, 'GET', '/api/v1/dashboard')).json().stats;
+    expect(stats.deliveries.totalCount).toBe(1);
+    expect(stats.instructions.open).toBe(5);
   });
 
   // ── Writes (run after the read matrix: they add rows) ──────────────────────
