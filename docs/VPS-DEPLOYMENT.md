@@ -90,6 +90,26 @@ Members of the `docker` group can become root on the server. Protect the deploy 
 
 If the provider has its own network firewall, allow TCP 22, 80 and 443 there too.
 
+## Settings with the wizard (once)
+
+After the bootstrap, [`deploy/setup-production.sh`](../deploy/setup-production.sh) does the rest of the server set-up in one session, instead of the manual steps in [Database roles](#database-roles), [Settings files](#settings-files-once), the backup set-up and the deploy key of [Deploying from GitHub](#deploying-from-github-optional-later). As root, from the same reviewed checkout:
+
+```sh
+cd /root/constructos-setup
+./deploy/setup-production.sh --dry-run     # the plan: asks nothing, changes nothing
+./deploy/setup-production.sh
+```
+
+It asks only for what the providers give you: the domain, `ACME_EMAIL`, the DigitalOcean host, `doadmin` password and CA certificate (a file such as `/root/db-ca.crt`, or pasted), the Resend key, the R2 and B2 endpoints and key pairs, and the backup public key (`age1...`). It checks each answer and reads keys and passwords without showing them. Then it:
+
+- creates or updates `cos_app` and `constructos_backup` with new generated passwords, as `doadmin` with `sslmode=verify-full` (`create-app-role.sql`, `ops/backup/sql/backup-role.sql`; direct read grants where `pg_read_all_data` cannot be granted);
+- writes `/etc/constructos/api.env`, `migrate.env` and `stack.env` (root:deploy, 0640) from the examples, with generated JWT secrets, and `certs/db-ca.crt`;
+- sets up the backups as in [BACKUP-RESTORE.md](BACKUP-RESTORE.md): account, `/etc/constructos-backup`, the root-owned copy in `/opt/constructos/ops/backup`, and the systemd units, installed but not started;
+- makes the GitHub deploy key: the public half limited to `deploy/remote.sh`, the private half shown once when you ask for it, then deleted;
+- prints the commands that start the backups after the first deploy, and the four `production` secrets (`DEPLOY_KNOWN_HOSTS` from the server's own host key, with its fingerprint).
+
+It refuses to run while settings exist. `--force` first keeps a root-only copy in `/root/constructos-settings-<time>/`, then replaces everything, passwords included: deploy the current commit again afterwards. Apart from that one deploy key, no secret is shown, logged or put on a command line.
+
 ## Database roles
 
 Two roles, on one database:
@@ -250,4 +270,4 @@ Watch `https://app.<domain>/health` from an outside monitor: 200 means that the 
 
 ## How these files are tested
 
-The "Deploy check" workflow runs for pull requests that change them. On throwaway runners it builds the images, runs `deploy.sh` end to end (refusals, migration gates, deploy, automatic return, rollback, proxy headers, client addresses, upload limit, logs), and applies the bootstrap twice. It does not cover real DNS, public certificates, the chosen database provider (including its pooler and TLS), the bucket, SMTP, or the manual GitHub workflow's connection to a server. The first deploy is the first test of those.
+The "Deploy check" workflow runs for pull requests that change them. On throwaway runners it builds the images, runs `deploy.sh` end to end (refusals, migration gates, deploy, automatic return, rollback, proxy headers, client addresses, upload limit, logs), and applies the bootstrap twice. After a bootstrap it runs the settings wizard against a throwaway PostgreSQL 16 with TLS and a `doadmin` that is not a superuser: files and modes, both roles sign in, `deploy.sh` accepts the files, no secret in the output, the deploy key reaches only `remote.sh`, a second run is refused and `--force` replaces. It does not cover real DNS, public certificates, the chosen database provider (including its pooler and TLS), the bucket, SMTP, or the manual GitHub workflow's connection to a server. The first deploy is the first test of those.
