@@ -17,10 +17,12 @@
  *                              Per-active-site pricing: the three go together. Recorded only;
  *                              nothing is computed or charged.
  *   suspend | reactivate       --company <slug> --reason <text> (at most 500 characters)
- *                              While a company is suspended its users cannot sign in or use the
- *                              API, setup or password-reset links, and no push notifications are
- *                              sent to them (services/company.service.ts setCompanyActive).
- *                              Nothing is deleted; reactivate gives the access back.
+ *                              Suspending ends the users' open sessions, their outstanding setup
+ *                              and password-reset links and their registered push devices; while
+ *                              the company is suspended they cannot sign in or use the API, and
+ *                              no push notifications are sent to them (services/company.service.ts
+ *                              setCompanyActive). No data is deleted. After reactivate, the users
+ *                              sign in again.
  *   invite-admin               --company <slug> --email <email> --first-name <n> --last-name <n>
  *                              [--resend-setup-email]
  *                              The new administrator chooses a password through the emailed
@@ -90,7 +92,7 @@ import {
   CliDeps, CliIo, defaultDeps, deliverSetupLink, describeDatabase, issueSetupLink, Refusal, refuseUnusableSetupLink,
   resendSetupLink,
 } from './create-first-company';
-import { setCompanyActive } from '../services/company.service';
+import { COMPANY_LOCK_TX_OPTIONS, lockActiveCompany, setCompanyActive } from '../services/company.service';
 import {
   causeOf, CompanyActiveError, companyPrefixes, deleteCompanyData, deleteLateRows, DeleteResult, deleteStoredFiles,
   distinctFileCount, exportCompanyData, FileStore, FileStores, LateRowsResult, newExportDir, RETENTION_OPTIONS, Retention,
@@ -387,10 +389,10 @@ async function setActive(isActive: boolean, o: Record<string, unknown>, c: Commo
     return EXIT.OK;
   }
   io.out(isActive
-    ? `${company.slug} is now active: its users have access again.`
-    : `${company.slug} is now suspended. Its users can no longer sign in, use the API or use setup and password-reset links, ` +
-      'and no push notifications are sent to them; open live-update streams close within about 25 seconds. ' +
-      'Its data is kept: reactivate gives the access back.');
+    ? `${company.slug} is now active: its users sign in again to get access back.`
+    : `${company.slug} is now suspended. Its users' open sessions, outstanding setup and password-reset links and registered ` +
+      'push devices have ended; they can no longer sign in or use the API, and no push notifications are sent to them. ' +
+      'Open live-update streams close within about 25 seconds. Its data is kept: after reactivate, its users sign in again.');
   return EXIT.OK;
 }
 
@@ -435,6 +437,12 @@ async function inviteAdmin(o: Record<string, unknown>, c: Common, io: CliIo, dep
   }
   const passwordHash = await hashPassword(generateToken(32));
   const created = await prisma.$transaction(async (tx) => {
+    // Checked again under the company's share lock, as for every setup link
+    // (lockActiveCompany): a suspension in progress is waited for, and one
+    // that starts later waits for this link and then ends it.
+    if (!(await lockActiveCompany(tx, company.id))) {
+      throw new Refusal(`${company.slug} is suspended, so a setup link could not be used. Reactivate it first. Nothing was changed.`);
+    }
     const admin = await tx.user.create({
       data: {
         companyId: company.id, email, passwordHash, role: 'company_admin', canViewFinance: true,
@@ -450,7 +458,7 @@ async function inviteAdmin(o: Record<string, unknown>, c: Common, io: CliIo, dep
       },
     });
     return { admin, link };
-  });
+  }, COMPANY_LOCK_TX_OPTIONS);
   io.out(`Added administrator ${created.admin.id} to ${company.slug}.`);
   return deliverSetupLink(created.link, io, deps);
 }

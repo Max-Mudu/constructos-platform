@@ -773,6 +773,14 @@ describe('a suspension ended by a deadlock or a write conflict runs again', () =
       .rejects.toMatchObject({ code: 'NOT_FOUND' });
     expect(transactions).toHaveBeenCalledTimes(1);
 
+    // A deleted company's tombstone (company-data.service.ts) is never reactivated: refused once, not run again.
+    const { companyId: tombstoneId } = await newCompany('conflict-tombstone');
+    await prisma.company.update({ where: { id: tombstoneId }, data: { slug: `deleted-${tombstoneId}`, isActive: false } });
+    transactions.mockClear();
+    await expect(setCompanyActive(tombstoneId, true, 'Back'))
+      .rejects.toMatchObject({ code: 'VALIDATION_ERROR', message: 'A deleted company cannot be reactivated' });
+    expect(transactions).toHaveBeenCalledTimes(1);
+
     // Nothing was written by any of them.
     expect((await prisma.company.findUniqueOrThrow({ where: { id: companyId } })).isActive).toBe(true);
     expect(await versionOf(admin.id)).toBe(before);
