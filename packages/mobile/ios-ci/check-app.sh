@@ -27,6 +27,9 @@ if ! LC_ALL=C grep -a -q -F "$EXPO_PUBLIC_API_URL" "$BUNDLE"; then
 fi
 echo "API URL in the built JS bundle: $EXPO_PUBLIC_API_URL"
 echo "No railway.app host in the built JS bundle."
+# Never the production placeholder (a host under .invalid) or any other API
+# address: only the API on this runner.
+node "$(dirname "$0")/bundle-api-check.mjs" "$BUNDLE" "$EXPO_PUBLIC_API_URL"
 
 echo "--- App Transport Security in the built Info.plist"
 ATS_JSON="$(plutil -extract NSAppTransportSecurity json -o - "$APP_PATH/Info.plist" 2>/dev/null || echo '{}')"

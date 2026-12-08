@@ -1,0 +1,21 @@
+# Part 3 of 3: the API is back and refuses the entry (inactive worker). The
+# app must show it as not synced with the server's reason, not drop it, and
+# remove it only after a confirmed Dismiss.
+appId: com.constructos.app
+---
+- extendedWaitUntil:
+    visible: "Not synced . Labour"
+    timeout: 90000
+- assertVisible: ".*worker is inactive.*"
+- assertVisible: "Retry Baraka Reject.*"
+- assertNotVisible: ".*waiting to sync"
+- takeScreenshot: rejected-03-not-synced
+- tapOn: "Dismiss Baraka Reject.*"
+- extendedWaitUntil:
+    visible: "Dismiss entry."
+    timeout: 15000
+- tapOn: "Dismiss"
+- extendedWaitUntil:
+    notVisible: "Not synced . Labour"
+    timeout: 15000
+- takeScreenshot: rejected-04-dismissed

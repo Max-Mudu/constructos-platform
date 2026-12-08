@@ -24,8 +24,26 @@ trap show_logs ERR
 # PostgreSQL 16 (same major version as ci.yml).
 export HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_CLEANUP=1 HOMEBREW_NO_ENV_HINTS=1 HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK=1
 PG_FORMULA="postgresql@16"
+# Before it installs anything, brew reads one of its own files inside the
+# macOS sandbox, allowing 10 seconds, and stops if that fails ("Homebrew's
+# files could not be checked inside the macOS sandbox"). It did in three
+# jobs of runs 47937039724 and 47953638300 (its re-run included), one to
+# three minutes into this step and before any download; the 10-second limit
+# on a busy runner is the likely cause. Nothing is installed by then, so the
+# install is tried up to three times, 30 seconds apart. A failed try leaves
+# brew's error annotation on the run even when a later try succeeds.
 if ! brew list --versions "$PG_FORMULA" >/dev/null 2>&1; then
-  brew install "$PG_FORMULA"
+  tries=1
+  until brew install "$PG_FORMULA"; do
+    if [ "$tries" -ge 3 ]; then
+      echo "::error::brew install $PG_FORMULA failed $tries times"
+      exit 1
+    fi
+    echo "::warning::brew install $PG_FORMULA failed on try $tries of 3 (load $(sysctl -n vm.loadavg 2>/dev/null || echo unknown)); trying again in 30 s"
+    tries=$((tries + 1))
+    sleep 30
+  done
+  [ "$tries" = 1 ] || echo "::notice::brew install $PG_FORMULA succeeded on try $tries of 3"
 fi
 PG_BIN="$(brew --prefix "$PG_FORMULA")/bin"
 "$PG_BIN/postgres" --version

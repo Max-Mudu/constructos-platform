@@ -14,6 +14,23 @@
 #                         (API stopped and started), 09 session persistence,
 #                         token refresh after expiry and logout (API restarted
 #                         with 2-minute access tokens), 10 simulated push
+#   SUITE=regression      also 11 labour entry and its cost per currency
+#                         (project manager), 12 partial acceptance of a
+#                         delivery (site supervisor), both confirmed through
+#                         the API, and 18 an inactive worker is not offered
+#                         for new attendance or labour; 22 disputed invoices
+#                         per currency
+#   SUITE=offline         01, then 14 weak network (an answer that arrives
+#                         after the app gave up), 19 a rejected offline
+#                         entry, 20 offline restart, log-out and second
+#                         user, 21 a late entry for a closed pay period
+#   SUITE=sessions        01, then with 2-minute access tokens: 09a sign-in
+#                         and restart, 13 background and foreground with an
+#                         expired token, 15 a signed-out session's token
+#                         replayed (app stays signed in),
+#                         16 refresh-token reuse (app signed out), 17 password
+#                         reset (app signed out, old password refused, new one
+#                         works, logout survives a restart)
 #
 # Every flow runs even if an earlier one fails, so one run shows as much as
 # possible; the step fails if any flow or API check failed. Every sign-in is
@@ -38,6 +55,7 @@ cd "$OUT/screenshots" || exit 1
 
 failed=""
 not_shown=""
+known_issues=""
 
 # ── Helpers ───────────────────────────────────────────────────────────────────
 
@@ -46,11 +64,14 @@ maestro_run() {
     --debug-output "$OUT/maestro/$1" --flatten-debug-output \
     -e SMOKE_EMAIL="$SMOKE_EMAIL" -e SMOKE_PASSWORD="$SMOKE_PASSWORD" \
     -e PM_EMAIL="${PM_EMAIL:-}" -e SUP_EMAIL="${SUP_EMAIL:-}" \
+    -e NEW_PASSWORD="${NEW_PASSWORD:-}" -e ENTRY_DATE="${ENTRY_DATE:-}" \
     "$HERE/maestro/$1.yaml"
 }
 
-# run_flow <flow> [explore]: a failed flow fails the step, unless "explore"
-# (used for what a simulator may not be able to show at all).
+# run_flow <flow> [explore|known]: a failed flow fails the step, unless
+# "explore" (used for what a simulator may not be able to show at all) or
+# "known" (an app behaviour already being fixed in a pull request that is not
+# merged yet; reported on its own line, see KNOWN_NOTE_<flow>).
 run_flow() {
   local flow="$1" rc=0
   echo "::group::Maestro flow $flow"
@@ -61,6 +82,9 @@ run_flow() {
     if [ "${2:-}" = explore ]; then
       echo "FLOW RESULT $flow: not passed (simulator-dependent, reported separately)"
       not_shown="$not_shown $flow"
+    elif [ "${2:-}" = known ]; then
+      echo "FLOW RESULT $flow: not passed (known app behaviour, reported separately)"
+      known_issues="$known_issues $flow"
     else
       echo "FLOW RESULT $flow: FAILED"
       failed="$failed $flow"
@@ -93,6 +117,26 @@ report_tab_retry() {
     echo "::warning::Flow 09b needed its documented Deliveries tab retry (first tap not acted on; the retry worked)"
   else
     echo "TAB RETRY 09b: NEEDED - the first tap was not acted on and the retry did not open Deliveries either"
+  fi
+}
+
+# The same documented single retry for a tap in flows 20b and 21b (Create
+# Entry) and 21d (Retry); see those flows. report_tap_retry <flow> <button>
+# <what the first tap should have done> prints nothing for a flow that did
+# not run.
+report_tap_retry() {
+  local flow="$1" button="$2" effect="$3" id first second
+  id="${flow%%-*}"
+  [ -d "$OUT/maestro/$flow" ] || return 0
+  first="$(find "$OUT" -name "$id-tap-retry-1-*.png" 2>/dev/null | head -n 1)"
+  second="$(find "$OUT" -name "$id-tap-retry-2-*.png" 2>/dev/null | head -n 1)"
+  if [ -z "$first" ]; then
+    echo "TAP RETRY $id: not needed (the first tap on $button $effect)"
+  elif [ -n "$second" ]; then
+    echo "TAP RETRY $id: NEEDED - the first tap on $button had not $effect in time; after one more tap it had"
+    echo "::warning::Flow $id needed its documented retry of the tap on $button (the first tap had not $effect in time; the retry worked)"
+  else
+    echo "TAP RETRY $id: NEEDED - the first tap on $button had not $effect in time, and one more tap did not help"
   fi
 }
 
@@ -374,12 +418,19 @@ offline_flows() {
     return
   fi
 
-  # The app is still in the foreground and has not been told anything: the
-  # queue is sent only when it returns to the foreground.
-  if ci labour-count --expect 0 --hold 9; then
+  # The app is still in the foreground and has not been told anything. Since
+  # the durable offline queue (#99) it also retries due entries by itself on a
+  # timer while it is open, so the entry may already have arrived: either is
+  # fine, and this probe only reports which (run 47937039724: it had). The
+  # checks below require it to arrive, and only once. The probe's failure line
+  # is printed without its error marker, so it is not shown as an error.
+  local probe probe_rc=0
+  probe="$(ci labour-count --expect 0 --hold 9 2>&1)" || probe_rc=$?
+  printf '%s\n' "$probe" | sed 's/^::error::/(probe, not a failure) /'
+  if [ "$probe_rc" = 0 ]; then
     echo "API is back and the app is untouched: the entry has not been sent yet"
   else
-    echo "::notice::The queued entry was sent before the app was sent to the background"
+    echo "::notice::The app sent the queued entry by itself while still in the foreground, before it was sent to the background"
   fi
   pid_before="$(app_pid)"
   background_and_foreground
@@ -508,6 +559,238 @@ JSON
   echo "::endgroup::"
 }
 
+# ── Business flows in the regression suite (11, 12, 18) ──────────────────────────
+
+# Finance visibility for the project manager, set in this runner's throwaway
+# database (the API deliberately has no route for it). Only then does the
+# Labour tab show rates and the cost.
+grant_pm_finance() {
+  local psql_bin out
+  psql_bin="$(brew --prefix postgresql@16)/bin/psql"
+  out="$(printf 'UPDATE users SET "canViewFinance" = true WHERE email = :%s AND role = %s;\n' "'pm_email'" "'project_manager'" \
+    | "$psql_bin" -h localhost -p 5432 -U postgres -d constructos_ios_ci -v ON_ERROR_STOP=1 -v pm_email="$PM_EMAIL" 2>&1)"
+  echo "Finance visibility for the project manager (runner database): $out"
+  [ "$out" = "UPDATE 1" ]
+}
+
+business_flows() {
+  if check pm-finance-visibility grant_pm_finance \
+     && check labour-usd-setup ci labour-usd-setup; then
+    fresh_install "11: the project manager signs in on a new install"
+    wait_for_fast_api 11-labour-cost || true
+    run_flow 11-labour-cost
+    api_probe "after 11-labour-cost"
+    check labour-cost ci labour-cost-check --worker-first Otieno --hours 6 --rate 2000 \
+      --currency KES --expect "KES=3000,USD=20"
+  else
+    skip_flow 11-labour-cost "the finance visibility or the USD worker could not be set up"
+  fi
+
+  if check partial-delivery-created ci create-delivery --supplier "Partial Check Supplies"; then
+    fresh_install "12: the site supervisor signs in on a new install"
+    wait_for_fast_api 12-partial-delivery || true
+    run_flow 12-partial-delivery
+    api_probe "after 12-partial-delivery"
+    check partial-acceptance ci delivery-acceptance-check --supplier "Partial Check Supplies" \
+      --accepted 12 --material "Binding wire rolls" --stock 12
+  else
+    skip_flow 12-partial-delivery "the delivery could not be created"
+  fi
+
+  # 18: an inactive worker is not offered for new attendance or labour.
+  if check inactive-worker-setup ci inactive-worker-setup; then
+    run_flow 18-inactive-worker
+  else
+    skip_flow 18-inactive-worker "the inactive worker could not be set up"
+  fi
+
+  # 22: disputed invoices, per currency and apart from Outstanding.
+  check dashboard-figures ci dashboard-check
+  if check invoice-dispute ci invoice-dispute-check; then
+    fresh_install "22: the company admin signs in on a new install"
+    wait_for_fast_api 22-invoice-dispute || true
+    run_flow 22-invoice-dispute
+  else
+    skip_flow 22-invoice-dispute "the invoices or their figures were not as expected"
+  fi
+}
+
+# ── Offline suite (14, 19 to 21) and sessions suite (13, 15 to 17) ──────────────────────────────────────────
+
+# One outage: stops the API, runs a flow, starts the API again.
+outage_flow() {
+  local rc=0
+  api_stop
+  run_flow "$1" || rc=1
+  if ! api_start; then
+    echo "::error::The API did not come back after the outage"
+    failed="$failed api-restart-after-$1"
+    rc=1
+  fi
+  return "$rc"
+}
+
+# 19: an entry the server rejects stays visible as failed. 20: an offline
+# entry survives a restart and a log-out, is neither shown to nor sent by a
+# second user, and is sent once when its owner signs in again.
+offline_owner_flows() {
+  if check rejected-worker ci worker-add --first Baraka --last Reject --trade Welder \
+     && run_flow 19a-rejected-prepare \
+     && check rejected-deactivate ci worker-deactivate --first Baraka; then
+    if outage_flow 19b-rejected-queue; then
+      run_flow 19c-rejected-failed
+      check rejected-nothing-saved ci worker-labour --first Baraka --expect 0
+    else
+      skip_flow 19c-rejected-failed "the entry was not queued"
+    fi
+  else
+    skip_flow 19c-rejected-failed "the rejected entry could not be prepared"
+  fi
+
+  if check queue-worker ci worker-add --first Zawadi --last Queue --trade Painter \
+     && run_flow 20a-two-users-prepare && outage_flow 20b-restart-logout-offline; then
+    report_tap_retry 20b-restart-logout-offline "Create Entry" "got an answer from the app"
+    run_flow 20c-second-user
+    # Longer than the app's 30 s automatic sync.
+    check second-user-sends-nothing ci worker-labour --first Zawadi --expect 0 --hold 45
+    run_flow 20d-owner-returns
+    check owner-entry-once ci worker-labour --first Zawadi --expect 1 --hold 45 --by-supervisor yes
+  else
+    report_tap_retry 20b-restart-logout-offline "Create Entry" "got an answer from the app"
+    skip_flow 20c-second-user "no offline entry was kept"
+    skip_flow 20d-owner-returns "no offline entry was kept"
+  fi
+}
+
+# 21: an entry saved offline for a pay period closed meanwhile is refused with
+# the reason shown, and can be sent once a company admin has reopened it.
+pay_period_flows() {
+  ENTRY_DATE="$(date -u -v-2d +%F)"
+  if check period-worker ci worker-add --first Neema --last Period --trade Driver \
+     && run_flow 21a-period-prepare \
+     && check period-close ci pay-period --action close --through "$ENTRY_DATE" \
+     && outage_flow 21b-period-queue; then
+    report_tap_retry 21b-period-queue "Create Entry" "got an answer from the app"
+    run_flow 21c-period-rejected
+    check period-nothing-saved ci worker-labour --first Neema --expect 0
+    if check period-reopen ci pay-period --action reopen --through none; then
+      run_flow 21d-period-reopened
+      report_tap_retry 21d-period-reopened "Retry" "cleared the failed entry"
+      check period-saved-once ci worker-labour --first Neema --expect 1 --hold 15 --by-supervisor yes
+    else
+      skip_flow 21d-period-reopened "the period could not be reopened"
+    fi
+  else
+    report_tap_retry 21b-period-queue "Create Entry" "got an answer from the app"
+    skip_flow 21c-period-rejected "the late entry could not be prepared"
+    skip_flow 21d-period-reopened "the late entry could not be prepared"
+  fi
+}
+
+weak_network_flows() {
+  local since
+  # 14: weak network, an answer that arrives after the app gave up.
+  since="$(now_iso)"
+  printf '%s\n' '{"id":"labour-lost-answer","method":"POST","path":"/labour$","delayMs":20000,"count":1}' \
+    > "$RUNNER_TEMP/weak-network.json"
+  echo "Weak network on: the API holds back its next labour answer for 20 s"
+  wait_for_fast_api 14a-weak-labour || true
+  if run_flow 14a-weak-labour; then
+    check weak-saved-on-server ci labour-count --expect 1 --wait 30
+    rm -f "$RUNNER_TEMP/weak-network.json"
+    echo "Weak network off at $(now_iso)"
+    check weak-answer-held-back grep -q '"ev":"delayed"' "$TIMING"
+    background_and_foreground
+    background_and_foreground
+    check weak-no-duplicate ci labour-count --expect 1 --hold 20
+    ci served --log "$TIMING" --since "$since" --method POST --path '/labour$' --status any || true
+    run_flow 14b-weak-queue-empty
+  else
+    rm -f "$RUNNER_TEMP/weak-network.json"
+    skip_flow 14b-weak-queue-empty "nothing was kept by the app"
+  fi
+}
+
+offline_suite() {
+  fresh_install "offline suite: the site supervisor signs in on a new install"
+  weak_network_flows
+  offline_owner_flows
+  pay_period_flows
+}
+
+sessions_suite() {
+  local since pid_before pid_after rest
+  rest="13-background-resume 15-ended-session-quiet 16-reuse-signed-out 17-reset-revoked"
+  echo "::group::Restart the API with 2-minute access tokens"
+  api_stop
+  if ! api_start JWT_EXPIRES_IN=120s; then
+    echo "::error::The API did not start with JWT_EXPIRES_IN=120s"
+    failed="$failed api-restart-short-tokens"
+  fi
+  echo "::endgroup::"
+  fresh_install "sessions: the site supervisor signs in on a new install"
+  wait_for_fast_api 09a-session-persist || true
+  if ! run_flow 09a-session-persist; then
+    for f in $rest; do skip_flow "$f" "the sign-in and restart before it failed"; done
+    return
+  fi
+
+  # 13: background with an expired token.
+  check bg-delivery-created ci create-delivery --supplier "After Background Supplies"
+  since="$(now_iso)"
+  pid_before="$(app_pid)"
+  xcrun simctl launch "$SIM_UDID" com.apple.Preferences >/dev/null 2>&1 \
+    || echo "::warning::Could not open Settings to send the app to the background"
+  echo "App sent to the background at $(now_iso); waiting 140 s (the 2-minute access token expires)"
+  sleep 140
+  echo "App brought back to the foreground at $(now_iso): $(xcrun simctl launch "$SIM_UDID" "$APP_BUNDLE_ID" 2>&1)"
+  sleep 3
+  run_flow 13-background-resume
+  pid_after="$(app_pid)"
+  echo "App process before the background: ${pid_before:-none}; after the flow: ${pid_after:-none}"
+  check bg-same-process test -n "$pid_before" -a "$pid_before" = "$pid_after"
+  check bg-token-refreshed ci refreshed --log "$TIMING" --since "$since"
+
+  # 15: a signed-out session's refresh token presented again.
+  check ended-session-replay ci ended-session-replay
+  since="$(now_iso)"
+  echo "Waiting 135 s with the app open, so its access token expires"
+  sleep 135
+  run_flow 15-ended-session-quiet
+  check ended-app-refreshed ci refreshed --log "$TIMING" --since "$since"
+
+  # 16: refresh-token reuse ends every session.
+  since="$(now_iso)"
+  if check reuse-replay ci reuse-replay; then
+    run_flow 16-reuse-signed-out
+    check reuse-app-refused ci refreshed --log "$TIMING" --since "$since" --refused yes
+  else
+    skip_flow 16-reuse-signed-out "the reuse could not be made"
+  fi
+
+  # 17: password reset. The new password is generated here, masked, and
+  # written to the credentials file only so collect.sh can mask it too.
+  NEW_PASSWORD="Bb2$(openssl rand -hex 12)"
+  echo "::add-mask::$NEW_PASSWORD"
+  export NEW_PASSWORD
+  ( umask 077; echo "SUP_NEW_PASSWORD=$NEW_PASSWORD" >> "$RUNNER_TEMP/smoke-credentials" )
+  since="$(now_iso)"
+  if check password-reset ci reset-password; then
+    run_flow 17-reset-revoked
+    check reset-app-refused ci refreshed --log "$TIMING" --since "$since" --refused yes
+  else
+    skip_flow 17-reset-revoked "the password could not be reset"
+  fi
+
+  echo "::group::Restart the API with the default token lifetime"
+  api_stop
+  if ! api_start; then
+    echo "::error::The API did not restart"
+    failed="$failed api-restart-default"
+  fi
+  echo "::endgroup::"
+}
+
 # ── Run ───────────────────────────────────────────────────────────────────────
 
 echo "Suite: $SUITE (signing: ${SIGNING:-?}); runner clock $(now_iso), time zone offset $(date +%z), $(sysctl -n hw.ncpu) CPUs"
@@ -523,6 +806,14 @@ if [ "${SIGNING:-}" = "disabled" ]; then
   # unsigned build installs, launches and reaches the login screen.
   echo "::notice::Signing disabled: launch flow only. Sign-in needs the keychain entitlement an unsigned build does not have; the adhoc jobs cover it."
   regression_suite "01-launch"
+elif [ "$SUITE" = offline ]; then
+  regression_suite "01-launch"
+  offline_suite
+  latency_report
+elif [ "$SUITE" = sessions ]; then
+  regression_suite "01-launch"
+  sessions_suite
+  latency_report
 elif [ "$SUITE" = operations ]; then
   regression_suite "01-launch"
   pdf_flows
@@ -541,6 +832,7 @@ else
     failed="$failed api-cross-check"
   fi
   echo "::endgroup::"
+  business_flows
   polling_control A "app log stream running"
   app_log_stream_stop
   polling_control B "app log stream stopped"
@@ -555,6 +847,11 @@ load_sampler_stop
 if [ -n "$not_shown" ]; then
   echo "::notice::Not shown on this simulator (does not fail the job):$not_shown"
 fi
+for flow in $known_issues; do
+  note_var="KNOWN_NOTE_${flow%%-*}"
+  echo "KNOWN ISSUE $flow: ${!note_var:-see the flow file}"
+  echo "::warning::Known app behaviour, not failing the job: $flow"
+done
 if [ -n "$failed" ]; then
   echo "::error::Smoke flows or checks failed:$failed"
   exit 1

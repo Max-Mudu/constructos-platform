@@ -1,0 +1,67 @@
+# Disputed invoices per currency. Before this flow smoke.sh created, through
+# the API, a disputed KES invoice (1000, 250 paid), a disputed USD invoice
+# (200, 50 paid) and an approved KES invoice (500), and checked the dashboard
+# and the invoice summary: each currency has its own In dispute and
+# Outstanding, never added together (invoice-dispute-check).
+# The mobile app has no per-currency total. Its invoice detail names the
+# unpaid balance "In Dispute" in the invoice's own currency, and shows that
+# row only once something has been paid (hence the part payments).
+appId: com.constructos.app
+---
+- launchApp
+- extendedWaitUntil:
+    visible: "Welcome back"
+    timeout: 90000
+- runFlow:
+    file: subflows/enter-credentials.yaml
+    env:
+      EMAIL: ${SMOKE_EMAIL}
+      PASSWORD: ${SMOKE_PASSWORD}
+- tapOn: "Sign in"
+- runFlow:
+    file: subflows/after-sign-in.yaml
+    env:
+      TAB: "Dashboard, tab.*"
+- assertNotVisible: "Net Position"
+- tapOn: "Invoices, tab.*"
+- extendedWaitUntil:
+    visible: ".*CI-DISP-KES.*"
+    timeout: 20000
+- tapOn: ".*CI-DISP-KES.*"
+- extendedWaitUntil:
+    visible: ".*Invoices"
+    timeout: 20000
+- scrollUntilVisible:
+    element:
+      text: "In Dispute"
+    direction: DOWN
+- assertVisible: "KES.?750\\.00"
+- assertNotVisible: "Outstanding"
+- takeScreenshot: dispute-CI-DISP-KES
+- scrollUntilVisible:
+    element:
+      text: ". Invoices"
+    direction: UP
+- tapOn: ". Invoices"
+- extendedWaitUntil:
+    visible: ".*CI-DISP-KES.*"
+    timeout: 20000
+- tapOn: ".*CI-DISP-USD.*"
+- extendedWaitUntil:
+    visible: ".*Invoices"
+    timeout: 20000
+- scrollUntilVisible:
+    element:
+      text: "In Dispute"
+    direction: DOWN
+- assertVisible: "\\$150\\.00"
+- assertNotVisible: "Outstanding"
+- takeScreenshot: dispute-CI-DISP-USD
+- scrollUntilVisible:
+    element:
+      text: ". Invoices"
+    direction: UP
+- tapOn: ". Invoices"
+- extendedWaitUntil:
+    visible: ".*CI-DISP-KES.*"
+    timeout: 20000

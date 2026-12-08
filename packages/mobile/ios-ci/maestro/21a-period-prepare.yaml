@@ -1,0 +1,45 @@
+# A late entry for a closed pay period, part 1 of 4 (API running, period
+# open): the supervisor fills in a labour entry for Neema Period dated
+# ENTRY_DATE (two days ago, so the result does not depend on UTC or EAT).
+# smoke.sh then closes the period up to that date and stops the API.
+# The date field is matched by its value or placeholder, both YYYY-MM-DD.
+appId: com.constructos.app
+---
+- runFlow:
+    file: subflows/ensure-signed-in.yaml
+    env:
+      EMAIL: ${SUP_EMAIL}
+      PASSWORD: ${SMOKE_PASSWORD}
+      TAB: "Home, tab.*"
+- tapOn: "Labour, tab.*"
+- extendedWaitUntil:
+    visible: ".*Wanjiru Kamau.*"
+    timeout: 30000
+- tapOn: "\\+ Add"
+- extendedWaitUntil:
+    visible: "New Labour Entry"
+    timeout: 15000
+- scrollUntilVisible:
+    element:
+      text: ".*Neema Period \\(Driver\\).*"
+    direction: DOWN
+- tapOn: ".*Neema Period \\(Driver\\).*"
+- scrollUntilVisible:
+    element:
+      text: "20\\d\\d-\\d\\d-\\d\\d"
+    direction: DOWN
+- tapOn: "20\\d\\d-\\d\\d-\\d\\d"
+- eraseText: 20
+- inputText: ${ENTRY_DATE}
+- assertVisible: ${ENTRY_DATE}
+# Close the keyboard: a single-line field's Enter key does that (see 07b).
+# Left open it covers "Create Entry", which Maestro still counts as visible,
+# and flow 21b's tap landed on a key instead (run 47937039724: a "g" typed
+# into the date, so nothing was saved).
+- pressKey: Enter
+- assertVisible: ${ENTRY_DATE}
+- scrollUntilVisible:
+    element:
+      text: "Create Entry"
+    direction: DOWN
+- takeScreenshot: period-01-form

@@ -1,0 +1,30 @@
+# Part 3 of 4, API running: the project manager signs in on the same phone.
+# The supervisor's entry must not be shown or sent; only a count says an entry
+# from another account is kept. smoke.sh watches the API: no entry appears.
+appId: com.constructos.app
+---
+- launchApp
+- extendedWaitUntil:
+    visible: "Welcome back"
+    timeout: 90000
+- runFlow:
+    file: subflows/enter-credentials.yaml
+    env:
+      EMAIL: ${PM_EMAIL}
+      PASSWORD: ${SMOKE_PASSWORD}
+- tapOn: "Sign in"
+- runFlow:
+    file: subflows/after-sign-in.yaml
+    env:
+      TAB: "Dashboard, tab.*"
+# The dashboard no longer shows figures nothing records (PR 98).
+- assertNotVisible: "Net Position"
+- assertNotVisible: ".*[Ii]nflow.*"
+- takeScreenshot: users-04-manager-dashboard
+- tapOn: "Labour, tab.*"
+- extendedWaitUntil:
+    visible: "1 entry from another account is kept on this phone."
+    timeout: 30000
+- assertNotVisible: ".*waiting to sync"
+- assertNotVisible: ".*Zawadi Queue.*"
+- takeScreenshot: users-05-manager-sees-count-only

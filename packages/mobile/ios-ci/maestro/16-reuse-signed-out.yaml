@@ -1,0 +1,42 @@
+# Refresh-token reuse ends every session, the app's included. Before this
+# flow smoke.sh signed the site supervisor in through the API, rotated that
+# session's refresh token and presented the old one again (reuse-replay): the
+# API then ends every session of the user.
+# The app was left open on the Labour tab by flow 15. Its next request with
+# its access token is refused, its refresh is refused too, and the app must go
+# back to the login screen. While it is open the app reconnects to the live
+# updates (GET /events) every 5 s, so that request usually comes before this
+# flow starts (run 47937039724: 4 s after the reuse) and the app is already on
+# the login screen; if it is not, opening a tab it has not loaded yet makes
+# the request. Either way smoke.sh checks the API log for the app's refused
+# refresh (refreshed --refused yes).
+# The supervisor then signs in again (the password is unchanged) and reaches
+# the tabs.
+appId: com.constructos.app
+---
+- runFlow:
+    when:
+      visible: "Inventory, tab.*"
+    commands:
+      - tapOn:
+          text: "Inventory, tab.*"
+          optional: true
+- extendedWaitUntil:
+    visible: "Welcome back"
+    timeout: 45000
+- assertNotVisible: "Home, tab.*"
+- takeScreenshot: reuse-01-signed-out
+- runFlow:
+    file: subflows/enter-credentials.yaml
+    env:
+      EMAIL: ${SUP_EMAIL}
+      PASSWORD: ${SMOKE_PASSWORD}
+- tapOn: "Sign in"
+- runFlow:
+    file: subflows/after-sign-in.yaml
+    env:
+      TAB: "Home, tab.*"
+- extendedWaitUntil:
+    visible: "My Day"
+    timeout: 30000
+- takeScreenshot: reuse-02-signed-in-again

@@ -21,20 +21,29 @@ cp ~/Library/Logs/DiagnosticReports/JetsamEvent* "$OUT/logs/crash-reports/" 2>/d
 # The API prints account setup links (one-time tokens) outside production.
 # seed-fixture.mjs used them and they die with this runner's database, but
 # keep them, and anything shaped like a bearer value or a JWT, out of the
-# uploaded artifact and out of the job log (scrub_log, api-ctl.sh).
-for f in "$OUT/logs/api.log" "$OUT/logs/simulator-app.log"; do
-  if [ -f "$f" ]; then
+# uploaded artifact and out of the job log (scrub_log, api-ctl.sh). Every
+# text file of the artifact is scrubbed, not only the API and app logs:
+# Maestro's debug output keeps a copy of the simulator's own log, which can
+# hold request addresses (run 47937039724).
+find "$OUT" -type f \( -name '*.log' -o -name '*.txt' -o -name '*.json' -o -name '*.jsonl' \
+  -o -name '*.out' -o -name '*.md' -o -name '*.tsv' \) 2>/dev/null | while IFS= read -r f; do
+  if LC_ALL=C grep -q -E 'token=|Bearer |eyJ' "$f" 2>/dev/null; then
     scrub_log < "$f" > "$f.scrubbed" && mv "$f.scrubbed" "$f"
+    echo "Removed token-like values from ${f#"$OUT"/}"
   fi
 done
 
 if [ -f "${RUNNER_TEMP:-/nonexistent}/smoke-credentials" ]; then
   # shellcheck disable=SC1091
   . "$RUNNER_TEMP/smoke-credentials"
-  echo "::add-mask::$SMOKE_PASSWORD"
-  LC_ALL=C grep -rlF -- "$SMOKE_PASSWORD" "$OUT" 2>/dev/null | while IFS= read -r f; do
-    LC_ALL=C sed -i '' "s/$SMOKE_PASSWORD/[masked]/g" "$f"
-    echo "Removed the generated password from ${f#"$OUT"/}"
+  # The generated password, and the one flow 17 resets to (sessions suite).
+  for secret in "${SMOKE_PASSWORD:-}" "${SUP_NEW_PASSWORD:-}"; do
+    [ -n "$secret" ] || continue
+    echo "::add-mask::$secret"
+    LC_ALL=C grep -rlF -- "$secret" "$OUT" 2>/dev/null | while IFS= read -r f; do
+      LC_ALL=C sed -i '' "s/$secret/[masked]/g" "$f"
+      echo "Removed a generated password from ${f#"$OUT"/}"
+    done
   done
 fi
 

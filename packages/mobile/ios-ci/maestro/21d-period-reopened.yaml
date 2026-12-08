@@ -1,0 +1,34 @@
+# Part 4 of 4: a company admin reopened the period (smoke.sh, through the
+# API). Retry now saves the entry.
+#
+# Retry (run 47969932576, re-run): UIKit delivered the tap on Retry, but the
+# app sent no request in the next 60 s and the entry stayed "Not synced";
+# cause not established. As in flows 09b and 20b, if the entry is still
+# waiting for a Retry 30 s after the tap, the flow records it (screenshot
+# 21d-tap-retry-1-*) and taps Retry once more (21d-tap-retry-2-* if the
+# entry was then sent); smoke.sh prints a "TAP RETRY 21d" line either way.
+# A Retry that the server refused again also leaves the button, so the line
+# does not tell the two apart; smoke.sh's period-saved-once check and the
+# API log in the artifact do.
+appId: com.constructos.app
+---
+- tapOn: "Retry Neema Period.*"
+- extendedWaitUntil:
+    visible: ".*offline entr.* synced"
+    timeout: 30000
+    optional: true
+- runFlow:
+    when:
+      visible: "Retry Neema Period.*"
+    commands:
+      - takeScreenshot: 21d-tap-retry-1-first-tap-not-acted-on
+      - tapOn: "Retry Neema Period.*"
+      - extendedWaitUntil:
+          visible: ".*offline entr.* synced"
+          timeout: 60000
+      - takeScreenshot: 21d-tap-retry-2-retry-synced
+- extendedWaitUntil:
+    visible: ".*offline entr.* synced"
+    timeout: 60000
+- assertNotVisible: "Not synced . Labour"
+- takeScreenshot: period-04-saved-after-reopen
