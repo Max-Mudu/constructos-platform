@@ -2,7 +2,8 @@ name: Deploy check
 
 # Tests the files in deploy/ on throwaway GitHub runners: builds the production
 # images, runs deploy.sh end to end against a local PostgreSQL and a local Git
-# remote, and applies bootstrap-vps.sh to the runner itself. It never connects
+# remote, applies bootstrap-vps.sh to the runner itself and then runs the
+# settings wizard there against a local PostgreSQL. It never connects
 # to a server, has no secrets and publishes nothing.
 on:
   workflow_dispatch:
@@ -155,3 +156,14 @@ jobs:
       - uses: actions/checkout@v4
       - name: Plan, apply and re-apply on this runner
         run: deploy/test/bootstrap-test.sh
+
+  setup:
+    name: Production settings wizard (after the bootstrap)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Bootstrap, then the wizard with test answers, a refused second run and --force
+        run: deploy/test/setup-test.sh
