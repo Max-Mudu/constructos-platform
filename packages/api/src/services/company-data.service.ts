@@ -45,9 +45,9 @@
  * the storage drivers, and every failure is counted, never swallowed: each key
  * the export lists, then everything under the company's own storage prefixes
  * (companyPrefixes). If that step does not finish, it is repeated from the
- * export's manifest ("delete-files"). From the upload store only keys in the
- * upload service's layout are deleted (UPLOAD_KEY); any other key a row names
- * is skipped and reported.
+ * export's manifest ("delete-files"). Of the keys rows name, only those in the
+ * upload service's layout (UPLOAD_KEY) and those under the company's own
+ * prefixes are deleted (deletableKey); any other is skipped and reported.
  */
 import { createWriteStream, WriteStream } from 'fs';
 import { mkdir } from 'fs/promises';
@@ -57,6 +57,7 @@ import { createHash, randomBytes } from 'crypto';
 import { Prisma } from '@prisma/client';
 import { prisma } from '../utils/prisma';
 import { StorageDriver } from './storage/types';
+import { isValidStorageKey } from './storage/signed-url';
 import { deleteUploadedFile } from './upload.service';
 
 type Tx = Prisma.TransactionClient;
@@ -622,15 +623,17 @@ async function storedFilesOf(tx: Tx, companyId: string, kept: string[]): Promise
 }
 
 /**
- * Runs right after deleteCompanyData commits. A row that a request added to
- * the company while the deletion ran, and that names no row it deleted, was
- * not in the deletion's snapshot and is still there. In one short READ
- * COMMITTED transaction this deletes such rows from the tables the deletion
- * empties, in the same order (users kept with "financial" are anonymised if
- * they are not yet), collects the stored files they name, and records what it
- * found in an audit row (company_late_rows_deleted, none when nothing). Audit
- * rows are never touched: the API's database role cannot delete them, and
- * they stay with the company's audit log until the owner removes it.
+ * Runs right after deleteCompanyData commits, and again in each delete-files
+ * run (with the retention that deletion recorded). A row that a request added
+ * to the company while the deletion ran, and that names no row it deleted, was
+ * not in the deletion's snapshot and is still there. In one READ COMMITTED
+ * transaction, with the deletion's limits, this deletes such rows from the
+ * tables the deletion empties, in the same order (users kept with "financial"
+ * are anonymised if they are not yet), collects the stored files they name,
+ * and records what it found in an audit row (company_late_rows_deleted, none
+ * when nothing). Audit rows are never touched: the API's database role cannot
+ * delete them, and they stay with the company's audit log until the owner
+ * removes it.
  */
 export async function deleteLateRows(
   companyId: string,
@@ -638,6 +641,8 @@ export async function deleteLateRows(
   audit: { operator: string; exportManifestSha256: string } & Record<string, unknown>,
 ): Promise<LateRowsResult> {
   return prisma.$transaction(async (tx) => {
+    // It runs the same deletes as the deletion, on few rows but over every table: the same limits.
+    await allowLongTransaction(tx);
     const company = await tx.company.findUnique({ where: { id: companyId }, select: { slug: true, isActive: true } });
     if (!company || company.isActive || company.slug !== `deleted-${companyId}`) throw new Error('Not a deleted company');
     const { kept, absent } = await keptHere(tx, retain);
@@ -659,7 +664,7 @@ export async function deleteLateRows(
       });
     }
     return { deleted, anonymisedUsers: removed.anonymisedUsers, files };
-  }, { isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted, timeout: 60 * 1000, maxWait: 60 * 1000 });
+  }, { ...TX_OPTIONS, isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted });
 }
 
 // ─── Stored files ────────────────────────────────────────────────────────────
@@ -674,19 +679,31 @@ export interface FileDeletionReport {
   failed:  Array<{ store: FileStore; key: string; cause: string }>;
   /** Prefixes that could not be listed. */
   unlisted: Array<{ store: FileStore; prefix: string; cause: string }>;
-  /** Listed upload keys outside the upload layout (UPLOAD_KEY): not deleted. */
+  /** Listed keys that the step does not delete (deletableKey): reported only. */
   skipped: Array<{ store: FileStore; key: string }>;
 }
 
 /**
  * The keys the upload service writes (storeFile, upload.service.ts): one of
- * its directories, a random UUID and the extension of the file type. Only such
- * a key is deleted from the upload store. A row can name any other key (a
- * worker's photoUrl is a link), and that key need not be this company's: with
- * STORAGE_DRIVER=s3, uploads share the bucket with every company's daily
- * reports.
+ * its directories, a random UUID and the extension of the file type, all in
+ * lower case. Only such a key is deleted from the upload store. A row can name
+ * any other key (a worker's photoUrl is a link), and that key need not be this
+ * company's: with STORAGE_DRIVER=s3, uploads share the bucket with every
+ * company's daily reports.
  */
-export const UPLOAD_KEY = /^(photos|documents|drawings|instructions)\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}(\.[a-z0-9]{1,10})?$/i;
+export const UPLOAD_KEY = /^(photos|documents|drawings|instructions)\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}(\.[a-z0-9]{1,10})?$/;
+
+/**
+ * Whether the file step deletes a key that the company's rows name: from the
+ * upload store only a key in the upload layout (UPLOAD_KEY); from the other
+ * store only a valid storage key (no "." or ".." segment: isValidStorageKey)
+ * under one of the company's own prefixes (companyPrefixes). Any other key is
+ * reported, never deleted: it need not be this company's.
+ */
+export function deletableKey(companyId: string, store: FileStore, key: string): boolean {
+  if (store === 'uploads') return UPLOAD_KEY.test(key);
+  return isValidStorageKey(key) && companyPrefixes(companyId).some((p) => p.store === store && key.startsWith(p.prefix));
+}
 
 /** An error code or class name: never the message, which may repeat request details. */
 export function causeOf(err: unknown): string {
@@ -699,9 +716,9 @@ export function causeOf(err: unknown): string {
 const PARALLEL_DELETES = 8;
 
 /**
- * Deletes the company's stored files: every listed key, then every object
- * under companyPrefixes. Uploads are also removed from the legacy local
- * directory; a listed upload key outside UPLOAD_KEY is skipped and reported.
+ * Deletes the company's stored files: every listed key that deletableKey
+ * allows (the others are skipped and reported), then every object under
+ * companyPrefixes. Uploads are also removed from the legacy local directory.
  * Driver errors are counted, never swallowed; a key is tried once.
  */
 export async function deleteStoredFiles(
@@ -711,7 +728,8 @@ export async function deleteStoredFiles(
 ): Promise<FileDeletionReport> {
   const report: FileDeletionReport = { deleted: 0, listed: 0, found: 0, failed: [], unlisted: [], skipped: [] };
   const tried = new Set<string>();
-  const removeAll = async (batch: Array<{ store: FileStore; key: string }>): Promise<number> => {
+  // Keys named by rows are checked; keys found under the company's own prefixes are its by their place.
+  const removeAll = async (batch: Array<{ store: FileStore; key: string }>, named: boolean): Promise<number> => {
     const fresh = batch.filter((f) => {
       const id = `${f.store}\u0000${f.key}`;
       if (tried.has(id)) return false;
@@ -720,7 +738,7 @@ export async function deleteStoredFiles(
     });
     for (let i = 0; i < fresh.length; i += PARALLEL_DELETES) {
       await Promise.all(fresh.slice(i, i + PARALLEL_DELETES).map(async ({ store, key }) => {
-        if (store === 'uploads' && !UPLOAD_KEY.test(key)) {
+        if (named && !deletableKey(companyId, store, key)) {
           report.skipped.push({ store, key });
           return;
         }
@@ -736,7 +754,7 @@ export async function deleteStoredFiles(
     return fresh.length;
   };
 
-  report.listed = await removeAll(files);
+  report.listed = await removeAll(files, true);
   for (const { store, prefix } of companyPrefixes(companyId)) {
     let keys: string[];
     try {
@@ -745,7 +763,7 @@ export async function deleteStoredFiles(
       report.unlisted.push({ store, prefix, cause: causeOf(err) });
       continue;
     }
-    report.found += await removeAll(keys.map((key) => ({ store, key })));
+    report.found += await removeAll(keys.map((key) => ({ store, key })), false);
   }
   return report;
 }

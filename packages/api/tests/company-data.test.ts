@@ -21,16 +21,24 @@
  *    driver failure is reported with exit code 4 and delete-files repeats the
  *    step from the manifest; financial records are kept only when asked, with
  *    exactly the links stated in docs/COMPANY-DATA.md, until a second run;
- *    from the upload store only keys in the upload layout are deleted, any
- *    other key a row names is reported and left (one shared bucket here).
+ *    from the upload store only keys in the upload layout (lower case) are
+ *    deleted, from the daily-report store only valid keys under the company's
+ *    own prefixes; any other key a row names is reported and left, and the
+ *    command exits 5, delete-files too (one shared bucket here); if the
+ *    command stops after the deletion committed, the export is kept and
+ *    delete-files completes the steps after it.
  *  - while a deletion runs (paused at a row another transaction holds): a row
  *    that names the company is not held up (an insert with a 2 s lock timeout
  *    succeeds); rows added meanwhile that name only the company are deleted
  *    right after it, with the files they name, and counted, while an audit
- *    row added meanwhile is kept and the owner's purge selects it (when that
- *    step fails, the command says what to run and exits 1); a sign-in
- *    by one of its users is answered at once and stops the deletion with
- *    nothing deleted, and a second run completes.
+ *    row added meanwhile is kept and the owner's purge selects it; when that
+ *    step fails, the command names delete-files, which deletes them first;
+ *    the step runs with the deletion's limits; with --retain financial it
+ *    anonymises only users not yet anonymised, also from delete-files;
+ *    another company's rows, also those added meanwhile, are untouched by the
+ *    deletion and by that step; a sign-in by one of its users is answered at
+ *    once and stops the deletion with nothing deleted, its unfinished export
+ *    is removed, and a second run completes.
  *  - a deleted company is never reactivated: setCompanyActive refuses its
  *    tombstone, also for a reactivation that waited for the company row while
  *    the deletion ran.
@@ -633,7 +641,7 @@ describe('delete', () => {
     expect(await local.storage.list(`daily-reports/${a.company.id}/`)).toEqual([]);
   });
 
-  it('deletes only upload keys in the upload layout; any other key a row names is reported and left', async () => {
+  it('deletes only upload keys in the upload layout; any other key a row names is reported and left, and the command exits 5, delete-files too', async () => {
     // One bucket for uploads and daily reports, as with STORAGE_DRIVER=s3.
     const bucket = new FakeStore();
     const s = { uploads: bucket, storage: bucket };
@@ -642,27 +650,120 @@ describe('delete', () => {
     const upload = `photos/${randomUUID()}.jpg`;
     const othersPhoto = `daily-reports/${other.company.id}/${randomUUID()}/photos/${randomUUID()}.jpg`;
     const notRandom = 'photos/not-a-random-id.jpg';
-    for (const [i, key] of [upload, othersPhoto, notRandom].entries()) {
+    // The upload service writes its keys in lower case only.
+    const upperCase = `photos/${randomUUID().toUpperCase()}.JPG`;
+    for (const [i, key] of [upload, othersPhoto, notRandom, upperCase].entries()) {
       await bucket.put(key, Buffer.from(key), { contentType: 'image/jpeg' });
       // A worker photo is a link, /uploads/<key>, and no route checks what it names.
       const worker = await createTestWorker(company.id, { firstName: `keys-${i}` });
       await prisma.worker.update({ where: { id: worker.id }, data: { photoUrl: `/uploads/${key}` } });
     }
     await prisma.company.update({ where: { id: company.id }, data: { isActive: false } });
+    const skipped = [othersPhoto, notRandom, upperCase];
 
     const res = await cli(deleteArgs('keys-a'), deps(s));
-    expect(res.code).toBe(EXIT.OK);
-    expect(res.text).toContain('Stored files deleted: 1 of 3 (3 listed in the export, 0 more found under');
+    expect(res.text).toContain('Stored files deleted: 1 of 4 (4 listed in the export, 0 more found under');
     expect(bucket.objects.has(upload)).toBe(false);
-    for (const key of [othersPhoto, notRandom]) {
+    for (const key of skipped) {
       expect(res.text).toContain(`ERR Not deleted: ${key} is not an upload key (uploads are photos/, documents/, drawings/ or instructions/ and a random id)`);
       expect([key, bucket.objects.has(key)]).toEqual([key, true]);
     }
+    // Finished, but not with exit code 0: automation that reads only the exit code notices.
+    expect(res.text).toContain('ERR Finished; 3 keys were not deleted, see the list above. Check each by hand (docs/COMPANY-DATA.md, section 2, step 4).');
+    expect(res.code).toBe(EXIT.KEYS_NOT_DELETED);
+    expect(EXIT.KEYS_NOT_DELETED).toBe(5);
     const audit = await prisma.auditLog.findFirstOrThrow({
       where: { companyId: company.id, changesAfter: { path: ['event'], equals: 'company_files_deleted' } },
     });
-    expect(audit.changesAfter).toMatchObject({ deleted: 1, failed: 0, skipped: 2 });
-    expect([...(audit.changesAfter as { skippedKeys: string[] }).skippedKeys].sort()).toEqual([othersPhoto, notRandom].sort());
+    expect(audit.changesAfter).toMatchObject({ deleted: 1, failed: 0, skipped: 3 });
+    expect([...(audit.changesAfter as { skippedKeys: string[] }).skippedKeys].sort()).toEqual([...skipped].sort());
+
+    // delete-files never deletes such a key either: it lists them again and exits 5 again.
+    const tomb = `deleted-${company.id}`;
+    const again = await cli(['delete-files', '--company', tomb, '--manifest', path.join(exportDir(), 'manifest.json'), '--confirm-delete', tomb], deps(s));
+    expect(again.text).toContain('ERR Finished; 3 keys were not deleted, see the list above. Check each by hand (docs/COMPANY-DATA.md, section 2, step 4).');
+    expect(again.code).toBe(EXIT.KEYS_NOT_DELETED);
+    for (const key of skipped) expect([key, bucket.objects.has(key)]).toEqual([key, true]);
+  });
+
+  it("deletes from the daily-report store only valid keys under the company's own prefixes; any other key a row names is reported and left (exit 5)", async () => {
+    const s = fakeStores();
+    const { company, admin } = await createTestCompany(app, 'prefix-a');
+    const other = await createTestCompany(app, 'prefix-b');
+    const project = await createTestProject(company.id);
+    const site = await createTestSite(company.id, project.id);
+    const report = await createTestDailyReport(company.id, project.id, site.id, admin.id);
+    const own = `daily-reports/${company.id}/${report.id}/photos/${randomUUID()}.jpg`;
+    const ownPdf = `daily-reports/${company.id}/${report.id}/rev-0-${randomUUID()}.pdf`;
+    const othersPhoto = `daily-reports/${other.company.id}/${randomUUID()}/photos/${randomUUID()}.jpg`;
+    const othersLogo = `companies/${other.company.id}/logo/prefix-b.png`;
+    // Under this company's prefix as text, but its ".." would name the other company's directory.
+    const dotted = `daily-reports/${company.id}/../${other.company.id}/photos/${randomUUID()}.jpg`;
+    for (const key of [own, ownPdf, othersPhoto, othersLogo]) await s.storage.put(key, Buffer.from(key), { contentType: 'image/jpeg' });
+    // Rows that name them: photo rows, a finalised revision's photos and the company's logo.
+    for (const [i, fileKey] of [own, dotted].entries()) {
+      await prisma.dailyReportPhoto.create({ data: {
+        companyId: company.id, dailyReportId: report.id, fileKey, fileName: `p${i}.jpg`, fileType: 'image/jpeg',
+        fileSizeBytes: 10, sha256: String(i).repeat(64), uploadedById: admin.id,
+      } });
+    }
+    await prisma.dailyReportRevision.create({ data: {
+      companyId: company.id, dailyReportId: report.id, revision: 0, content: {}, contentSchemaVersion: 1,
+      photos: [{ photoId: randomUUID(), fileKey: othersPhoto, sha256: 'b'.repeat(64), caption: '', sortOrder: 0 }],
+      pdfFileKey: ownPdf, contentHash: 'c'.repeat(64), finalisedById: admin.id, finalisedAt: new Date('2026-11-03T10:00:00Z'),
+    } });
+    await prisma.company.update({ where: { id: company.id }, data: { logoKey: othersLogo, isActive: false } });
+    const skipped = [othersPhoto, othersLogo, dotted];
+
+    const res = await cli(deleteArgs('prefix-a'), deps(s));
+    expect(res.text).toContain(`Stored files deleted: 2 of 5 (5 listed in the export, 0 more found under daily-reports/${company.id}/ and companies/${company.id}/).`);
+    for (const key of skipped) {
+      expect(res.text).toContain(`ERR Not deleted: ${key} is not a valid key under this company's own prefixes ` +
+        `(daily-reports/${company.id}/ or companies/${company.id}/), so it may not be this company's file. Check it by hand.`);
+    }
+    // Only the other company's objects are left.
+    expect([...s.storage.objects.keys()].sort()).toEqual([othersPhoto, othersLogo].sort());
+    expect(res.text).toContain('ERR Finished; 3 keys were not deleted, see the list above. Check each by hand (docs/COMPANY-DATA.md, section 2, step 4).');
+    expect(res.code).toBe(EXIT.KEYS_NOT_DELETED);
+    const audit = await prisma.auditLog.findFirstOrThrow({
+      where: { companyId: company.id, changesAfter: { path: ['event'], equals: 'company_files_deleted' } },
+    });
+    expect(audit.changesAfter).toMatchObject({ deleted: 2, failed: 0, skipped: 3 });
+    expect([...(audit.changesAfter as { skippedKeys: string[] }).skippedKeys].sort()).toEqual([...skipped].sort());
+  });
+
+  it('if the command stops after the deletion committed, it keeps the export and names delete-files, which completes the steps after it', async () => {
+    const s = fakeStores();
+    const a = await world('del-commit');
+    await putFiles(s, a);
+    await suspend(a);
+    const real = companyData.deleteCompanyData;
+    // The commit goes through, but its reply is lost (the connection closes at that moment).
+    const lost = jest.spyOn(companyData, 'deleteCompanyData').mockImplementationOnce(async (...args) => {
+      await real(...args);
+      throw Object.assign(new Error('connection closed'), { code: 'P1017' });
+    });
+    const lines: string[] = [];
+    const io = { out: (l: string) => lines.push(l), err: (l: string) => lines.push(`ERR ${l}`) };
+    try {
+      await expect(runCompanyAdmin([...deleteArgs(a.slug), '--operator', 'ops-test', '--confirm-database', TARGET], io, deps(s)))
+        .rejects.toMatchObject({ code: 'P1017' });
+    } finally {
+      lost.mockRestore();
+    }
+    const tomb = `deleted-${a.company.id}`;
+    const dir = exportDir();
+    const manifestPath = path.join(dir, 'manifest.json');
+    expect(lines.join('\n')).toContain(`ERR The deletion's transaction committed, but the command stopped before the steps after it. Its export ${dir} is kept. ` +
+      `Run: company-admin delete-files --company ${tomb} --manifest ${manifestPath} --confirm-delete ${tomb}`);
+    expect(await prisma.company.findUniqueOrThrow({ where: { id: a.company.id } })).toMatchObject({ slug: tomb, isActive: false });
+    // The steps after the commit did not run: every stored file is still there.
+    expect(s.uploads.objects.size + s.storage.objects.size).toBe(a.files.uploads.length + a.files.storage.length);
+
+    const again = await cli(['delete-files', '--company', tomb, '--manifest', manifestPath, '--confirm-delete', tomb], deps(s));
+    expect(again.text).toContain('Rows added while the deletion ran: none left.');
+    expect(again.code).toBe(EXIT.OK);
+    expect(s.uploads.objects.size + s.storage.objects.size).toBe(0);
   });
 
   it('keeps the financial records with every project and site when asked, emptying the links to what it deletes; a second run removes them', async () => {
@@ -883,37 +984,179 @@ describe('while a deletion runs', () => {
     expect(s.uploads.objects.has(latePhoto)).toBe(false);
   });
 
-  it('if those rows cannot be deleted, it says so and what to run, still deletes the stored files and exits 1', async () => {
+  it('if those rows cannot be deleted, it says so and names delete-files, which deletes them; the stored files are deleted meanwhile and it exits 1', async () => {
+    const s = fakeStores();
     const { company } = await createTestCompany(app, 'run-sweep');
     await prisma.company.update({ where: { id: company.id }, data: { isActive: false } });
     const tomb = `deleted-${company.id}`;
-    const sweep = jest.spyOn(companyData, 'deleteLateRows')
-      .mockRejectedValueOnce(Object.assign(new Error('conflict'), { code: 'P2034' }));
+    const stray = `daily-reports/${company.id}/${randomUUID()}/rev-1-${randomUUID()}.pdf`;
+    await s.storage.put(stray, Buffer.from('pdf'), { contentType: 'application/pdf' });
+    const sweep = jest.spyOn(companyData, 'deleteLateRows').mockImplementationOnce(async (companyId) => {
+      // A row that a request added while the deletion ran; then the step fails.
+      await createTestSupplier(companyId, { name: 'Late supplier' });
+      throw Object.assign(new Error('conflict'), { code: 'P2034' });
+    });
     let res: { code: number; text: string };
     try {
-      res = await cli(deleteArgs('run-sweep'), deps(fakeStores()));
+      res = await cli(deleteArgs('run-sweep'), deps(s));
     } finally {
       sweep.mockRestore();
     }
+    const manifestPath = path.join(exportDir(), 'manifest.json');
     expect(res.text).toContain('ERR Rows added while the deletion ran could not be deleted (P2034). The deletion itself is complete. ' +
-      `To delete them, run delete again with --company ${tomb} --confirm-delete ${tomb} and otherwise the same options.`);
-    expect(res.text).toContain('Stored files deleted: 0 of 0 (0 listed in the export');
+      `To delete them, run: company-admin delete-files --company ${tomb} --manifest ${manifestPath} --confirm-delete ${tomb}`);
+    expect(res.text).not.toMatch(/delete again/);
+    expect(res.text).toContain('Stored files deleted: 1 of 1 (0 listed in the export, 1 more found under');
+    expect(s.storage.objects.has(stray)).toBe(false);
     expect(res.code).toBe(EXIT.REFUSED);
     expect((await prisma.company.findUniqueOrThrow({ where: { id: company.id } })).slug).toBe(tomb);
-    // As it says.
-    const again = await cli(['delete', '--company', tomb, '--out', out, '--backup-reference', 'pg-dump-2026-12-08', '--confirm-delete', tomb], deps(fakeStores()));
-    expect(again.text).toContain('Rows added while the deletion ran: none.');
+    expect(await prisma.supplier.count({ where: { companyId: company.id } })).toBe(1);
+
+    // As it says: delete-files deletes those rows first (no second export), then repeats the file step.
+    const again = await cli(['delete-files', '--company', tomb, '--manifest', manifestPath, '--confirm-delete', tomb], deps(s));
+    expect(again.text).toContain('Rows added while the deletion ran, deleted now: 1 (suppliers 1).');
     expect(again.code).toBe(EXIT.OK);
+    expect(await prisma.supplier.count({ where: { companyId: company.id } })).toBe(0);
+    const late = await prisma.auditLog.findFirstOrThrow({
+      where: { companyId: company.id, changesAfter: { path: ['event'], equals: 'company_late_rows_deleted' } },
+    });
+    expect(late.changesAfter).toMatchObject({
+      deleted: { suppliers: 1 }, anonymisedUsers: 0, retained: [], operator: 'ops-test', exportManifestSha256: sha256Of(manifestPath),
+    });
+    expect(readdirSync(out)).toHaveLength(1);
   });
 
-  it('a sign-in by one of its users is answered at once; the deletion then stops with nothing deleted, and a second run completes', async () => {
+  it("the step right after the deletion runs with the deletion's limits", async () => {
+    const { company } = await createTestCompany(app, 'run-limits');
+    await prisma.company.update({ where: { id: company.id }, data: { isActive: false } });
+    // Every transaction the command opens reports its options and, at its end, the limits it ran with.
+    type Options = { isolationLevel?: string; timeout?: number; maxWait?: number };
+    const client = prisma as unknown as {
+      $transaction: (fn: (tx: Prisma.TransactionClient) => Promise<unknown>, options?: Options) => Promise<unknown>;
+    };
+    const real = client.$transaction.bind(client);
+    const seen: Array<Options & { statement: string; idle: string }> = [];
+    const spy = jest.spyOn(client, '$transaction').mockImplementation((fn, options) => real(async (tx) => {
+      const result = await fn(tx);
+      const [limits] = await tx.$queryRaw<Array<{ statement: string; idle: string }>>`
+        SELECT current_setting('statement_timeout') AS statement, current_setting('idle_in_transaction_session_timeout') AS idle`;
+      seen.push({ ...options, statement: limits!.statement, idle: limits!.idle });
+      return result;
+    }, options));
+    let res: { code: number; text: string };
+    try {
+      res = await cli(deleteArgs('run-limits'), deps(fakeStores()));
+    } finally {
+      spy.mockRestore();
+    }
+    expect(res.code).toBe(EXIT.OK);
+    const limits = { timeout: 30 * 60 * 1000, maxWait: 60 * 1000, statement: '30min', idle: '5min' };
+    // The command's own transactions (any other code here sets no isolation level).
+    expect(seen.filter((x) => x.isolationLevel !== undefined)).toEqual([
+      { isolationLevel: 'RepeatableRead', ...limits },   // the deletion
+      { isolationLevel: 'ReadCommitted', ...limits },    // the step right after it
+    ]);
+  });
+
+  it('with --retain financial, rows added meanwhile are handled as the deletion handled its own: only users not yet anonymised are anonymised, also when delete-files runs the step again', async () => {
+    const s = fakeStores();
+    const p = await pausedCompany('run-keep');
+    const project = await createTestProject(p.company.id, 'Kept project');
+    const invoice = await createTestInvoice(p.company.id, project.id, { invoiceNumber: 'KEEP-1', totalAmount: 100 });
+    const before = await prisma.user.findMany({ where: { companyId: p.company.id }, select: { id: true, sessionVersion: true } });
+    expect(before).toHaveLength(2);
+    const deletion = cli(deleteArgs(p.slug, ['--retain', 'financial']), deps(s));
+    let lateUser = '';
+    let error: unknown;
+    try {
+      await untilWaiting(1, 'the deletion');
+      // Not in the deletion's snapshot: a user (anonymised, as the deletion does with users) and a supplier (deleted).
+      lateUser = (await createTestUser(app, p.company.id, 'site_supervisor', 'run-keep-late')).id;
+      await createTestSupplier(p.company.id, { name: 'Late supplier' });
+    } catch (err) {
+      error = err;
+    } finally {
+      await p.release();
+    }
+    const res = await deletion;
+    if (error) throw error;
+    expect(res.code).toBe(EXIT.OK);
+    expect(res.text).toContain('2 users anonymised. A tombstone remains');
+    // Only the user added meanwhile: the deletion's own are anonymised already.
+    expect(res.text).toContain('Rows added while the deletion ran, deleted right after it: 1 (suppliers 1); 1 users anonymised.');
+    const lateRows = () => prisma.auditLog.findMany({
+      where: { companyId: p.company.id, changesAfter: { path: ['event'], equals: 'company_late_rows_deleted' } },
+    });
+    const late = await lateRows();
+    expect(late).toHaveLength(1);
+    expect(late[0]!.changesAfter).toMatchObject({ deleted: { suppliers: 1 }, anonymisedUsers: 1, retained: ['financial'] });
+    // Each user anonymised once (an anonymisation also ends the user's sessions: sessionVersion + 1).
+    const users = async () => Object.fromEntries((await prisma.user.findMany({ where: { companyId: p.company.id } }))
+      .map((u) => [u.id, { email: u.email, sessionVersion: u.sessionVersion, isActive: u.isActive }]));
+    const after = await users();
+    expect(Object.keys(after).sort()).toEqual([...before.map((u) => u.id), lateUser].sort());
+    for (const u of before) expect(after[u.id]).toEqual({ email: `deleted-${u.id}@deleted.invalid`, sessionVersion: u.sessionVersion + 1, isActive: false });
+    expect(after[lateUser]).toMatchObject({ email: `deleted-${lateUser}@deleted.invalid`, isActive: false });
+    expect(await prisma.invoice.findUnique({ where: { id: invoice.id } })).not.toBeNull();
+
+    // delete-files runs the step again with what the deletion kept: nothing is left to do, and nothing kept is touched.
+    const manifestPath = path.join(exportDir(), 'manifest.json');
+    const again = await cli(['delete-files', '--company', p.tomb, '--manifest', manifestPath, '--confirm-delete', p.tomb], deps(s));
+    expect(again.text).toContain('Rows added while the deletion ran: none left.');
+    expect(again.code).toBe(EXIT.OK);
+    expect(await lateRows()).toHaveLength(1);
+    expect(await users()).toEqual(after);
+    expect(await prisma.invoice.findUnique({ where: { id: invoice.id } })).not.toBeNull();
+    expect(await prisma.project.count({ where: { companyId: p.company.id } })).toBe(1);
+  });
+
+  it("another company's rows, also those added while the deletion runs, are untouched by the deletion and by the step right after it", async () => {
+    const s = fakeStores();
+    const b = await world('run-other');
+    await putFiles(s, b);
+    const p = await pausedCompany('run-mine');
+    const deletion = cli(deleteArgs(p.slug), deps(s));
+    let bDuring: Record<string, string> = {};
+    let error: unknown;
+    try {
+      await untilWaiting(1, 'the deletion');
+      // Rows the other company adds meanwhile, and one of the company being deleted.
+      await createTestSupplier(b.company.id, { name: 'Other late supplier' });
+      await createTestWorker(b.company.id, { firstName: 'Other late' });
+      await createTestUser(app, b.company.id, 'site_supervisor', 'run-other-late');
+      await createTestSupplier(p.company.id, { name: 'Late supplier' });
+      bDuring = await snapshot(b.company.id);
+    } catch (err) {
+      error = err;
+    } finally {
+      await p.release();
+    }
+    const res = await deletion;
+    if (error) throw error;
+    expect(res.code).toBe(EXIT.OK);
+    // The step right after the deletion found something to delete here.
+    expect(res.text).toContain('Rows added while the deletion ran, deleted right after it: 1 (suppliers 1).');
+    expect(await prisma.supplier.count({ where: { companyId: p.company.id } })).toBe(0);
+    // The other company: every row as it was, those added meanwhile included (SQL written here).
+    expect(emptyTables(bDuring)).toEqual([]);
+    expect(JSON.parse(bDuring.suppliers!)).toHaveLength(2);
+    expect(await snapshot(b.company.id)).toEqual(bDuring);
+    // And its stored files.
+    expect([...s.uploads.objects.keys()].sort()).toEqual([...b.files.uploads].sort());
+    expect([...s.storage.objects.keys()].sort()).toEqual([...b.files.storage].sort());
+  });
+
+  it('a sign-in by one of its users is answered at once; the deletion then stops with nothing deleted and removes its unfinished export, and a second run completes', async () => {
     const p = await pausedCompany('run-signin');
     const deletion = cli(deleteArgs(p.slug), deps(fakeStores()));
     let login: ReturnType<typeof signIn> | undefined;
     let early: unknown;
+    let written: string[] = [];
     let error: unknown;
     try {
       await untilWaiting(1, 'the deletion');
+      // By now the deletion has written its whole export, manifest included.
+      written = readdirSync(exportDir());
       login = signIn(p.pm.email);
       early = await within(2000, login);
     } catch (err) {
@@ -931,6 +1174,10 @@ describe('while a deletion runs', () => {
     // deletion stops, and nothing is deleted.
     expect(first.code).toBe(EXIT.REFUSED);
     expect(first.text).toContain('Refused: the data changed while this command ran (a write conflict)');
+    // The unencrypted export of data that is all still there is not left behind.
+    expect(written).toEqual(expect.arrayContaining(['manifest.json', 'users.json', 'suppliers.json']));
+    expect(first.text).toMatch(/^ERR The deletion did not complete: nothing was deleted, and its unfinished export \S+ was removed\.$/m);
+    expect(readdirSync(out)).toEqual([]);
     expect(await prisma.company.findUniqueOrThrow({ where: { id: p.company.id } })).toMatchObject({ slug: p.slug, isActive: false });
     expect(await prisma.user.count({ where: { companyId: p.company.id } })).toBe(2);
     expect(await prisma.supplier.count({ where: { companyId: p.company.id } })).toBe(1);
