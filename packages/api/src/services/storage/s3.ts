@@ -3,10 +3,11 @@ import {
   PutObjectCommand,
   GetObjectCommand,
   DeleteObjectCommand,
+  ListObjectsV2Command,
 } from '@aws-sdk/client-s3';
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
 import { StorageDriver } from './types';
-import { assertValidStorageKey, assertValidTtl, buildContentDisposition } from './signed-url';
+import { assertValidStorageKey, assertValidStoragePrefix, assertValidTtl, buildContentDisposition } from './signed-url';
 
 /**
  * S3-compatible private object storage (AWS S3, Cloudflare R2, MinIO).
@@ -94,6 +95,24 @@ export class S3StorageDriver implements StorageDriver {
       if (isNotFound(err)) return;
       throw err;
     }
+  }
+
+  /** Pages through ListObjectsV2 (the bucket key must be allowed to list). */
+  async list(prefix: string): Promise<string[]> {
+    assertValidStoragePrefix(prefix);
+    const keys: string[] = [];
+    let token: string | undefined;
+    do {
+      const res = await this.client.send(new ListObjectsV2Command({
+        Bucket: this.bucket,
+        Prefix: prefix,
+        ...(token !== undefined && { ContinuationToken: token }),
+      }));
+      for (const object of res.Contents ?? []) if (object.Key) keys.push(object.Key);
+      token = res.IsTruncated ? res.NextContinuationToken : undefined;
+      if (res.IsTruncated && !token) throw new Error('S3 listing was truncated without a continuation token');
+    } while (token !== undefined);
+    return keys;
   }
 
   async signedUrl(

@@ -1,9 +1,10 @@
+import type { Dirent } from 'fs';
 import fs from 'fs/promises';
 import os from 'os';
 import path from 'path';
 import { randomUUID } from 'crypto';
 import { StorageDriver } from './types';
-import { assertValidStorageKey, assertValidTtl, signFileUrl } from './signed-url';
+import { assertValidStorageKey, assertValidStoragePrefix, assertValidTtl, signFileUrl } from './signed-url';
 
 /**
  * Same root as services/upload.service.ts `getUploadDir()` (not exported
@@ -112,6 +113,27 @@ export class LocalStorageDriver implements StorageDriver {
         if (!isMissing(err)) throw err;
       }
     }
+  }
+
+  async list(prefix: string): Promise<string[]> {
+    assertValidStoragePrefix(prefix);
+    const keys: string[] = [];
+    // The sidecar directory sits at the root and no valid prefix can name it.
+    const walk = async (dir: string, keyPrefix: string): Promise<void> => {
+      let entries: Dirent[];
+      try {
+        entries = await fs.readdir(dir, { withFileTypes: true });
+      } catch (err) {
+        if (isMissing(err)) return;
+        throw err;
+      }
+      for (const entry of entries) {
+        if (entry.isDirectory()) await walk(path.join(dir, entry.name), `${keyPrefix}${entry.name}/`);
+        else if (entry.isFile()) keys.push(`${keyPrefix}${entry.name}`);
+      }
+    };
+    await walk(this.dataPath(prefix.slice(0, -1)), prefix);
+    return keys;
   }
 
   async signedUrl(

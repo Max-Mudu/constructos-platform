@@ -647,6 +647,11 @@ export async function clearDatabase(): Promise<void> {
   await prisma.refreshToken.deleteMany();
   await prisma.supplier.deleteMany();
   await prisma.user.deleteMany();
+  // company_subscriptions references companies (RESTRICT). Raw SQL (no
+  // generated model needed); skipped on a database the migration has not reached.
+  await prisma.$executeRawUnsafe(
+    `DO $$ BEGIN IF to_regclass('public.company_subscriptions') IS NOT NULL THEN DELETE FROM "company_subscriptions"; END IF; END $$;`,
+  );
   await prisma.company.deleteMany();                 // now safe — no children remaining
 }
 

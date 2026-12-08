@@ -23,6 +23,7 @@ interface CapturedRequest {
   method: string;
   hostname: string;
   path: string;
+  query: Record<string, unknown>;
   headers: Record<string, string>;
   body: Buffer | null;
 }
@@ -42,11 +43,14 @@ function stubClient(respond: (req: CapturedRequest) => StubResponse) {
   const requests: CapturedRequest[] = [];
   const requestHandler = {
     metadata: { handlerProtocol: 'http/1.1' },
-    async handle(request: { method: string; hostname: string; path: string; headers: Record<string, string>; body?: unknown }) {
+    async handle(request: {
+      method: string; hostname: string; path: string; query?: Record<string, unknown>; headers: Record<string, string>; body?: unknown;
+    }) {
       const captured: CapturedRequest = {
         method: request.method,
         hostname: request.hostname,
         path: request.path,
+        query: { ...(request.query ?? {}) },
         headers: Object.fromEntries(Object.entries(request.headers).map(([k, v]) => [k.toLowerCase(), v])),
         body: bodyToBuffer(request.body),
       };
@@ -150,6 +154,57 @@ describe('S3StorageDriver with a stub transport', () => {
     await expect(driver.get('/abs.jpg')).rejects.toBeInstanceOf(InvalidStorageKeyError);
     await expect(driver.delete('a\\b.jpg')).rejects.toBeInstanceOf(InvalidStorageKeyError);
     await expect(driver.signedUrl('a/../b', { expiresInSec: 60 })).rejects.toBeInstanceOf(InvalidStorageKeyError);
+    expect(requests).toHaveLength(0);
+  });
+
+  const listPage = (keys: string[], next?: string) =>
+    '<?xml version="1.0" encoding="UTF-8"?><ListBucketResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/">' +
+    `<Name>${FIXTURE.bucket}</Name><Prefix>daily-reports/co/</Prefix><KeyCount>${keys.length}</KeyCount><MaxKeys>1000</MaxKeys>` +
+    `<IsTruncated>${next !== undefined}</IsTruncated>${next !== undefined ? `<NextContinuationToken>${next}</NextContinuationToken>` : ''}` +
+    keys.map((k) => `<Contents><Key>${k}</Key><Size>1</Size><StorageClass>STANDARD</StorageClass></Contents>`).join('') +
+    '</ListBucketResult>';
+  const xml = (body: string) => ({ statusCode: 200, headers: { 'content-type': 'application/xml' }, body });
+
+  it('list pages through ListObjectsV2 under the prefix', async () => {
+    const pages = [
+      listPage(['daily-reports/co/r1/photos/a.jpg', 'daily-reports/co/r1/rev-0-x.pdf'], 'page-2-token'),
+      listPage(['daily-reports/co/r2/b.jpg']),
+    ];
+    const { client, requests } = stubClient(() => xml(pages.shift()!));
+    const driver = new S3StorageDriver({ ...FIXTURE, client });
+    expect(await driver.list('daily-reports/co/')).toEqual([
+      'daily-reports/co/r1/photos/a.jpg', 'daily-reports/co/r1/rev-0-x.pdf', 'daily-reports/co/r2/b.jpg',
+    ]);
+    expect(requests.map((r) => [r.method, r.path.replace(/\/$/, ''), r.query['list-type'], r.query['prefix'], r.query['continuation-token']]))
+      .toEqual([
+        ['GET', '/test-fixture-bucket', '2', 'daily-reports/co/', undefined],
+        ['GET', '/test-fixture-bucket', '2', 'daily-reports/co/', 'page-2-token'],
+      ]);
+  });
+
+  it('list returns an empty list for an empty prefix, propagates errors and stops on a page without a continuation token', async () => {
+    const empty = stubClient(() => xml(listPage([])));
+    expect(await new S3StorageDriver({ ...FIXTURE, client: empty.client }).list('daily-reports/co/')).toEqual([]);
+
+    const denied = stubClient(() => ({
+      statusCode: 403, headers: { 'content-type': 'application/xml' },
+      body: '<?xml version="1.0"?><Error><Code>AccessDenied</Code><Message>denied</Message></Error>',
+    }));
+    await expect(new S3StorageDriver({ ...FIXTURE, client: denied.client }).list('daily-reports/co/'))
+      .rejects.toMatchObject({ name: 'AccessDenied' });
+
+    const broken = stubClient(() => xml(listPage(['daily-reports/co/a.jpg']).replace('<IsTruncated>false', '<IsTruncated>true')));
+    await expect(new S3StorageDriver({ ...FIXTURE, client: broken.client }).list('daily-reports/co/'))
+      .rejects.toThrow('truncated without a continuation token');
+    expect(broken.requests).toHaveLength(1);
+  });
+
+  it('list refuses a prefix that is not a valid key followed by /, before any request', async () => {
+    const { client, requests } = stubClient(() => xml(listPage([])));
+    const driver = new S3StorageDriver({ ...FIXTURE, client });
+    for (const prefix of ['daily-reports/co', '', '/', '../', 'a/../']) {
+      await expect(driver.list(prefix)).rejects.toBeInstanceOf(InvalidStorageKeyError);
+    }
     expect(requests).toHaveLength(0);
   });
 });
