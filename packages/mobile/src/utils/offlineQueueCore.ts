@@ -238,6 +238,13 @@ const COMPANY_SUSPENDED = 'COMPANY_SUSPENDED';
 export const WAITING_COMPANY_SUSPENDED =
   "Your company's access is suspended. Kept on this phone and sent after you sign in again.";
 
+/**
+ * The same text as COMPANY_SUSPENDED_MESSAGE in src/utils/companySuspended.ts
+ * (a test checks that they match); kept here for the same reason.
+ */
+export const COMPANY_SUSPENDED_TEXT =
+  "Your company's access is suspended. Contact your company administrator or ConstructOS support.";
+
 /** 409 codes that mean "a record for this worker and day already exists". */
 const DUPLICATE_CODES = new Set(['LABOUR_ENTRY_EXISTS', 'ATTENDANCE_EXISTS']);
 
@@ -333,7 +340,8 @@ export function classifyError(err: unknown): ErrorClass {
  * For a screen whose save just failed: true when the entry should be kept on
  * the phone and sent later (no connection, timeout, server-side failure, the
  * session ending or the company's access being suspended), false when the
- * user has to fix it (4xx, 409).
+ * user has to fix it (4xx, 409). What the user is then told comes from
+ * enqueueOutcome, given the same error.
  */
 export function shouldQueueAfterError(err: unknown): boolean {
   const k = classifyError(err).kind;
@@ -353,9 +361,26 @@ export function storedListMayBeOffered(err: unknown): boolean {
   return c.kind === 'transient' && c.status !== undefined && (c.status === 408 || c.status === 429 || c.status >= 500);
 }
 
-/** What a screen tells the user after trying to keep an entry offline. saved=false → keep the form open. */
-export function enqueueOutcome(result: EnqueueResult, what: string): { saved: boolean; title: string; message: string } {
+/**
+ * What a screen tells the user after trying to keep an entry offline.
+ * saved=false → keep the form open. cause: the error that made the save
+ * fail. When it is the answer for a company whose access is suspended, the
+ * user is told that, and that the entry is kept on this phone until they
+ * sign in again, never that the connection is missing (companySuspended).
+ */
+export function enqueueOutcome(
+  result: EnqueueResult, what: string, cause?: unknown,
+): { saved: boolean; title: string; message: string; companySuspended?: true } {
   if (result.status === 'blocked') return { saved: false, title: 'Not saved', message: result.message };
+  const c = cause === undefined ? null : classifyError(cause);
+  if (c?.kind === 'auth' && c.companySuspended) {
+    return {
+      saved: true,
+      title: 'Company access suspended',
+      message: `${COMPANY_SUSPENDED_TEXT}\n\n${what} kept on this phone and sent after you sign in again.`,
+      companySuspended: true,
+    };
+  }
   if (result.status === 'already_queued') {
     return { saved: true, title: 'Saved Offline', message: `${what} queued already — this entry is waiting to sync.` };
   }

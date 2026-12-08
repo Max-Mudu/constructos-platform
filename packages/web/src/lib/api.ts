@@ -44,10 +44,12 @@ export function configureApiClient(
 
 /**
  * The company's access is suspended: ends the session in this tab (the
- * configured callback, else the auth store) and returns the error to throw,
- * which carries the message the user is shown.
+ * configured callback, else the auth store; either way the auth store's
+ * suspendSession, which also signs the session out on the server) and
+ * returns the error to throw, which carries the message the user is shown.
+ * Also used for the uploaded files (lib/workflows-files.ts).
  */
-async function endSessionCompanySuspended(): Promise<ApiError> {
+export async function endSessionCompanySuspended(): Promise<ApiError> {
   if (_onCompanySuspended) {
     _onCompanySuspended();
   } else {
@@ -73,8 +75,10 @@ type RequestOptions = RequestInit & { timeoutMs?: number };
  * asking for or using a reset or setup link. A 401 from them means wrong
  * credentials or an unusable link, not an expired session, so it never
  * starts a token refresh and never ends the session (onUnauthorized): the
- * error keeps the server's message for the page to show. Signing out and the
- * token refresh are not listed: they act on the session.
+ * error keeps the server's message for the page to show. A COMPANY_SUSPENDED
+ * answer to them is about the account being signed in to, not the tab's
+ * session, so that session stays too. Signing out and the token refresh are
+ * not listed: they act on the session.
  */
 const PUBLIC_AUTH_PATH = /^\/auth\/(login|register|forgot-password|reset-password)(\?|$)/;
 
@@ -137,9 +141,10 @@ async function request<T>(
     let body: { error?: string; code?: string; details?: Record<string, string[]> } = {};
     try { body = await res.json(); } catch {}
     if (isCompanySuspended(res.status, body.code)) {
-      // Sent with the session: it ends here. Without one (signing in,
-      // password reset) there is no session; the page shows the message.
-      if (token) throw await endSessionCompanySuspended();
+      // Sent with the session: it ends here. A public auth call (signing in,
+      // password reset) leaves any session alone; either way the error
+      // carries the message the page shows (the only place it is mapped).
+      if (token && !publicAuth) throw await endSessionCompanySuspended();
       throw new ApiError(403, COMPANY_SUSPENDED, COMPANY_SUSPENDED_MESSAGE);
     }
     throw new ApiError(

@@ -3,6 +3,7 @@
 import { create } from 'zustand';
 import { AuthUser } from '@/lib/types';
 import { clearAllDailyNotesBackups } from '@/lib/daily-notes-storage';
+import { signOutSuspendedSession } from '@/lib/company-suspended';
 
 // ─── localStorage keys ────────────────────────────────────────────────────────
 
@@ -39,10 +40,10 @@ interface AuthState {
   sessionExpired:   boolean;
   /**
    * Set when the API answers 403 COMPANY_SUSPENDED to a request or a token
-   * refresh: the session is cleared as on sign-out and the sign-in page says
-   * that the company's access is suspended. A session expiry noticed later
-   * (another request still in flight) keeps this reason. Cleared when auth is
-   * set or explicitly cleared.
+   * refresh: the session ends as on sign-out (suspendSession) and the
+   * sign-in page says that the company's access is suspended. A session
+   * expiry noticed later (another request still in flight) keeps this reason.
+   * Cleared when auth is set or explicitly cleared.
    */
   companySuspended: boolean;
 
@@ -53,7 +54,7 @@ interface AuthState {
   setBootstrapping: (v: boolean) => void;
 }
 
-export const useAuthStore = create<AuthState>((set) => ({
+export const useAuthStore = create<AuthState>((set, get) => ({
   user:             null,
   accessToken:      null,
   isBootstrapping:  true,
@@ -80,10 +81,19 @@ export const useAuthStore = create<AuthState>((set) => ({
     }));
   },
 
+  /**
+   * Ends the session as signing out does: cleared here (memory, stored token
+   * and user, unsaved daily-notes backups), and the server is asked once to
+   * end it too (signOutSuspendedSession). Only a session this tab still holds
+   * is sent: a second answer of the kind finds none, and the startup refresh
+   * has none.
+   */
   suspendSession: () => {
+    const accessToken = get().accessToken; // read before it is cleared
     persistToStorage(null, null);
     clearAllDailyNotesBackups();
     set({ user: null, accessToken: null, isBootstrapping: false, isHydrated: true, sessionExpired: false, companySuspended: true });
+    if (accessToken) void signOutSuspendedSession(accessToken);
   },
 
   setBootstrapping: (v) =>

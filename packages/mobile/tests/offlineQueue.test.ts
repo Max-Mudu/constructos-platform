@@ -235,6 +235,13 @@ describe('outcome of one send, by answer', () => {
     assert.equal(h.server.writeRequests, before, 'user-b sends nothing of user-a');
     assert.equal(only(h).state, 'pending');
     assert.equal(only(h).userId, 'user-a');
+    // Nor shows it: user-b's panel only counts it as another account's.
+    const seen = q.view('user-b');
+    assert.deepEqual([seen.pending.length, seen.failed.length, seen.recentlySynced.length], [0, 0, 0]);
+    assert.equal(seen.otherAccounts, 1);
+    const own = q.view('user-a');
+    assert.equal(own.pending.length, 1);
+    assert.equal(own.pending[0]!.lastError, "Your company's access is suspended. Kept on this phone and sent after you sign in again.");
   });
 
   test('[outcome:409-own] attendance: 409 and the server holds this user\'s identical record → synced', async () => {
@@ -1102,6 +1109,37 @@ describe('conflicts and reasons', () => {
     assert.equal(out.title, 'Not saved');
     assert.equal(core.enqueueOutcome({ status: 'queued', entry: r.entry }, 'Labour entry').saved, true);
     assert.match(core.enqueueOutcome({ status: 'queued', entry: r.entry }, 'Labour entry').message, /^Labour entry queued/);
+  });
+
+  test('[enqueue-outcome] a save refused because the company\x27s access is suspended: the user is told that, and that the entry is kept on this phone', async () => {
+    const h = new Harness();
+    const q = makeQueue(h);
+    const r = await q.enqueue('labour_create', labourPayload());
+    assert.equal(r.status, 'queued');
+    const refusal = httpError(403, 'This company account is suspended. Please contact support.', 'COMPANY_SUSPENDED');
+    /** The expected wording, spelled out here rather than read from the code. */
+    const MESSAGE = "Your company's access is suspended. Contact your company administrator or ConstructOS support.";
+    for (const result of [r, { status: 'already_queued' as const, entry: r.entry }]) {
+      const out = core.enqueueOutcome(result, 'Labour entry', refusal);
+      assert.deepEqual(out, {
+        saved: true,
+        title: 'Company access suspended',
+        message: `${MESSAGE}
+
+Labour entry kept on this phone and sent after you sign in again.`,
+        companySuspended: true,
+      });
+      assert.doesNotMatch(out.message, /connection|online|internet/i);
+    }
+    // Any other reason keeps the usual wording.
+    for (const other of [networkError(), timeoutError(), httpError(500), httpError(401)]) {
+      const out = core.enqueueOutcome(r, 'Labour entry', other);
+      assert.equal(out.companySuspended, undefined);
+      assert.match(out.message, /^Labour entry queued/);
+    }
+    // A different entry for that worker and day already waiting: still not saved.
+    const blocked = core.enqueueOutcome({ status: 'blocked', entry: r.entry, message: 'Another entry is waiting.' }, 'Labour entry', refusal);
+    assert.deepEqual(blocked, { saved: false, title: 'Not saved', message: 'Another entry is waiting.' });
   });
 });
 

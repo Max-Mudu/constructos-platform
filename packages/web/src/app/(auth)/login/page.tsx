@@ -4,7 +4,7 @@ import { Suspense, useState, FormEvent } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
 import Link from 'next/link';
 import { authApi, ApiError } from '@/lib/api';
-import { COMPANY_SUSPENDED, COMPANY_SUSPENDED_MESSAGE } from '@/lib/company-suspended';
+import { COMPANY_SUSPENDED_MESSAGE } from '@/lib/company-suspended';
 import { useAuthStore } from '@/store/auth.store';
 import { safeNextPath } from '@/lib/safe-next-path';
 import { ADMIN_CREATES_ACCOUNTS, publicRegistrationEnabled } from '@/lib/public-registration';
@@ -39,7 +39,9 @@ function LoginContent() {
       router.push(safeNextPath(nextPath));
     } catch (err) {
       if (err instanceof ApiError) {
-        setError(err.code === COMPANY_SUSPENDED ? COMPANY_SUSPENDED_MESSAGE : err.message);
+        // A suspended company: the API client already gives the message to
+        // show (lib/api.ts), not the server's text.
+        setError(err.message);
       } else {
         setError('Something went wrong.');
       }

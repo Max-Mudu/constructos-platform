@@ -1,17 +1,19 @@
 /**
  * A suspended company (the API answers 403 COMPANY_SUSPENDED): what the
- * sign-in screen says, and that live updates stop retrying on 403 as on 404
- * (src/utils/companySuspended.ts, used by app/login.tsx and
- * src/providers/SSEProvider.tsx). The offline queue's handling is tested in
- * offlineQueue.test.ts. Run with `npm test` in packages/mobile.
+ * sign-in screen says, and that live updates stop on that answer only, until
+ * the app returns to the foreground (src/utils/companySuspended.ts, used by
+ * app/login.tsx and src/providers/SSEProvider.tsx). The offline queue's
+ * handling is tested in offlineQueue.test.ts. Run with `npm test` in
+ * packages/mobile.
  */
 import { describe, test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   COMPANY_SUSPENDED_MESSAGE, isCompanySuspendedError, liveUpdateRetry, signInFailureMessage,
 } from '../src/utils/companySuspended.ts';
+import { COMPANY_SUSPENDED_TEXT } from '../src/utils/offlineQueueCore.ts';
 
-/** The owner's wording, spelled out here rather than read from the code. */
+/** The expected wording, spelled out here rather than read from the code. */
 const MESSAGE = "Your company's access is suspended. Contact your company administrator or ConstructOS support.";
 const SERVER_TEXT = 'This company account is suspended. Please contact support.';
 
@@ -21,8 +23,9 @@ function httpError(status: number, data: unknown): unknown {
 const suspended = httpError(403, { error: SERVER_TEXT, code: 'COMPANY_SUSPENDED' });
 
 describe('sign-in message', () => {
-  test('the message is the owner\'s wording', () => {
+  test('the message is the expected wording, and the offline queue uses the same text', () => {
     assert.equal(COMPANY_SUSPENDED_MESSAGE, MESSAGE);
+    assert.equal(COMPANY_SUSPENDED_TEXT, MESSAGE);
   });
 
   test('a sign-in refused with COMPANY_SUSPENDED shows the message, not the server\'s text', () => {
@@ -54,9 +57,26 @@ describe('sign-in message', () => {
 });
 
 describe('live updates after a failed connection', () => {
-  test('403 stops reconnecting, as 404 does', () => {
-    assert.equal(liveUpdateRetry(403), 'stop');
+  const answerText = (body: unknown) => JSON.stringify(body);
+
+  test('403 COMPANY_SUSPENDED stops reconnecting until the app returns to the foreground', () => {
+    assert.equal(liveUpdateRetry(403, answerText({ error: SERVER_TEXT, code: 'COMPANY_SUSPENDED' })), 'stop_until_foreground');
+    // The answer text may arrive cut short.
+    assert.equal(liveUpdateRetry(403, '{"code":"COMPANY_SUSPENDED","err'), 'stop_until_foreground');
+  });
+
+  test('any other 403 reconnects with back-off', () => {
+    assert.equal(liveUpdateRetry(403, answerText({ error: 'Not allowed', code: 'FORBIDDEN' })), 'retry');
+    assert.equal(liveUpdateRetry(403, ''), 'retry');
+    assert.equal(liveUpdateRetry(403, null), 'retry');
+    assert.equal(liveUpdateRetry(403), 'retry');
+    assert.equal(liveUpdateRetry(403, 'COMPANY_SUSPENDED'), 'retry');
+    assert.equal(liveUpdateRetry(401, answerText({ code: 'COMPANY_SUSPENDED' })), 'refresh_then_retry');
+  });
+
+  test('404 (live updates switched off) stops until the next sign-in', () => {
     assert.equal(liveUpdateRetry(404), 'stop');
+    assert.equal(liveUpdateRetry(404, answerText({ code: 'SSE_DISABLED' })), 'stop');
   });
 
   test('401 refreshes the session and then reconnects', () => {

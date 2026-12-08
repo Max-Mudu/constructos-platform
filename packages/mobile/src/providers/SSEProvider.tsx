@@ -7,7 +7,9 @@
  * so each type needs its own listener; nothing arrives on 'message'.
  *
  * The stream only runs while a user is signed in, and restarts when the
- * signed-in user changes (login / logout / session expiry).
+ * signed-in user changes (login / logout / session expiry). Refused because
+ * the company's access is suspended, it stops, and tries once more each
+ * time the app returns to the foreground.
  */
 import React, {
   createContext,
@@ -17,6 +19,7 @@ import React, {
   useRef,
   useState,
 } from 'react';
+import { AppState } from 'react-native';
 import EventSource from 'react-native-sse';
 import { getAccessToken } from '../auth/secureStorage';
 import { API_BASE_URL } from '../constants/api';
@@ -64,6 +67,8 @@ export function SSEProvider({ children }: { children: React.ReactNode }) {
   const failuresRef  = useRef(0);
   // Bumped on every teardown so callbacks from a stale connection are ignored.
   const generationRef = useRef(0);
+  // True while stopped because the company's access is suspended.
+  const suspendedStopRef = useRef(false);
 
   const teardown = useCallback(() => {
     generationRef.current += 1;
@@ -130,12 +135,16 @@ export function SSEProvider({ children }: { children: React.ReactNode }) {
       esRef.current = null;
 
       const httpStatus = 'xhrStatus' in event ? event.xhrStatus : 0;
-      const next = liveUpdateRetry(httpStatus);
-      // 404 = live updates switched off server-side (SSE_DISABLED); 403 = this
-      // session may not use them (e.g. the company's access is suspended).
-      // Polling would only keep resending the token in the URL. Stop until
-      // the next sign-in.
+      const next = liveUpdateRetry(httpStatus, 'xhrStatus' in event ? event.message : null);
+      // 404 = live updates switched off server-side (SSE_DISABLED): stop
+      // until the next sign-in. 403 COMPANY_SUSPENDED: stop until the app
+      // returns to the foreground. Polling would only keep resending the
+      // token in the URL.
       if (next === 'stop') return;
+      if (next === 'stop_until_foreground') {
+        suspendedStopRef.current = true;
+        return;
+      }
 
       if (next === 'refresh_then_retry') {
         // Access token expired. One authenticated axios call lets the refresh
@@ -155,6 +164,7 @@ export function SSEProvider({ children }: { children: React.ReactNode }) {
 
   useEffect(() => {
     failuresRef.current = 0;
+    suspendedStopRef.current = false;
     if (userId) {
       void connect();
     } else {
@@ -163,6 +173,19 @@ export function SSEProvider({ children }: { children: React.ReactNode }) {
     }
     return teardown;
   }, [userId, connect, teardown]);
+
+  // Stopped because the company's access was suspended: one more try each
+  // time the app returns to the foreground (it may have been reactivated).
+  useEffect(() => {
+    if (!userId) return;
+    const sub = AppState.addEventListener('change', (state) => {
+      if (state !== 'active' || !suspendedStopRef.current) return;
+      suspendedStopRef.current = false;
+      failuresRef.current = 0;
+      void connect();
+    });
+    return () => sub.remove();
+  }, [userId, connect]);
 
   const subscribe = useCallback((eventType: string, handler: Handler) => {
     if (!listenersRef.current.has(eventType)) {
