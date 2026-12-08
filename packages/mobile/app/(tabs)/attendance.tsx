@@ -15,9 +15,10 @@ import { projectsApi } from '../../src/api/projects';
 import { workersApi } from '../../src/api/workers';
 import { enqueueOutcome, offlineQueue, shouldQueueAfterError } from '../../src/utils/offlineQueue';
 import { bookableWorkers } from '../../src/utils/workers';
+import { formCache, offlineListNote, type ProjectOption, type SiteOption, type WorkerOption } from '../../src/utils/formCache';
 import { useOfflineQueue } from '../../src/hooks/useOfflineQueue';
 import { OfflineSyncPanel } from '../../src/components/OfflineSyncPanel';
-import { AttendanceRecord, AttendanceStatus, Project, JobSite, Worker } from '../../src/types';
+import { AttendanceRecord, AttendanceStatus, Project, JobSite } from '../../src/types';
 import { useAppBarInset, useModalTopInset } from '../../src/hooks/useAppBarInset';
 
 // ─── Status config ────────────────────────────────────────────────────────────
@@ -302,7 +303,7 @@ function MarkAttendanceModal({
   onSaved:   () => void;
 }) {
   const modalInset = useModalTopInset();
-  const [workers,        setWorkers]        = useState<Worker[]>([]);
+  const [workers,        setWorkers]        = useState<WorkerOption[]>([]);
   const [workerId,       setWorkerId]       = useState('');
   const [workerSearch,   setWorkerSearch]   = useState('');
   const [status,         setStatus]         = useState<AttendanceStatus>('present');
@@ -310,6 +311,7 @@ function MarkAttendanceModal({
   const [notes,          setNotes]          = useState('');
   const [saving,         setSaving]         = useState(false);
   const [loadingWorkers, setLoadingWorkers] = useState(false);
+  const [listNote,       setListNote]       = useState<string | null>(null);
 
   useEffect(() => {
     if (!visible) return;
@@ -319,9 +321,11 @@ function MarkAttendanceModal({
     setCheckInTime('');
     setNotes('');
     setLoadingWorkers(true);
-    // Attendance cannot be recorded for an inactive worker, so only active ones are offered.
-    workersApi.listBySite(projectId, siteId)
-      .then((w) => setWorkers(bookableWorkers(w)))
+    setListNote(null);
+    // Attendance cannot be recorded for an inactive worker, so only active ones
+    // are offered (and only those are kept for offline use).
+    formCache.load(`siteWorkers:${projectId}:${siteId}`, 'worker', async () => bookableWorkers(await workersApi.listBySite(projectId, siteId)))
+      .then((r) => { setWorkers(r.value); setListNote(r.fromCache ? offlineListNote(r.savedAt) : null); })
       .catch(() => {})
       .finally(() => setLoadingWorkers(false));
   }, [visible, projectId, siteId]);
@@ -412,6 +416,7 @@ function MarkAttendanceModal({
 
           {/* ── Worker picker ─────────────────────────────────── */}
           <Text style={M.fieldLabel}>Worker</Text>
+          {listNote ? <Text style={M.emptyText}>{listNote}</Text> : null}
 
           {/* Selected worker card — shown when one is picked */}
           {selectedWorker ? (
@@ -589,10 +594,10 @@ function SupervisorAttendance({
   const [loading,       setLoading]       = useState(true);
   const [refreshing,    setRefreshing]    = useState(false);
   const [showModal,     setShowModal]     = useState(false);
-  const [projects,      setProjects]      = useState<Project[]>([]);
-  const [sites,         setSites]         = useState<JobSite[]>([]);
-  const [selProj,       setSelProj]       = useState<Project | null>(null);
-  const [selSite,       setSelSite]       = useState<JobSite | null>(null);
+  const [projects,      setProjects]      = useState<ProjectOption[]>([]);
+  const [sites,         setSites]         = useState<SiteOption[]>([]);
+  const [selProj,       setSelProj]       = useState<ProjectOption | null>(null);
+  const [selSite,       setSelSite]       = useState<SiteOption | null>(null);
   const [checkingOutId, setCheckingOutId] = useState<string | null>(null);
 
   const now   = new Date();
@@ -601,18 +606,19 @@ function SupervisorAttendance({
   useEffect(() => {
     if (hasDefaults) {
       // Fast path: load default project/site and their records in parallel
+      // Project and site also come from this phone without a connection, so
+      // attendance can still be marked offline after a restart.
       Promise.all([
-        projectsApi.get(defProjId!),
-        projectsApi.getSite(defProjId!, defSiteId!),
-        attendanceApi.list(defProjId!, defSiteId!),
-      ]).then(([proj, site, recs]) => {
-        setSelProj(proj);
-        setSelSite(site);
-        setRecords(recs);
+        formCache.load(`project:${defProjId}`, 'project', () => projectsApi.get(defProjId!)),
+        formCache.load(`site:${defProjId}:${defSiteId}`, 'site', () => projectsApi.getSite(defProjId!, defSiteId!)),
+      ]).then(([proj, site]) => {
+        setSelProj(proj.value);
+        setSelSite(site.value);
       }).catch(() => {}).finally(() => setLoading(false));
+      void loadRecords(defProjId!, defSiteId!);
     } else {
       // Legacy path: list all projects, auto-select first
-      projectsApi.list().then((p) => {
+      formCache.load('projects', 'project', () => projectsApi.list()).then(({ value: p }) => {
         setProjects(p);
         if (p.length > 0) {
           setSelProj(p[0]!);
@@ -624,7 +630,7 @@ function SupervisorAttendance({
   }, []);
 
   async function loadSites(projectId: string) {
-    const s = await projectsApi.listSites(projectId);
+    const { value: s } = await formCache.load(`sites:${projectId}`, 'site', () => projectsApi.listSites(projectId));
     setSites(s);
     if (s.length > 0) {
       setSelSite(s[0]!);

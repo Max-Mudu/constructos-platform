@@ -58,6 +58,8 @@ export type FailureKind =
   | 'retry_limit'
   /** A worker's own check-in saved on an earlier day (the server records "today"). */
   | 'stale_day'
+  /** Its project, site or worker id is not an id: it is never put into a request. */
+  | 'invalid_reference'
   /** Saved by an app version that did not record who saved it. */
   | 'unknown_owner';
 
@@ -65,6 +67,8 @@ export interface EntryFailure {
   kind:    FailureKind;
   message: string;
   status?: number;
+  /** The server's error code, when it sent one. */
+  code?:   string;
   at:      string;
 }
 
@@ -146,6 +150,10 @@ export interface QueueDeps {
   now:           () => number;
   currentUserId: () => string | null;
   newId?:        () => string;
+  /** Id format check; the default is the API's (a UUID). Only tests replace it. */
+  isValidId?:    (id: unknown) => boolean;
+  /** Told about every entry that becomes failed (the app forgets workers the server refused). */
+  onFailed?:     (entry: QueueEntry) => void;
   /** Device log for failures and deliberate removals (no payload contents). */
   warn?:         (message: string) => void;
 }
@@ -191,6 +199,12 @@ export const MAX_TRANSIENT_FAILURES = 5;
 export const SYNCED_RETENTION_MS    = 24 * 60 * 60 * 1000;
 export const RECENTLY_SYNCED_MS     = 30 * 60 * 1000;
 export const MAX_LOG_EVENTS         = 200;
+/** A larger queue file is not opened: it is copied aside whole and reported. */
+export const MAX_FILE_CHARS         = 16_000_000;
+/** A new entry that would make the file larger than this is refused ("Not saved"). Far below MAX_FILE_CHARS. */
+export const MAX_SAVE_CHARS         = 4_000_000;
+/** Items nested deeper than this could not be saved again; they stay in the copy. */
+export const MAX_DEPTH              = 32;
 
 /** Wait before the next automatic try after the n-th server-side failure. */
 export function backoffMs(failures: number): number {
@@ -306,6 +320,19 @@ export function shouldQueueAfterError(err: unknown): boolean {
   return k === 'offline' || k === 'timeout' || k === 'transient' || k === 'auth';
 }
 
+/**
+ * For a list a form could not load: true only when the server could not be
+ * reached or could not answer (no connection, a timeout, 408, 429 or 5xx), so
+ * the form may use the list kept on this phone. False after 401 (the session
+ * ended), any other refusal, and anything that is not a failed request (for
+ * example an answer the app could not read).
+ */
+export function storedListMayBeOffered(err: unknown): boolean {
+  const c = classifyError(err);
+  if (c.kind === 'offline' || c.kind === 'timeout') return true;
+  return c.kind === 'transient' && c.status !== undefined && (c.status === 408 || c.status === 429 || c.status >= 500);
+}
+
 /** What a screen tells the user after trying to keep an entry offline. saved=false → keep the form open. */
 export function enqueueOutcome(result: EnqueueResult, what: string): { saved: boolean; title: string; message: string } {
   if (result.status === 'blocked') return { saved: false, title: 'Not saved', message: result.message };
@@ -357,6 +384,31 @@ function stableStringify(v: unknown): string {
 
 function samePayload(a: Record<string, unknown>, b: Record<string, unknown>): boolean {
   return stableStringify(a) === stableStringify(b);
+}
+
+const UUID_RE = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
+const isUuid = (id: unknown): boolean => typeof id === 'string' && UUID_RE.test(id);
+
+/** The ids of an entry that end up in a request. */
+function referencedIds(entry: QueueEntry): unknown[] {
+  const d = dataOf(entry);
+  switch (entry.type) {
+    case 'labour_create':     return [d['projectId'], d['siteId'], d['workerId']];
+    case 'attendance_create': return [entry.payload['projectId'], entry.payload['siteId'], d['workerId']];
+    case 'attendance_self':   return [entry.payload['projectId'], entry.payload['siteId']];
+  }
+}
+
+/** Nested deeper than max? Iterative, so any depth can be checked. */
+function deeperThan(value: unknown, max: number): boolean {
+  const stack: Array<[unknown, number]> = [[value, 1]];
+  for (let top = stack.pop(); top; top = stack.pop()) {
+    const [v, depth] = top;
+    if (v === null || typeof v !== 'object') continue;
+    if (depth > max) return true;
+    for (const child of Object.values(v)) stack.push([child, depth + 1]);
+  }
+  return false;
 }
 
 /** null, undefined and '' are all "no value". */
@@ -516,32 +568,40 @@ export function migrateV1(ops: unknown[], nowIso: string): { file: QueueFile; mi
 }
 
 type Parsed =
-  | { ok: true; file: QueueFile; needsWrite: boolean }
+  /** tooDeep: items left out because they could not be saved again; the original file must be copied aside. */
+  | { ok: true; file: QueueFile; needsWrite: boolean; tooDeep?: number }
   | { ok: false };
 
 export function parseQueueFile(raw: string | null, nowIso: string): Parsed {
   if (raw === null || raw.trim() === '') return { ok: true, file: emptyFile(), needsWrite: false };
+  if (raw.length > MAX_FILE_CHARS) return { ok: false };
   let data: unknown;
   try {
     data = JSON.parse(raw);
   } catch {
     return { ok: false };
   }
+  let tooDeep = 0;
+  const shallow = (items: unknown[]): unknown[] => items.filter((item) => {
+    if (!deeperThan(item, MAX_DEPTH)) return true;
+    tooDeep++;
+    return false;
+  });
   if (Array.isArray(data)) {
-    return { ok: true, file: migrateV1(data, nowIso).file, needsWrite: true };
+    return { ok: true, file: migrateV1(shallow(data), nowIso).file, needsWrite: true, tooDeep };
   }
   const r = asRecord(data);
   if (r && r['version'] === 2 && Array.isArray(r['entries'])) {
     const file = emptyFile();
-    for (const e of r['entries'] as unknown[]) {
+    for (const e of shallow(r['entries'] as unknown[])) {
       const entry = toEntry(e);
       if (entry) file.entries.push(entry);
       else file.invalid.push(e);
     }
-    file.log = Array.isArray(r['log']) ? (r['log'] as QueueLogEvent[]) : [];
-    if (Array.isArray(r['invalid'])) file.invalid.push(...(r['invalid'] as unknown[]));
-    if (Array.isArray(r['unreadable'])) file.unreadable = r['unreadable'] as QueueFile['unreadable'];
-    return { ok: true, file, needsWrite: false };
+    file.log = Array.isArray(r['log']) ? (shallow(r['log']) as QueueLogEvent[]) : [];
+    if (Array.isArray(r['invalid'])) file.invalid = file.invalid.concat(shallow(r['invalid']));
+    if (Array.isArray(r['unreadable'])) file.unreadable = shallow(r['unreadable']) as QueueFile['unreadable'];
+    return { ok: true, file, needsWrite: tooDeep > 0, tooDeep };
   }
   return { ok: false };
 }
@@ -628,6 +688,10 @@ export class OfflineQueue {
 
   /** The file could not be opened or migrated: reported on screen, not shown as empty. */
   private loadFailed = false;
+  /** The copy already made of an unreadable file whose load then failed. */
+  private preserved: { raw: string | null; copy: string } | null = null;
+  /** The file's contents as last written by mutate: its next "before". */
+  private saved: string | null = null;
 
   constructor(deps: QueueDeps) {
     this.deps = deps;
@@ -650,7 +714,7 @@ export class OfflineQueue {
     return this.flushing !== null;
   }
 
-  /** What one user sees. Entries of unknown owner (old app version) are shown to whoever is signed in, as failed. */
+  /** What one user sees. Everything that is not theirs is only counted. */
   view(userId: string | null): QueueView {
     const now = this.deps.now();
     const entries = this.file?.entries ?? [];
@@ -671,6 +735,7 @@ export class OfflineQueue {
 
   /** True when the user has a pending entry an automatic sync may send now. */
   hasDuePending(userId: string | null): boolean {
+    if (this.loadFailed && userId !== null) return true; // try to open the file again
     const now = this.deps.now();
     return (this.file?.entries ?? []).some((e) => e.userId !== null && e.userId === userId
       && (e.state === 'pending' || e.state === 'sending')
@@ -696,19 +761,26 @@ export class OfflineQueue {
       throw err;
     }
     const parsed = parseQueueFile(raw, nowIso);
-    let file: QueueFile;
-    let needsWrite: boolean;
-    if (parsed.ok) {
-      file = parsed.file;
-      needsWrite = parsed.needsWrite;
-    } else {
-      // Unreadable or a format this version does not know: keep a copy first
-      // (throws → nothing is overwritten), and keep saying so on screen.
-      const copy = (await this.deps.storage.preserveUnreadable(raw ?? '')) || 'copy';
-      file = emptyFile();
+    const file = parsed.ok ? parsed.file : emptyFile();
+    let needsWrite = !parsed.ok || parsed.needsWrite;
+    if (!parsed.ok || parsed.tooDeep) {
+      // Unreadable (wholly or in part) or a format this version does not
+      // know: keep a copy first (throws → nothing is overwritten), and keep
+      // saying so on screen. A retry in the same run reuses its copy.
+      if (this.preserved?.raw !== raw) {
+        try {
+          this.preserved = { raw, copy: (await this.deps.storage.preserveUnreadable(raw ?? '')) || 'copy' };
+        } catch (err) {
+          this.reportLoadFailed();
+          throw err;
+        }
+      }
+      const { copy } = this.preserved as { copy: string };
       file.unreadable.push({ copy, at: nowIso, reason: 'could not be read by this version of the app' });
       file.log.push({ at: nowIso, event: 'unreadable_file_preserved', detail: copy });
-      this.warn('queue file could not be read; a copy was kept and a new queue started');
+      this.warn(parsed.ok
+        ? 'part of the queue file could not be read; a copy of the file was kept'
+        : 'queue file could not be read; a copy was kept and a new queue started');
       needsWrite = true;
     }
     if (needsWrite) {
@@ -726,6 +798,7 @@ export class OfflineQueue {
       }
     }
     this.loadFailed = false;
+    this.preserved = null;
     this.file = file;
     this.emit();
     return file;
@@ -738,13 +811,16 @@ export class OfflineQueue {
   }
 
   /** Runs fn on the loaded file and saves it; on a failed save the in-memory state is put back. */
-  private mutate<T>(fn: (file: QueueFile) => T): Promise<T> {
+  private mutate<T>(fn: (file: QueueFile) => T, maxChars = Infinity): Promise<T> {
     return this.serial(async () => {
       const file = await this.ensureLoaded();
-      const before = JSON.stringify(file);
+      const before = this.saved ?? JSON.stringify(file);
       const result = fn(file);
       try {
-        await this.deps.storage.write(JSON.stringify(file));
+        const after = JSON.stringify(file);
+        if (after.length > maxChars && after.length > before.length) throw new Error('The offline queue is full');
+        await this.deps.storage.write(after);
+        this.saved = after;
       } catch (err) {
         this.file = JSON.parse(before) as QueueFile;
         throw err;
@@ -760,8 +836,9 @@ export class OfflineQueue {
     return run;
   }
 
-  private find(file: QueueFile, id: string): QueueEntry | undefined {
-    return file.entries.find((e) => e.id === id);
+  /** By id AND owner: another user's entry with the same id is never touched. */
+  private find(file: QueueFile, id: string, userId: string): QueueEntry | undefined {
+    return file.entries.find((e) => e.id === id && e.userId === userId);
   }
 
   private record(file: QueueFile, event: string, entry?: QueueEntry, detail?: string): void {
@@ -826,7 +903,7 @@ export class OfflineQueue {
       file.entries.push(entry);
       this.record(file, 'queued', entry);
       return { status: 'queued', entry } as EnqueueResult;
-    });
+    }, MAX_SAVE_CHARS);
   }
 
   // ── Sending ──────────────────────────────────────────────────────────────
@@ -901,14 +978,22 @@ export class OfflineQueue {
     let entry: QueueEntry | undefined;
     try {
       entry = await this.mutate((file) => {
-        const e = this.find(file, id);
-        if (!e || e.userId !== userId || (e.state !== 'pending' && e.state !== 'sending')) return undefined;
+        const e = this.find(file, id, userId);
+        if (!e || (e.state !== 'pending' && e.state !== 'sending')) return undefined;
         if (e.type === 'attendance_self' && localDay(Date.parse(e.createdAt)) !== localDay(this.deps.now())) {
           // The server records a check-in for the day it arrives, so sending
           // it later would record the wrong day.
           this.markFailed(file, e, {
             kind: 'stale_day',
             message: `Saved on ${localDay(Date.parse(e.createdAt))}; a check-in can only be sent on the day it was made. Ask your supervisor to record it.`,
+          });
+          report.failed++;
+          return undefined;
+        }
+        if (!referencedIds(e).every(this.deps.isValidId ?? isUuid)) {
+          this.markFailed(file, e, {
+            kind: 'invalid_reference',
+            message: 'This entry has no valid project, site or worker reference, so it cannot be sent. It is kept on this phone; record it again if it is needed.',
           });
           report.failed++;
           return undefined;
@@ -929,7 +1014,7 @@ export class OfflineQueue {
     // queue (log-out) sends nothing more.
     if (this.paused || this.deps.currentUserId() !== userId) {
       try {
-        await this.mutate((file) => { const e = this.find(file, id); if (e && e.state === 'sending') e.state = 'pending'; });
+        await this.mutate((file) => { const e = this.find(file, id, userId); if (e && e.state === 'sending') e.state = 'pending'; });
       } catch { return 'storage'; }
       return this.paused ? 'paused' : 'user_changed';
     }
@@ -943,7 +1028,7 @@ export class OfflineQueue {
     }
 
     try {
-      await this.mutate((file) => this.apply(file, id, outcome, report));
+      await this.mutate((file) => this.apply(file, id, userId, outcome, report));
     } catch {
       return 'storage';
     }
@@ -1003,7 +1088,7 @@ export class OfflineQueue {
           if (check.kind === 'unknown') return this.checkFailed(check.err);
           if (check.kind === 'other' && onlyRateHidden(entry, check.record)) return this.conflictFailure(entry, check.record, c.message);
         }
-        return { kind: 'failed', failure: { kind: 'rejected', status: c.status, message: c.message } };
+        return { kind: 'failed', failure: { kind: 'rejected', status: c.status, message: c.message, code: c.code } };
       }
       case 'conflict': {
         if (c.code !== undefined && !DUPLICATE_CODES.has(c.code)) {
@@ -1014,7 +1099,7 @@ export class OfflineQueue {
             const check = await this.checkExisting(entry);
             if (check.kind === 'own') return { kind: 'synced', serverId: check.serverId, already: true };
             if (check.kind === 'unknown') return this.checkFailed(check.err);
-          if (check.kind === 'other' && onlyRateHidden(entry, check.record)) return this.conflictFailure(entry, check.record, c.message);
+            if (check.kind === 'other' && onlyRateHidden(entry, check.record)) return this.conflictFailure(entry, check.record, c.message);
           }
           return { kind: 'failed', failure: { kind: 'rejected', status: 409, message: c.message } };
         }
@@ -1054,8 +1139,8 @@ export class OfflineQueue {
     }
   }
 
-  private apply(file: QueueFile, id: string, outcome: Outcome, report: FlushReport): void {
-    const e = this.find(file, id);
+  private apply(file: QueueFile, id: string, userId: string, outcome: Outcome, report: FlushReport): void {
+    const e = this.find(file, id, userId);
     if (!e) return;
     const nowIso = this.nowIso();
     switch (outcome.kind) {
@@ -1067,6 +1152,7 @@ export class OfflineQueue {
         e.lastError = undefined;
         e.nextAttemptAt = undefined;
         e.failure = undefined;
+        dropContents(e);
         if (outcome.already) report.alreadyOnServer++;
         else report.synced++;
         this.record(file, outcome.already ? 'already_on_server' : 'synced', e);
@@ -1107,11 +1193,14 @@ export class OfflineQueue {
     e.nextAttemptAt = undefined;
     this.record(file, 'failed', e, failure.kind);
     this.warn(`entry ${e.id} (${e.type}) needs attention: ${failure.kind}`);
+    try { this.deps.onFailed?.(e); } catch { /* informational */ }
   }
 
-  /** Synced entries are kept a day (the list shows them), then removed. */
+  /** Synced entries are counted for a day, without their contents, then removed. */
   private prune(file: QueueFile): void {
     const now = this.deps.now();
+    // Entries synced by an earlier version of the app still carry theirs.
+    for (const e of file.entries) if (e.state === 'synced') dropContents(e);
     file.entries = file.entries.filter((e) => !(e.state === 'synced' && e.syncedAt
       && now - Date.parse(e.syncedAt) > SYNCED_RETENTION_MS));
   }
@@ -1127,8 +1216,8 @@ export class OfflineQueue {
     const userId = this.deps.currentUserId();
     if (!userId) throw new Error('Sign in to retry this entry');
     await this.mutate((file) => {
-      const e = this.find(file, id);
-      if (!e || e.state !== 'failed' || e.userId !== userId) return;
+      const e = this.find(file, id, userId);
+      if (!e || e.state !== 'failed') return;
       e.state = 'pending';
       e.transientFailures = 0;
       e.failure = undefined;
@@ -1143,9 +1232,9 @@ export class OfflineQueue {
     const userId = this.deps.currentUserId();
     if (!userId) throw new Error('Sign in to dismiss this entry');
     return this.mutate((file) => {
-      const e = this.find(file, id);
-      if (!e || e.state !== 'failed' || e.userId !== userId) return false;
-      file.entries = file.entries.filter((x) => x.id !== id);
+      const e = this.find(file, id, userId);
+      if (!e || e.state !== 'failed') return false;
+      file.entries = file.entries.filter((x) => x !== e);
       this.record(file, 'dismissed_by_user', e, `${e.failure?.kind ?? 'failed'} by ${userId}`);
       this.warn(`entry ${e.id} (${e.type}) dismissed by the user (${e.failure?.kind ?? 'failed'})`);
       return true;
@@ -1193,6 +1282,12 @@ export class OfflineQueue {
       return removedUnsynced.length;
     });
   }
+}
+
+/** The server has it: names, hours, notes and rates need not stay on the phone. */
+function dropContents(e: QueueEntry): void {
+  e.payload = {};
+  e.label = undefined;
 }
 
 function byCreated(a: QueueEntry, b: QueueEntry): number {
