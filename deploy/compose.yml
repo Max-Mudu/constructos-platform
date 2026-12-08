@@ -79,10 +79,13 @@ services:
       TZ: UTC
       APP_DOMAIN: ${APP_DOMAIN:?set in stack.env}
       API_DOMAIN: ${API_DOMAIN:?set in stack.env}
+      SITE_DOMAIN: ${SITE_DOMAIN:?set in stack.env}
       ACME_EMAIL: ${ACME_EMAIL:?set in stack.env}
       CADDY_GLOBAL_OPTIONS: ${CADDY_GLOBAL_OPTIONS:-}
     volumes:
       - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      # The public website of this release (SITE_DOMAIN in deploy/Caddyfile).
+      - ../site:/srv/site:ro
       - caddy_data:/data
       - caddy_config:/config
     tmpfs: ["/tmp"]

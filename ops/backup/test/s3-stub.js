@@ -79,7 +79,13 @@ function startS3Stub(keys, { pageSize = 3 } = {}) {
         return answer(200, null, `<?xml version="1.0"?><ListBucketResult><IsTruncated>${more}</IsTruncated>${more ? `<NextContinuationToken>${from + pageSize}</NextContinuationToken>` : ''}${page.map((k) => `<Contents><Key>${xmlEscape(k)}</Key><LastModified>${bucket.get(k).modified}</LastModified><ETag>&quot;${bucket.get(k).etag}&quot;</ETag><Size>${bucket.get(k).body.length}</Size></Contents>`).join('')}</ListBucketResult>`);
       }
       if (action === 'put') {
-        bucket.set(key, { body, etag: crypto.createHash('md5').update(body).digest('hex'), modified: new Date().toISOString(), contentType: req.headers['content-type'], cacheControl: req.headers['cache-control'] });
+        const md5 = crypto.createHash('md5').update(body);
+        const contentMd5 = req.headers['content-md5'];
+        if (contentMd5 !== undefined && contentMd5 !== md5.copy().digest('base64')) return answer(400, 'BadDigest');
+        // As in S3: an upload into a bucket with object lock (default retention) needs Content-MD5.
+        if ((settings.get(bucketName) || {}).objectLock && contentMd5 === undefined) return answer(400, 'InvalidRequest');
+        const signedHeaders = ((req.headers.authorization || '').match(/SignedHeaders=([^,]+)/) || [])[1];
+        bucket.set(key, { body, etag: md5.digest('hex'), modified: new Date().toISOString(), contentType: req.headers['content-type'], cacheControl: req.headers['cache-control'], contentMd5, signedHeaders });
         return answer(200, null);
       }
       if (action === 'delete') { bucket.delete(key); return answer(204, null); }

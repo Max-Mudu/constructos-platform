@@ -13,7 +13,7 @@ How the database and the stored files are backed up, how they are restored, and 
 - **Encrypted before upload.** Every dump, fingerprint, file and file manifest is encrypted on the server with a public key (`age`, or GnuPG). The server holds only the public key, so it cannot read any backup, including its own.
 - **Independent storage.** The backup storage is a different provider or account from the application's own bucket, with its own key.
 - **Consistent.** The dump and its fingerprint come from one read-only transaction, so the backup describes one moment even while people are working.
-- **Checked before upload.** The archive is read back (`pg_restore --list`) and must contain every table the database has. Every upload carries a signed SHA-256 of its content, so the storage service rejects a damaged transfer.
+- **Checked before upload.** The archive is read back (`pg_restore --list`) and must contain every table the database has. Every upload carries a signed SHA-256 and a signed `Content-MD5` of its content, so the storage service rejects a damaged transfer. A bucket with object lock retention requires `Content-MD5`.
 - **Never overwritten.** Backup names contain the time and a random part. A changed file gets a new copy; the earlier copy stays until retention removes it.
 - **Kept by the storage itself.** The backup bucket must have object lock, or at least versioning with earlier versions kept for the retention period (§5, step 6). Each run asks the bucket first and stops if it reports neither.
 
@@ -65,10 +65,11 @@ Requirements: bash, Node.js 18 or newer (no packages to install), PostgreSQL cli
 2. **Account and folders.**
    ```sh
    sudo useradd --system --home /var/lib/constructos-backup --shell /usr/sbin/nologin constructos-backup
-   sudo install -d -o constructos-backup -g constructos-backup -m 700 /etc/constructos-backup
-   sudo install -d -o root -g root -m 755 /opt/constructos
+   sudo install -d -o constructos-backup -g constructos-backup -m 700 /etc/constructos-backup /var/lib/constructos-backup
+   sudo install -d -o root -g root -m 755 /opt/constructos/ops
    # copy ops/backup to /opt/constructos/ops/backup (owned by root, not writable by the backup account)
    ```
+   On the application server, `/opt/constructos` already exists and belongs to the `deploy` user (`deploy/bootstrap-vps.sh`): leave its owner as it is, or deploys stop.
 3. **Encryption key (on the owner's trusted machine, never on the server).**
    ```sh
    age-keygen -o constructos-backup.key       # private key: store offline, two copies

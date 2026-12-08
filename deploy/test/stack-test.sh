@@ -14,6 +14,7 @@ export APP_DIR="$WORK/app" CONFIG_DIR="$WORK/config" GITHUB_API=http://127.0.0.1
 export CURL_HOME="$WORK" HEALTH_TRIES=20 MIN_FREE_GB=4
 APP=app.constructos.test
 API=api.constructos.test
+SITE=constructos.test
 DB="$PG_HOST:5432/deploy_main"
 HOST_IP="$(ip -4 route get 1.1.1.1 | awk '{ for (i = 1; i < NF; i++) if ($i == "src") print $(i + 1) }')"
 SPOOF=203.0.113.9
@@ -114,7 +115,7 @@ set_migrate_env() { # [TLS parameters]
 }
 set_migrate_env
 set_stack_env() { # <backup check command>
-  sed -e "s|^APP_DOMAIN=.*|APP_DOMAIN=$APP|" -e "s|^API_DOMAIN=.*|API_DOMAIN=$API|" \
+  sed -e "s|^APP_DOMAIN=.*|APP_DOMAIN=$APP|" -e "s|^API_DOMAIN=.*|API_DOMAIN=$API|" -e "s|^SITE_DOMAIN=.*|SITE_DOMAIN=$SITE|" \
     -e "s|^ACME_EMAIL=.*|ACME_EMAIL=ops@example.invalid|" -e "s|^CADDY_GLOBAL_OPTIONS=.*|CADDY_GLOBAL_OPTIONS=local_certs|" \
     -e "s|^BACKUP_CHECK_COMMAND=.*|BACKUP_CHECK_COMMAND=$1|" "$SOURCE/deploy/stack.env.example" > "$CONFIG_DIR/stack.env"
 }
@@ -187,6 +188,20 @@ docker exec constructos-web grep -rqF "https://$APP" .next/static || bad "the we
 if docker exec constructos-web grep -rqF railway.app .next; then bad "the web build mentions railway.app"; fi
 pass "the web build uses its own origin for the API"
 
+# ── Public website ───────────────────────────────────────────────────────────
+equals "website home page" "$(code "$SITE" /)" 200
+equals "website page without .html" "$(code "$SITE" /features)" 200
+equals "www redirects to the bare domain" "$(req "www.$SITE" /pricing -o /dev/null -w '%{http_code} %{redirect_url}')" "301 https://$SITE/pricing"
+equals "the site README is not served" "$(code "$SITE" /README.md)" 404
+equals "an unknown page answers 404" "$(code "$SITE" /no-such-page)" 404
+req "$SITE" /no-such-page -o "$WORK/page"
+grep -qF 'Page not found' "$WORK/page" || bad "the website's 404 page is not served"
+equals "the website accepts no POST" "$(code "$SITE" / -X POST)" 405
+req "$SITE" / -D "$WORK/headers" -o /dev/null
+grep -qi "^content-security-policy: default-src 'none'" "$WORK/headers" || bad "the website does not send its Content-Security-Policy"
+equals "website HSTS header is sent once" "$(grep -ci '^strict-transport-security:' "$WORK/headers")" 1
+pass "the public website is served from the release"
+
 # ── The web app runs under its Content-Security-Policy in a real browser ─────
 chrome() { timeout 90 google-chrome --headless=new --no-sandbox --disable-gpu --ignore-certificate-errors \
   --host-resolver-rules="MAP $APP $HOST_IP" --enable-logging=stderr --v=0 --virtual-time-budget=10000 --dump-dom "$1"; }
@@ -223,7 +238,7 @@ done
 if docker exec constructos-api env | grep -q MIGRATION; then bad "the API container has the migration connection"; fi
 pass "the API container does not have the migration connection"
 equals "3000 and 3001 listen on 127.0.0.1 only" "$(ss -Hltn '( sport = :3000 or sport = :3001 )' | awk '{ print $4 }' | sort | tr '\n' ' ')" "127.0.0.1:3000 127.0.0.1:3001 "
-if RELEASE="$A" APP_DOMAIN=$APP API_DOMAIN=$API ACME_EMAIL=x docker compose -p constructos -f "$APP_DIR/current/deploy/compose.yml" up -d --no-build --scale api=2 api > "$WORK/out" 2>&1; then bad "a second API container was started"; fi
+if RELEASE="$A" APP_DOMAIN=$APP API_DOMAIN=$API SITE_DOMAIN=$SITE ACME_EMAIL=x docker compose -p constructos -f "$APP_DIR/current/deploy/compose.yml" up -d --no-build --scale api=2 api > "$WORK/out" 2>&1; then bad "a second API container was started"; fi
 pass "a second API container cannot be started"
 docker exec constructos-api node dist/scripts/create-first-company.js \
   --company-name "Test Builders" --currency KES --country Kenya --timezone Africa/Nairobi \

@@ -16,8 +16,10 @@ Internet ── 80/443 ──> Caddy ──> web  (127.0.0.1:3000)
 | `https://app.<domain>/api/v1/*`, `/uploads/*`, `/health` | the API directly: the web app uses the API on its own origin, so the sign-in cookie works and the browser makes no cross-origin request |
 | `https://app.<domain>/*` | the web app |
 | `https://api.<domain>/*` | the API, for the phone apps |
+| `https://<domain>/*` | the public website: the static pages in [`site/`](../site) of the deployed release |
+| `https://www.<domain>/*` | a permanent redirect to `https://<domain>` |
 
-`app.<domain>` and `api.<domain>` stand for the two host names the owner chooses (`APP_DOMAIN` and `API_DOMAIN` in `stack.env`).
+`app.<domain>`, `api.<domain>` and `<domain>` stand for the three host names the owner chooses (`APP_DOMAIN`, `API_DOMAIN` and `SITE_DOMAIN` in `stack.env`).
 
 - **Caddy** rather than Nginx: it obtains and renews the certificates itself, so there is no separate certificate tool to maintain. Streamed responses are not buffered. Live updates (`SSE_ENABLED`) stay off for the pilot.
 - Images are **built on the server** from a commit of `main`. No image registry is needed, and the last three releases stay on the disk for rollback.
@@ -35,7 +37,7 @@ Working time only; waiting for DNS or a provider's review comes on top. The time
 | 2 | Create the managed PostgreSQL database with backups and SSL enforcement on, download its CA certificate, restrict access to the server's address, and create the application role ([Database roles](#database-roles)) | 30 min |
 | 3 | Create the private bucket and a key limited to it ([STORAGE-R2.md](../packages/api/docs/STORAGE-R2.md) §8) | 20 min |
 | 4 | Create the SMTP account and verify the sending domain | 20 min, then up to a day for DNS |
-| 5 | Choose the two host names and create the DNS records ([Domain](#domain)) | 10 min, then up to an hour |
+| 5 | Choose the host names and create the DNS records ([Domain](#domain)) | 10 min, then up to an hour |
 | 6 | Sign in to the server and run the bootstrap ([Server set-up](#server-set-up-once)) | 20 min |
 | 7 | Fill in the three settings files | 20 min |
 | 8 | Take and check a backup, run the first deploy | 30 min |
@@ -46,7 +48,7 @@ Steps 1 to 4 are independent. Step 4 takes the longest to become ready, so start
 
 ## Domain
 
-Create `app.<domain>` and `api.<domain>`, each with an `A` record to the server's IPv4 address. Add `AAAA` records only if the server has working IPv6. There must be no proxying CDN in front: the client addresses rely on Caddy being the only proxy.
+Create `app.<domain>`, `api.<domain>`, the bare `<domain>` and `www.<domain>`, each with an `A` record to the server's IPv4 address. Add `AAAA` records only if the server has working IPv6. There must be no proxying CDN in front: the client addresses rely on Caddy being the only proxy.
 
 Then change exactly these lines in the repository. The address they hold now must not be used:
 
