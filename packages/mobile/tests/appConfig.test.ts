@@ -45,16 +45,15 @@ const USABLE: Env = {
   EXPO_PUBLIC_PRIVACY_URL: 'https://app.example.org/privacy.html',
 };
 
-test('[app-config] eas.json gives the production build placeholders for the site and privacy addresses, and the build refuses them', () => {
+test('[app-config] eas.json gives the production build real https addresses, and the build accepts them', () => {
   const env = committedProductionEnv();
-  for (const name of ['EXPO_PUBLIC_WEB_URL', 'EXPO_PUBLIC_PRIVACY_URL']) {
-    assert.match(String(env[name]), /^https:\/\/[^/]+\.invalid(\/|$)/, `${name} in eas.json`);
+  for (const name of ['EXPO_PUBLIC_API_URL', 'EXPO_PUBLIC_WEB_URL', 'EXPO_PUBLIC_PRIVACY_URL']) {
+    assert.match(String(env[name]), /^https:\/\/[^/]+/, `${name} in eas.json`);
+    assert.doesNotMatch(String(env[name]), /^https:\/\/[^/]+\.invalid(\/|$)/, `${name} in eas.json`);
   }
-  assert.throws(() => guards.refuseUnusableSiteUrls({ ...env, EAS_BUILD_PROFILE: 'production' }), /EXPO_PUBLIC_WEB_URL/);
-  assert.throws(
-    () => guards.refuseUnusableSiteUrls({ ...USABLE, EXPO_PUBLIC_PRIVACY_URL: env['EXPO_PUBLIC_PRIVACY_URL'] }),
-    /EXPO_PUBLIC_PRIVACY_URL/,
-  );
+  assert.match(String(env['EXPO_PUBLIC_API_URL']), /^https:\/\/api\.[^/]+\/api\/v1$/);
+  assert.doesNotThrow(() => guards.refusePlaceholderApiUrl({ ...env, EAS_BUILD_PROFILE: 'production' }));
+  assert.doesNotThrow(() => guards.refuseUnusableSiteUrls({ ...env, EAS_BUILD_PROFILE: 'production' }));
 });
 
 test('[app-config] a production build refuses a missing, non-https or placeholder site or privacy address', () => {
