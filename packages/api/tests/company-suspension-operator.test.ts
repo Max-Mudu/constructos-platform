@@ -1,11 +1,13 @@
 /**
  * setCompanyActive: the operator-only way to suspend or reactivate a company.
- * Suspending ends every session of the company's users and removes its push
- * devices, in the same transaction as the change and an audit row that holds
- * the reason (and the operator and source when given) and how many sessions
- * and devices were ended. After a reactivation everyone signs in again: a
- * token from before the suspension is refused, without ending the sessions
- * started since. No other data is deleted, another company is not touched,
+ * Suspending ends every session of the company's users and their outstanding
+ * password-reset and setup links, and removes its push devices, in the same
+ * transaction as the change and an audit row that holds the reason (and the
+ * operator and source when given) and how many sessions, links and devices
+ * were ended. After a reactivation everyone signs in again: a token from
+ * before the suspension is refused, without ending the sessions started
+ * since, and so is a link from before it; a new link works. No other data is
+ * deleted, another company is not touched,
  * and the company's open live-update streams held by this process close (a
  * stream held by another process closes at its next session check, see
  * security-company-suspension.test.ts).
@@ -94,7 +96,7 @@ describe('setCompanyActive', () => {
     expect(rows.map((r) => r.changesAfter)).toEqual([
       {
         isActive: false, event: 'company_suspended', reason: 'Unpaid subscription',
-        sessionsEnded: 0, pushDevicesRemoved: 0, sessionVersionsEnded: { [admin.id]: 0 },
+        sessionsEnded: 0, pushDevicesRemoved: 0, linksEnded: 0, sessionVersionsEnded: { [admin.id]: 0 },
       },
       { isActive: true, event: 'company_reactivated', reason: 'Paid' },
     ]);
@@ -109,7 +111,9 @@ describe('setCompanyActive', () => {
 
     const rows = await prisma.auditLog.findMany({ where: { companyId: cid, entityType: 'company', entityId: cid } });
     const byReason = new Map(rows.map((r) => [(r.changesAfter as { reason?: string }).reason, r.changesAfter]));
-    const ended = { sessionsEnded: 0, pushDevicesRemoved: 0, sessionVersionsEnded: { [admin.id]: expect.any(Number) } };
+    const ended = {
+      sessionsEnded: 0, pushDevicesRemoved: 0, linksEnded: 0, sessionVersionsEnded: { [admin.id]: expect.any(Number) },
+    };
     expect(byReason.get('Meta 1')).toEqual(
       { isActive: false, event: 'company_suspended', reason: 'Meta 1', operator: 'Ops Person', source: 'operator-cli', ...ended });
     expect(byReason.get('Meta 2')).toEqual(
@@ -206,8 +210,9 @@ describe('suspending ends every session of the company', () => {
   });
 
   beforeEach(async () => {
-    // Each test starts from known sessions and devices.
+    // Each test starts from known sessions, links and devices.
     await prisma.refreshToken.deleteMany({ where: { user: { companyId: { in: [coA, coB] } } } });
+    await prisma.passwordResetToken.deleteMany({ where: { user: { companyId: { in: [coA, coB] } } } });
     await prisma.pushToken.deleteMany({ where: { companyId: { in: [coA, coB] } } });
   });
 
@@ -236,6 +241,17 @@ describe('suspending ends every session of the company', () => {
       where: { userId: { in: userIds }, changesAfter: { path: ['event'], equals: 'refresh_token_reuse_detected' } },
     });
   }
+
+  /** A link row as the API stores it, with a known raw token. */
+  async function storedLink(userId: string, expiresInMs = 60 * 60 * 1000, usedAt: Date | null = null) {
+    const raw = generateToken(48);
+    const row = await prisma.passwordResetToken.create({
+      data: { userId, tokenHash: hashToken(raw), expiresAt: new Date(Date.now() + expiresInMs), usedAt },
+    });
+    return { raw, id: row.id };
+  }
+
+  const linkRow = (id: string) => prisma.passwordResetToken.findUniqueOrThrow({ where: { id } });
 
   it('after a suspension and a reactivation no session from before works, and everyone signs in again', async () => {
     const phone = await signIn(supA.email);
@@ -285,9 +301,17 @@ describe('suspending ends every session of the company', () => {
     expect(await reuseRows([supA.id, adminA.id])).toBe(0);
   });
 
-  it('the audit row records how many sessions and devices were ended', async () => {
+  it('the audit row records how many sessions, links and devices were ended', async () => {
     await signIn(adminA.email);
     await signIn(supA.email);
+    // Outstanding links are ended and counted; an expired one and one
+    // already used are neither counted nor changed, nor is another company's.
+    const usedBefore = new Date(Date.now() - 5 * 60_000);
+    const liveA = await storedLink(adminA.id);
+    const liveSup = await storedLink(supA.id);
+    const expired = await storedLink(supA.id, -60_000);
+    const used = await storedLink(adminA.id, 60 * 60 * 1000, usedBefore);
+    const otherCompany = await storedLink(adminB.id);
     // Not counted: a session already signed out, and an expired token.
     const out = await signIn(supA.email);
     const signedOut = await app.inject({
@@ -318,10 +342,15 @@ describe('suspending ends every session of the company', () => {
     });
     expect(row.changesAfter).toEqual({
       isActive: false, event: 'company_suspended', reason: 'Counted', operator: 'Ops', source: 'operator-cli',
-      sessionsEnded: 2, pushDevicesRemoved: 3, sessionVersionsEnded: versions,
+      sessionsEnded: 2, pushDevicesRemoved: 3, linksEnded: 2, sessionVersionsEnded: versions,
     });
     expect(await versionOf(adminA.id)).toBe(versions[adminA.id] + 1);
     expect(await versionOf(supA.id)).toBe(versions[supA.id] + 1);
+    expect((await linkRow(liveA.id)).usedAt).not.toBeNull();
+    expect((await linkRow(liveSup.id)).usedAt).not.toBeNull();
+    expect((await linkRow(expired.id)).usedAt).toBeNull();
+    expect((await linkRow(used.id)).usedAt).toEqual(usedBefore);
+    expect((await linkRow(otherCompany.id)).usedAt).toBeNull();
   });
 
   it('the company\'s push devices are removed and stay removed; another company keeps its sessions and devices', async () => {
@@ -354,6 +383,7 @@ describe('suspending ends every session of the company', () => {
     await prisma.pushToken.create({
       data: { userId: supA.id, companyId: coA, token: 'ExponentPushToken[end-rollback]', platform: 'expo' },
     });
+    const link = await storedLink(supA.id);
     const versions = [await versionOf(adminA.id), await versionOf(supA.id)];
 
     refuseAuditWrite = true;
@@ -365,6 +395,7 @@ describe('suspending ends every session of the company', () => {
     expect((await prisma.refreshToken.findUniqueOrThrow({ where: { tokenHash: hashToken(session.refreshToken) } })).revokedAt)
       .toBeNull();
     expect(await prisma.pushToken.count({ where: { token: 'ExponentPushToken[end-rollback]' } })).toBe(1);
+    expect((await linkRow(link.id)).usedAt).toBeNull();
     expect((await me(session.accessToken)).statusCode).toBe(200);
   });
 
@@ -376,13 +407,86 @@ describe('suspending ends every session of the company', () => {
         expiresAt: new Date(Date.now() + 60_000), sessionVersion: await versionOf(supA.id),
       },
     });
+    const link = await storedLink(supA.id);
     const versions = [await versionOf(adminA.id), await versionOf(supA.id)];
     const rows = await prisma.auditLog.count({ where: { entityType: 'company', entityId: coA } });
 
     expect(await setCompanyActive(coA, false, 'Second')).toEqual({ companyId: coA, isActive: false, changed: false });
     expect([await versionOf(adminA.id), await versionOf(supA.id)]).toEqual(versions);
     expect((await prisma.refreshToken.findUniqueOrThrow({ where: { id: session.id } })).revokedAt).toBeNull();
+    expect((await linkRow(link.id)).usedAt).toBeNull();
     expect(await prisma.auditLog.count({ where: { entityType: 'company', entityId: coA } })).toBe(rows);
+  });
+
+  // Last in this group: it adds users to both companies and changes passwords.
+  it('reset and setup links issued before the suspension do not work after the reactivation; new ones do; another company\'s are untouched', async () => {
+    const NEW_PASSWORD = 'NewPass123!';
+    const tokenOf = (link: string) => link.split('token=')[1]!;
+    const forgot = async (email: string) => {
+      const res = await app.inject({ method: 'POST', url: '/api/v1/auth/forgot-password', payload: { email } });
+      expect(res.statusCode).toBe(200);
+      return tokenOf((res.json() as { devLink: string }).devLink);
+    };
+    const resetWith = (token: string) =>
+      app.inject({ method: 'POST', url: '/api/v1/auth/reset-password', payload: { token, password: NEW_PASSWORD } });
+    const passwordHashOf = async (userId: string) =>
+      (await prisma.user.findUniqueOrThrow({ where: { id: userId } })).passwordHash;
+
+    // Issued the usual ways: a reset link the user asked for, and the setup
+    // link of a member the admin added who has not signed in yet.
+    const resetUser = await createTestUser(app, coA, 'viewer', 'susp-links-a');
+    const otherUser = await createTestUser(app, coB, 'viewer', 'susp-links-b');
+    const adminSession = await signIn(adminA.email);
+    const created = await app.inject({
+      method: 'POST', url: '/api/v1/companies/me/users',
+      headers: { authorization: `Bearer ${adminSession.accessToken}` },
+      payload: { email: 'susp-links-pending@test.com', firstName: 'Pen', lastName: 'Ding', role: 'finance_officer' },
+    });
+    expect(created.statusCode).toBe(201);
+    const pendingId = (created.json() as { user: { id: string } }).user.id;
+    const setupToken = tokenOf((created.json() as { setupLink: string }).setupLink);
+    const resetToken = await forgot(resetUser.email);
+    const otherToken = await forgot(otherUser.email);
+    const hashes = [await passwordHashOf(resetUser.id), await passwordHashOf(pendingId)];
+
+    await setCompanyActive(coA, false, 'Links');
+    const row = await prisma.auditLog.findFirstOrThrow({
+      where: { entityType: 'company', entityId: coA, changesAfter: { path: ['reason'], equals: 'Links' } },
+    });
+    expect((row.changesAfter as { linksEnded: number }).linksEnded).toBe(2);
+    await setCompanyActive(coA, true, 'Links back');
+
+    // The links from before: refused, nothing changed.
+    for (const token of [resetToken, setupToken]) {
+      const res = await resetWith(token);
+      expect(res.statusCode).toBe(401);
+    }
+    expect([await passwordHashOf(resetUser.id), await passwordHashOf(pendingId)]).toEqual(hashes);
+
+    // Another company's link was not touched, and it works.
+    expect((await prisma.passwordResetToken.findUniqueOrThrow({ where: { tokenHash: hashToken(otherToken) } })).usedAt)
+      .toBeNull();
+    expect((await resetWith(otherToken)).statusCode).toBe(200);
+
+    // New links after the reactivation work: a reset link the user asks for
+    // again, and a setup link the admin issues again.
+    expect((await resetWith(await forgot(resetUser.email))).statusCode).toBe(200);
+    const login = await app.inject({
+      method: 'POST', url: '/api/v1/auth/login', payload: { email: resetUser.email, password: NEW_PASSWORD },
+    });
+    expect(login.statusCode).toBe(200);
+
+    const adminAgain = await signIn(adminA.email);
+    const reissued = await app.inject({
+      method: 'POST', url: `/api/v1/companies/me/users/${pendingId}/setup-link`,
+      headers: { authorization: `Bearer ${adminAgain.accessToken}` },
+    });
+    expect(reissued.statusCode).toBe(200);
+    expect((await resetWith(tokenOf((reissued.json() as { setupLink: string }).setupLink))).statusCode).toBe(200);
+    const pendingLogin = await app.inject({
+      method: 'POST', url: '/api/v1/auth/login', payload: { email: 'susp-links-pending@test.com', password: NEW_PASSWORD },
+    });
+    expect(pendingLogin.statusCode).toBe(200);
   });
 });
 

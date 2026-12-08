@@ -15,8 +15,9 @@
  * tests these checks on their own: a session that is otherwise current is
  * refused while the flag is set, and the flag alone ends nothing. Suspending
  * through the operator function, setCompanyActive, also ends every session of
- * the company and removes its push devices, so after a reactivation everyone
- * signs in again: company-suspension-operator.test.ts.
+ * the company and its outstanding password-reset and setup links, and removes
+ * its push devices, so after a reactivation everyone signs in again and a new
+ * link is needed: company-suspension-operator.test.ts.
  */
 import { FastifyInstance } from 'fastify';
 import { buildApp } from '../src/server';

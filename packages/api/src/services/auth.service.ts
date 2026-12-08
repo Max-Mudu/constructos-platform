@@ -695,7 +695,10 @@ export async function resetPassword(
     throw new UnauthorizedError('This reset link has expired');
   }
   // Reset and account setup links are not used while the company is
-  // suspended; the link stays unused until it expires.
+  // suspended, and this check leaves the link as it is. Suspending through
+  // setCompanyActive has already ended every link outstanding then
+  // (company.service.ts), so one issued before a suspension does not work
+  // after the reactivation either.
   if (!resetToken.user.company.isActive) {
     throw new CompanySuspendedError();
   }

@@ -39,6 +39,8 @@ interface EndedSessions {
   sessionsEnded: number;
   /** Devices registered for notifications that were removed. */
   pushDevicesRemoved: number;
+  /** Password-reset and account setup links that were unused and unexpired, now ended. */
+  linksEnded: number;
   /**
    * For each user of the company, the session version the suspension ended.
    * A refresh token from it that is presented later is refused without
@@ -56,7 +58,11 @@ interface EndedSessions {
  * auth.service.ts), also after a reactivation. Then the live refresh tokens
  * are revoked and the company's push devices removed, after the bump: a
  * device registration racing the suspension either committed before it (and
- * is removed here) or is refused afterwards (push.service.ts).
+ * is removed here) or is refused afterwards (push.service.ts). The
+ * password-reset and account setup links still outstanding are ended too
+ * (marked used, as a deactivation does), so none issued before the
+ * suspension works after a reactivation; a new one can be requested or
+ * issued then.
  */
 async function endCompanySessions(tx: Prisma.TransactionClient, companyId: string): Promise<EndedSessions> {
   const now = new Date();
@@ -70,10 +76,19 @@ async function endCompanySessions(tx: Prisma.TransactionClient, companyId: strin
     data:  { revokedAt: now },
   });
   const removed = await tx.pushToken.deleteMany({ where: { companyId } });
+  const links = await tx.passwordResetToken.updateMany({
+    where: { user: { companyId }, usedAt: null, expiresAt: { gt: now } },
+    data:  { usedAt: now },
+  });
 
   const sessionVersionsEnded: Record<string, number> = {};
   for (const user of bumped) sessionVersionsEnded[user.id] = user.sessionVersion - 1;
-  return { sessionsEnded: revoked.count, pushDevicesRemoved: removed.count, sessionVersionsEnded };
+  return {
+    sessionsEnded:      revoked.count,
+    pushDevicesRemoved: removed.count,
+    linksEnded:         links.count,
+    sessionVersionsEnded,
+  };
 }
 
 /**
@@ -81,7 +96,8 @@ async function endCompanySessions(tx: Prisma.TransactionClient, companyId: strin
  * command-line operator tool only: no API route calls it, so no company user,
  * a company admin included, can suspend or reactivate a company.
  *
- * Suspending ends every session of the company's users and removes the
+ * Suspending ends every session of the company's users and their
+ * outstanding password-reset and account setup links, and removes the
  * devices registered for notifications, in the same transaction as the
  * change and its audit row (endCompanySessions). No other data is deleted.
  * While the company is suspended, sign-in, token refresh and password reset
@@ -92,13 +108,14 @@ async function endCompanySessions(tx: Prisma.TransactionClient, companyId: strin
  * an open one closes at its next session check (events.routes.ts).
  *
  * Reactivating restores access, and everyone signs in again; the app then
- * registers the device again. Entries a phone kept while it could not send
- * them stay on the phone and are sent once the same user has signed in again.
+ * registers the device again. A reset or setup link is requested or issued
+ * again. Entries a phone kept while it could not send them stay on the phone
+ * and are sent once the same user has signed in again.
  *
  * The change, the reason, the optional meta (operator, source) and, for a
- * suspension, how many sessions and devices it ended are written to the
- * audit log in the same transaction. A call that does not change the state
- * writes nothing and ends nothing.
+ * suspension, how many sessions, links and devices it ended are written to
+ * the audit log in the same transaction. A call that does not change the
+ * state writes nothing and ends nothing.
  */
 export async function setCompanyActive(
   companyId: string,
@@ -156,6 +173,7 @@ export async function setCompanyActive(
           ...(ended !== undefined && {
             sessionsEnded:        ended.sessionsEnded,
             pushDevicesRemoved:   ended.pushDevicesRemoved,
+            linksEnded:           ended.linksEnded,
             sessionVersionsEnded: ended.sessionVersionsEnded,
           }),
         },
