@@ -398,12 +398,19 @@ offline_flows() {
     return
   fi
 
-  # The app is still in the foreground and has not been told anything: the
-  # queue is sent only when it returns to the foreground.
-  if ci labour-count --expect 0 --hold 9; then
+  # The app is still in the foreground and has not been told anything. Since
+  # the durable offline queue (#99) it also retries due entries by itself on a
+  # timer while it is open, so the entry may already have arrived: either is
+  # fine, and this probe only reports which (run 47937039724: it had). The
+  # checks below require it to arrive, and only once. The probe's failure line
+  # is printed without its error marker, so it is not shown as an error.
+  local probe probe_rc=0
+  probe="$(ci labour-count --expect 0 --hold 9 2>&1)" || probe_rc=$?
+  printf '%s\n' "$probe" | sed 's/^::error::/(probe, not a failure) /'
+  if [ "$probe_rc" = 0 ]; then
     echo "API is back and the app is untouched: the entry has not been sent yet"
   else
-    echo "::notice::The queued entry was sent before the app was sent to the background"
+    echo "::notice::The app sent the queued entry by itself while still in the foreground, before it was sent to the background"
   fi
   pid_before="$(app_pid)"
   background_and_foreground
