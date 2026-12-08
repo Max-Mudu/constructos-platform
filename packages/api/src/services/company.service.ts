@@ -50,26 +50,54 @@ interface EndedSessions {
 }
 
 /**
+ * Inside a transaction that issues a password-reset or account setup link:
+ * takes a share lock on the company's row and says whether the company is
+ * active, before the link is written. A suspension in progress holds that row
+ * (setCompanyActive), so this waits for it to commit and then finds the
+ * company suspended; a suspension that starts later waits for this
+ * transaction to commit and then ends the link with the others
+ * (endCompanySessions). Either way no link issued while the company is being
+ * suspended outlives the suspension. Callers check the company without a
+ * lock first, so a request from a company that is already suspended never
+ * waits here.
+ */
+export async function lockActiveCompany(tx: Prisma.TransactionClient, companyId: string): Promise<boolean> {
+  const rows = await tx.$queryRaw<Array<{ active: number }>>`
+    SELECT 1 AS active FROM companies WHERE id = ${companyId} AND "isActive" FOR SHARE
+  `;
+  return rows.length > 0;
+}
+
+/**
  * Ends every session of a company's users, inside the suspension's
- * transaction. One statement bumps the session version of every user of the
- * company and returns the new versions, so the version recorded as ended is
+ * transaction. One statement locks the company's users in a fixed order (by
+ * id, as setCompanyUserStatus locks its admins), bumps the session version of
+ * each and returns the new versions, so the version recorded as ended is
  * exact for each user: every access and refresh token issued so far carries
  * an older version and is refused from now on (middleware/authenticate.ts,
- * auth.service.ts), also after a reactivation. Then the live refresh tokens
- * are revoked and the company's push devices removed, after the bump: a
- * device registration racing the suspension either committed before it (and
- * is removed here) or is refused afterwards (push.service.ts). The
+ * auth.service.ts), also after a reactivation, and so does a token pair a
+ * refresh mints while the suspension runs. Then the live refresh tokens are
+ * revoked and the company's push devices removed, after the bump: a device
+ * registration racing the suspension either committed before it (and is
+ * removed here) or is refused afterwards (push.service.ts). The
  * password-reset and account setup links still outstanding are ended too
  * (marked used, as a deactivation does), so none issued before the
- * suspension works after a reactivation; a new one can be requested or
- * issued then.
+ * suspension works after a reactivation, and one being issued while it runs
+ * is either ended here or refused (lockActiveCompany). A new link can be
+ * requested or issued after the reactivation.
  */
 async function endCompanySessions(tx: Prisma.TransactionClient, companyId: string): Promise<EndedSessions> {
   const now = new Date();
   const bumped = await tx.$queryRaw<Array<{ id: string; sessionVersion: number }>>`
-    UPDATE users SET "sessionVersion" = "sessionVersion" + 1
-    WHERE "companyId" = ${companyId}
-    RETURNING id, "sessionVersion"
+    WITH locked AS (
+      SELECT id FROM users WHERE "companyId" = ${companyId}
+      ORDER BY id
+      FOR NO KEY UPDATE
+    )
+    UPDATE users SET "sessionVersion" = users."sessionVersion" + 1
+    FROM locked
+    WHERE users.id = locked.id
+    RETURNING users.id, users."sessionVersion"
   `;
   const revoked = await tx.refreshToken.updateMany({
     where: { user: { companyId }, revokedAt: null, expiresAt: { gt: now } },
@@ -89,6 +117,50 @@ async function endCompanySessions(tx: Prisma.TransactionClient, companyId: strin
     linksEnded:         links.count,
     sessionVersionsEnded,
   };
+}
+
+/** How many times setCompanyActive runs its transaction at most (see below). */
+const COMPANY_ACTIVE_ATTEMPTS = 3;
+const COMPANY_ACTIVE_TX_OPTIONS = {
+  isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted,
+  maxWait: 10_000,
+  timeout: 30_000,
+};
+
+/**
+ * When the database ended the transaction because of a deadlock (40P01) or a
+ * serialization failure (40001), that code (or Prisma's P2034, its name for
+ * either): the transaction was rolled back and may be run again. Null for any
+ * other error. Prisma 5 reports these as P2010 with the database's code from
+ * a raw query, and from a model query as an unknown request error whose text
+ * carries the code.
+ */
+function lockConflictCode(err: unknown): string | null {
+  if (err instanceof Prisma.PrismaClientKnownRequestError) {
+    if (err.code === 'P2034') return 'P2034';
+    const dbCode = (err.meta as { code?: unknown } | undefined)?.code;
+    return err.code === 'P2010' && (dbCode === '40P01' || dbCode === '40001') ? dbCode : null;
+  }
+  if (err instanceof Prisma.PrismaClientUnknownRequestError) {
+    return /\bcode: "(40P01|40001)"/.exec(err.message)?.[1] ?? null;
+  }
+  return null;
+}
+
+/** setCompanyActive's transaction, run again when the database ended it for a lock conflict. */
+async function runCompanyActiveTransaction<T>(work: (tx: Prisma.TransactionClient) => Promise<T>): Promise<T> {
+  for (let attempt = 1; ; attempt += 1) {
+    try {
+      return await prisma.$transaction(work, COMPANY_ACTIVE_TX_OPTIONS);
+    } catch (err) {
+      const code = lockConflictCode(err);
+      if (attempt >= COMPANY_ACTIVE_ATTEMPTS || code === null) throw err;
+      console.warn(
+        `[company] the company status change was rolled back by the database (${code}, a deadlock or ` +
+        `serialization failure; attempt ${attempt} of ${COMPANY_ACTIVE_ATTEMPTS}); running it again`,
+      );
+    }
+  }
 }
 
 /**
@@ -116,6 +188,15 @@ async function endCompanySessions(tx: Prisma.TransactionClient, companyId: strin
  * suspension, how many sessions, links and devices it ended are written to
  * the audit log in the same transaction. A call that does not change the
  * state writes nothing and ends nothing.
+ *
+ * The transaction runs at READ COMMITTED with an explicit time limit. When
+ * the database ends it because of a deadlock or a serialization failure
+ * (another transaction locked some of the same rows in the other order, for
+ * example a password reset or a user's deactivation at the same moment),
+ * nothing of it was written and it runs again, up to COMPANY_ACTIVE_ATTEMPTS
+ * times in all; the conditional update makes a repeat safe. Any other error,
+ * a refusal such as ValidationError or NotFoundError included, is returned
+ * at once.
  */
 export async function setCompanyActive(
   companyId: string,
@@ -142,7 +223,7 @@ export async function setCompanyActive(
   const operator = metaText(meta?.operator, 'operator');
   const source = metaText(meta?.source, 'source');
 
-  const changed = await prisma.$transaction(async (tx) => {
+  const changed = await runCompanyActiveTransaction(async (tx) => {
     const company = await tx.company.findUnique({ where: { id: companyId }, select: { id: true } });
     if (!company) throw new NotFoundError('Company');
 

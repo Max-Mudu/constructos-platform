@@ -7,6 +7,7 @@ import { FastifyInstance } from 'fastify';
 import { env } from '../utils/env';
 import { emailService } from './email.service';
 import { removeUserPushDevices } from './push.service';
+import { lockActiveCompany } from './company.service';
 
 /**
  * A refresh that lost a race to another refresh of the same, still-valid token
@@ -627,36 +628,49 @@ export async function requestPasswordReset(
     include: { company: { select: { isActive: true } } },
   });
 
-  // Same answer as for an unknown address: no link is created or sent.
+  // Same answer as for an unknown address: no link is created or sent. This
+  // check takes no lock, so a request from a suspended company never waits.
   if (!user || !user.isActive || !user.company.isActive) {
     return {};
   }
-
-  // Invalidate any live unused tokens before creating a fresh one
-  await prisma.passwordResetToken.updateMany({
-    where: { userId: user.id, usedAt: null, expiresAt: { gt: new Date() } },
-    data: { usedAt: new Date() },
-  });
 
   const rawToken  = generateToken(48);
   const tokenHash = hashToken(rawToken);
   const expiresAt = new Date(Date.now() + RESET_TOKEN_EXPIRES_MINUTES * 60 * 1000);
 
-  await prisma.passwordResetToken.create({
-    data: { userId: user.id, tokenHash, expiresAt },
-  });
+  // One transaction: the company is checked again under a share lock (a
+  // suspension in progress is waited for), the user's live links are
+  // invalidated so only the newest works, and the new link is written. A
+  // suspension that committed since the check above gets the same answer:
+  // no link is created or sent.
+  const issued = await prisma.$transaction(async (tx) => {
+    if (!(await lockActiveCompany(tx, user.companyId))) return false;
 
-  await prisma.auditLog.create({
-    data: {
-      companyId:    user.companyId,
-      userId:       user.id,
-      userEmail:    user.email,
-      userRole:     user.role,
-      action:       'update',
-      entityType:   'auth',
-      changesAfter: { event: 'password_reset_requested' },
-    },
+    await tx.passwordResetToken.updateMany({
+      where: { userId: user.id, usedAt: null, expiresAt: { gt: new Date() } },
+      data: { usedAt: new Date() },
+    });
+
+    await tx.passwordResetToken.create({
+      data: { userId: user.id, tokenHash, expiresAt },
+    });
+
+    await tx.auditLog.create({
+      data: {
+        companyId:    user.companyId,
+        userId:       user.id,
+        userEmail:    user.email,
+        userRole:     user.role,
+        action:       'update',
+        entityType:   'auth',
+        changesAfter: { event: 'password_reset_requested' },
+      },
+    });
+    return true;
   });
+  if (!issued) {
+    return {};
+  }
 
   const resetLink = `${env.APP_URL}/reset-password?token=${rawToken}`;
   try {
@@ -695,10 +709,12 @@ export async function resetPassword(
     throw new UnauthorizedError('This reset link has expired');
   }
   // Reset and account setup links are not used while the company is
-  // suspended, and this check leaves the link as it is. Suspending through
-  // setCompanyActive has already ended every link outstanding then
-  // (company.service.ts), so one issued before a suspension does not work
-  // after the reactivation either.
+  // suspended, and this check leaves the link as it is. A suspension through
+  // setCompanyActive ends every link outstanding then, and a link being
+  // issued while it runs is either ended with them or not issued at all
+  // (lockActiveCompany, company.service.ts), so no link from before a
+  // suspension works after the reactivation either. A link the suspension
+  // ends after this check is refused by the claim below.
   if (!resetToken.user.company.isActive) {
     throw new CompanySuspendedError();
   }
