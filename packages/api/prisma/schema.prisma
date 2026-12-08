@@ -328,6 +328,9 @@ model RefreshToken {
 
   user User @relation(fields: [userId], references: [id], onDelete: Cascade)
 
+  // Revoking every refresh token of one user (password reset, deactivation,
+  // ending all sessions); also the foreign-key action when a user is deleted.
+  @@index([userId])
   @@map("refresh_tokens")
 }
 
@@ -431,6 +434,8 @@ model ProjectMember {
   site    JobSite? @relation(fields: [siteId], references: [id])
 
   @@unique([projectId, userId])
+  // The projects and sites of one user (access lists for project-scoped roles).
+  @@index([userId])
   @@map("project_members")
 }
 
@@ -512,6 +517,8 @@ model LabourEntry {
   invoices     Invoice[]
 
   @@unique([siteId, workerId, date])
+  // Company-wide date ranges, newest first (dashboard, mobile list, reports).
+  @@index([companyId, date])
   @@map("labour_entries")
 }
 
@@ -565,6 +572,8 @@ model AttendanceRecord {
   recordedBy User    @relation("RecordedBy", fields: [recordedById], references: [id])
 
   @@unique([siteId, workerId, date])
+  // Company-wide date ranges (dashboard: today's attendance).
+  @@index([companyId, date])
   @@map("attendance_records")
 }
 
@@ -1063,6 +1072,8 @@ model Notification {
   company Company @relation(fields: [companyId], references: [id])
   user    User    @relation(fields: [userId], references: [id])
 
+  // One user's unread count (bell), mark-all-read and the list, newest first.
+  @@index([userId, isRead, createdAt])
   @@map("notifications")
 }
 
@@ -1102,6 +1113,10 @@ model AuditLog {
   company Company? @relation(fields: [companyId], references: [id])
   user    User?    @relation(fields: [userId], references: [id])
 
+  // A company's activity feed, newest first, and per-day counts.
+  @@index([companyId, createdAt])
+  // One user's audit rows; also the foreign-key action when a user is deleted.
+  @@index([userId])
   @@map("audit_logs")
 }
 
@@ -1391,6 +1406,8 @@ model PushToken {
   user    User    @relation(fields: [userId], references: [id], onDelete: Cascade)
   company Company @relation(fields: [companyId], references: [id])
 
+  // The devices of one user (sending a notification, removing devices).
+  @@index([userId])
   @@map("push_tokens")
 }
 
