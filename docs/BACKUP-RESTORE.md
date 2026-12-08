@@ -65,10 +65,11 @@ Requirements: bash, Node.js 18 or newer (no packages to install), PostgreSQL cli
 2. **Account and folders.**
    ```sh
    sudo useradd --system --home /var/lib/constructos-backup --shell /usr/sbin/nologin constructos-backup
-   sudo install -d -o constructos-backup -g constructos-backup -m 700 /etc/constructos-backup
-   sudo install -d -o root -g root -m 755 /opt/constructos
+   sudo install -d -o constructos-backup -g constructos-backup -m 700 /etc/constructos-backup /var/lib/constructos-backup
+   sudo install -d -o root -g root -m 755 /opt/constructos/ops
    # copy ops/backup to /opt/constructos/ops/backup (owned by root, not writable by the backup account)
    ```
+   On the application server, `/opt/constructos` already exists and belongs to the `deploy` user (`deploy/bootstrap-vps.sh`): leave its owner as it is, or deploys stop.
 3. **Encryption key (on the owner's trusted machine, never on the server).**
    ```sh
    age-keygen -o constructos-backup.key       # private key: store offline, two copies
