@@ -35,12 +35,20 @@ const EXIF_WITH_GPS = {
   },
 };
 
-/** width×height: left half red, right half blue (alpha < 1: half transparent). */
+/** width×height from raw pixels: left half red, right half blue (alpha < 1: half transparent). */
 async function redLeftBlueRight(width: number, height: number, alpha = 1) {
   const channels = alpha < 1 ? 4 : 3;
-  const left = await sharp({ create: { width: width / 2, height, channels, background: { r: 255, g: 0, b: 0, alpha } } }).png().toBuffer();
-  return sharp({ create: { width, height, channels, background: { r: 0, g: 0, b: 255, alpha } } })
-    .composite([{ input: left, left: 0, top: 0, blend: 'source' }]);
+  const raw = Buffer.alloc(width * height * channels);
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      const i = (y * width + x) * channels;
+      const red = x < width / 2;
+      raw[i] = red ? 255 : 0;
+      raw[i + 2] = red ? 0 : 255;
+      if (channels === 4) raw[i + 3] = Math.round(alpha * 255);
+    }
+  }
+  return sharp(raw, { raw: { width, height, channels } });
 }
 
 /**
