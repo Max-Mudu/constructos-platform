@@ -6,14 +6,23 @@
 set -euo pipefail
 dir="/etc/constructos-backup"
 status="${1:?}" job="${2:?}" message="${3:-}"
-send() { # send <url file> [curl arguments...]
-  local file="$1"; shift
-  [ -f "$file" ] || { echo "no $file" >&2; return 1; }
-  printf 'url = "%s"\n' "$(cat "$file")" | curl --silent --show-error --fail --max-time 20 --retry 3 -K - "$@" > /dev/null
+call() { # call <url> [curl arguments...]
+  local url="$1"; shift
+  printf 'url = "%s"\n' "$url" | curl --silent --show-error --fail --max-time 20 --retry 3 -K - "$@" > /dev/null
+}
+read_url() { # read_url <url file>
+  [ -f "$1" ] || { echo "no $1" >&2; return 1; }
+  cat "$1"
 }
 if [ "$status" = "ok" ]; then
-  send "$dir/heartbeat-$job.url"
+  url="$(read_url "$dir/heartbeat-$job.url")"
+  call "$url"
 else
   text="$(printf '%s %s: %s' "$status" "$job" "$message" | tr -d '"\\' | tr '[:cntrl:]' ' ' | cut -c1-500)"
-  send "$dir/alert.url" -H 'content-type: application/json' --data-binary "{\"text\":\"$text\"}"
+  alert="$(read_url "$dir/alert.url")"
+  # Healthchecks e-mails only when a check changes state. If an earlier alert left the
+  # alert check down, a plain ping first sets it up again, so this alert is a new "down"
+  # and is e-mailed. Give the alert check an e-mail integration that reports "down" only.
+  case "$alert" in */fail) call "${alert%/fail}" || true ;; esac
+  call "$alert" -H 'content-type: application/json' --data-binary "{\"text\":\"$text\"}"
 fi
