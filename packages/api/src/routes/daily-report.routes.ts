@@ -135,7 +135,8 @@ export async function dailyReportRoutes(fastify: FastifyInstance): Promise<void>
   });
 
   // 5a. POST /:reportId/extract/preview — exactly what AI drafting would send.
-  // Writes nothing, uses no daily or monthly slot and calls no provider.
+  // Changes nothing in the report, uses no drafting slot and calls no provider;
+  // each check is counted for the preview limits (service.AI_PREVIEWS_PER_*).
   fastify.post(
     '/:reportId/extract/preview',
     { ...EDIT, config: { rateLimit: { max: 20, timeWindow: '1 minute' } } },

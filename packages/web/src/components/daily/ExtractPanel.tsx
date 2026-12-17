@@ -36,7 +36,7 @@ function useElapsed(active: boolean): number {
  * hand and nothing here mentions AI.
  *
  * Nothing is sent until the user has seen the exact text that would be sent
- * (names from the company's records replaced, identifiers removed) and chosen
+ * (names from records the user may read replaced, identifiers removed) and chosen
  * "Send for AI drafting". The API refuses a send whose text has changed since.
  */
 export function ExtractPanel() {

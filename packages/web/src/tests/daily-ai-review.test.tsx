@@ -1,6 +1,6 @@
 /**
  * Before AI drafting sends anything, the user sees the exact text that would
- * be sent (names from the company's records replaced, identifiers removed),
+ * be sent (names from records the user may read replaced, identifiers removed),
  * with the report date and time zone, and chooses to send it or not. A send
  * carries the hash of the text that was shown; when the API says the text has
  * changed since, the new text is shown to check again.

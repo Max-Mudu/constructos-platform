@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto';
+import { createHmac } from 'node:crypto';
 import { findHealthTerms } from './health-terms';
 import { MAX_NOTES_CHARS, assertScanLength } from './limits';
 import { neutraliseDelimiters } from './prompt';
@@ -11,8 +11,8 @@ import type { ExtractionInput } from './types';
  * these fields of the report and nothing else:
  *
  *  - notes:      the supervisor's notes after identifiers are removed
- *                (redact.ts) and the company's names are replaced with
- *                placeholders (pseudonymise.ts)
+ *                (redact.ts) and names from records the user may read are
+ *                replaced with placeholders (pseudonymise.ts, ai-records.ts)
  *  - reportDate: YYYY-MM-DD
  *  - timezone:   the company's IANA time zone
  *
@@ -57,8 +57,9 @@ export function pickProviderFields(source: Readonly<Record<string, unknown>>): P
 }
 
 /**
- * The notes as sent and what was taken out. Throws NotesTooLongForAiError for
- * notes longer than MAX_NOTES_CHARS: they are refused, never cut.
+ * The notes as sent and what was taken out. `records` are the records the
+ * user may read (ai-records.ts). Throws NotesTooLongForAiError for notes
+ * longer than MAX_NOTES_CHARS: they are refused, never cut.
  */
 export function minimiseForAi(report: ReportForAi, records: CompanyRecords = NO_RECORDS): MinimisedForAi {
   assertScanLength(String(report.rawInput ?? ''), MAX_NOTES_CHARS);
@@ -93,11 +94,12 @@ export function extractionInputFrom(payload: ProviderPayload, collectIncidents: 
 /**
  * Identifies the exact text the user reviewed before sending (POST
  * …/extract/preview): sending is refused unless the text to send still has
- * this hash.
+ * this hash. Keyed with a server-side key (daily-report.service.ts), so only
+ * the preview gives a hash that sending accepts.
  */
-export function previewHashOf(reportId: string, payload: ProviderPayload): string {
-  return createHash('sha256')
-    .update(JSON.stringify(['ai-preview-v1', reportId, ...PROVIDER_FIELDS.map((field) => payload[field])]))
+export function previewHashOf(key: Buffer | string, reportId: string, payload: ProviderPayload): string {
+  return createHmac('sha256', key)
+    .update(JSON.stringify(['ai-preview-v2', reportId, ...PROVIDER_FIELDS.map((field) => payload[field])]))
     .digest('hex');
 }
 

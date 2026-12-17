@@ -205,7 +205,7 @@ export interface AiDraft {
 
 /** What was taken out of the notes before sending them for AI drafting. */
 export interface AiRemovedCounts {
-  /** Names from the company's records, replaced with placeholders such as [Worker 1]. */
+  /** Names from records the user may read, replaced with placeholders such as [Worker 1]. */
   names: number;
   email: number;
   phone: number;

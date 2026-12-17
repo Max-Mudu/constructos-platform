@@ -190,6 +190,7 @@ Any provider with SMTP submission works. Verify your sending domain (SPF and DKI
 | `POST .../daily-reports/:id/extract` | 6 per minute | Client address |
 | `POST .../daily-reports/:id/extract/preview` | 20 per minute | Client address |
 | Daily Report AI extraction | `DAILY_REPORT_AI_DAILY_CAP_PER_COMPANY` (default 25) per UTC day and `DAILY_REPORT_AI_MONTHLY_CAP_PER_COMPANY` (default 300) per UTC month; the preview uses none | Company (counted in the database) |
+| Daily Report AI preview (checking the text to send) | 10 per report and 30 per user per UTC day (`429 AI_PREVIEW_LIMIT`); uses no drafting slot | Report and user (counted in the database) |
 | Failed sign-ins | 10 in a row lock the account for 15 minutes | Account (stored in the database) |
 
 A request over a limit gets `429 Too Many Requests`. The request limits are switched off only under `NODE_ENV=test`.

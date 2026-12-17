@@ -26,7 +26,7 @@
  *  - While SENSITIVE_DATA_FIELDS is disabled (utils/sensitive-fields.ts), no
  *    new safety incident is stored: assertNoNewIncidents, draftToStore.
  */
-import { randomUUID } from 'crypto';
+import { createHmac, randomUUID, timingSafeEqual } from 'crypto';
 import { Prisma, DailyReport } from '@prisma/client';
 import { prisma } from '../../utils/prisma';
 import { todayInTimeZone } from '../../utils/company-date';
@@ -42,9 +42,10 @@ import {
   MinimisedForAi, extractionInputFrom, healthTermsBlockingAi, minimiseForAi, previewHashOf,
 } from './extractor/pre-send';
 import { MAX_NOTES_CHARS, NotesTooLongForAiError } from './extractor/limits';
-import { loadCompanyRecordsForAi } from './ai-records';
+import { loadRecordsForAi } from './ai-records';
 import {
-  AI_EXTRACTION_AUDIT_ENTITY, AI_EXTRACTION_RESULT_AUDIT_ENTITY, aiDraftingStatus, budgetReached, checkBudgetAlerts,
+  AI_EXTRACTION_AUDIT_ENTITY, AI_EXTRACTION_RESULT_AUDIT_ENTITY, AI_PREVIEW_AUDIT_ENTITY, aiDraftingStatus, budgetReached,
+  checkBudgetAlerts,
   forgetCachedSpend, monthToDateSpendUsd, reportProviderPaused, startOfNextUtcDay, startOfNextUtcMonth,
   startOfUtcDay, startOfUtcMonth,
 } from './ai-drafting';
@@ -575,17 +576,31 @@ const HEALTH_NOTES_MESSAGE =
 
 const PREVIEW_CHANGED_MESSAGE = 'The text to send has changed. Check it again before sending.';
 
+const PREVIEW_LIMIT_MESSAGE =
+  'The limit for checking the text to send has been reached for today. Fill in the report yourself, or try again tomorrow.';
+
+/** Checks of the text to send (previews), per UTC day. Counted apart from the drafting caps. */
+export const AI_PREVIEWS_PER_REPORT_PER_DAY = 10;
+export const AI_PREVIEWS_PER_USER_PER_DAY = 30;
+
+/** The key of the preview hash: derived from the server secret, never sent to a client. */
+const previewKey = (): Buffer => createHmac('sha256', env.JWT_SECRET).update('daily-report-ai-preview-key-v1').digest();
+
+/** True when `previewHash` is the hash of exactly this text to send (compared in constant time). */
+function previewMatches(reportId: string, minimised: MinimisedForAi, previewHash: string): boolean {
+  const expected = Buffer.from(previewHashOf(previewKey(), reportId, minimised.payload), 'hex');
+  const given = Buffer.from(previewHash, 'hex');
+  return given.length === expected.length && timingSafeEqual(given, expected);
+}
+
 /**
- * Exactly what AI drafting would send for this report, and the checks that
- * come before any slot or provider call: the report is a draft, AI drafting
- * is available to the company, there are notes, and (while
- * SENSITIVE_DATA_FIELDS is disabled) the notes as they would be sent mention
- * no injury or health. Writes nothing. Shared by the preview and the send, so
- * both see the same text.
+ * The checks that come before any preview, slot or provider call: the report
+ * is a draft, AI drafting is available to the company, and there are notes
+ * no longer than MAX_NOTES_CHARS. Writes nothing.
  */
-async function prepareAiRequest(
+async function loadDraftForAi(
   actor: RequestUser, projectId: string, siteId: string, reportId: string,
-): Promise<{ report: DailyReport; minimised: MinimisedForAi; collectIncidents: boolean }> {
+): Promise<DailyReport> {
   const report = await loadReport(actor, projectId, siteId, reportId);
   assertDraft(report);
   await assertAiDraftingAvailable(actor.companyId);
@@ -593,61 +608,105 @@ async function prepareAiRequest(
   if (report.rawInput.length > MAX_NOTES_CHARS) {
     throw validationError(`Notes longer than ${MAX_NOTES_CHARS} characters are not sent for AI drafting`);
   }
+  return report;
+}
 
+/**
+ * Counts one check of the text to send, or refuses it (429 AI_PREVIEW_LIMIT,
+ * nothing written) once the report or the user has had the day's limit.
+ * Serialised per company, like the drafting caps; never counted towards them.
+ */
+async function recordPreview(actor: RequestUser, reportId: string, now: Date = new Date()): Promise<void> {
+  await prisma.$transaction(async (tx) => {
+    await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`daily-report-ai-preview:${actor.companyId}`}::text, 0))`;
+    const since = startOfUtcDay(now);
+    const forReport = await tx.auditLog.count({
+      where: { companyId: actor.companyId, entityType: AI_PREVIEW_AUDIT_ENTITY, entityId: reportId, createdAt: { gte: since } },
+    });
+    const forUser = await tx.auditLog.count({
+      where: { companyId: actor.companyId, userId: actor.id, entityType: AI_PREVIEW_AUDIT_ENTITY, createdAt: { gte: since } },
+    });
+    if (forReport >= AI_PREVIEWS_PER_REPORT_PER_DAY || forUser >= AI_PREVIEWS_PER_USER_PER_DAY) {
+      throw new DailyReportError(429, 'AI_PREVIEW_LIMIT', PREVIEW_LIMIT_MESSAGE, {
+        resetsAt: startOfNextUtcDay(now).toISOString(),
+      });
+    }
+    await audit(actor, 'create', AI_PREVIEW_AUDIT_ENTITY, reportId, {}, tx);
+  });
+}
+
+/**
+ * Exactly what AI drafting would send for this report: the notes minimised
+ * with the records this user may read (ai-records.ts), and (while
+ * SENSITIVE_DATA_FIELDS is disabled) the injury or health words in the notes
+ * as they would be sent (assertNoHealthTerms). Writes nothing. Shared by the
+ * preview and the send, so both see the same text.
+ */
+async function minimiseReport(
+  actor: RequestUser, projectId: string, siteId: string, report: DailyReport,
+): Promise<{ minimised: MinimisedForAi; collectIncidents: boolean; healthTerms: string[] }> {
   const [project, site, company, records] = await Promise.all([
     prisma.project.findUniqueOrThrow({ where: { id: projectId }, select: { name: true } }),
     prisma.jobSite.findUniqueOrThrow({ where: { id: siteId }, select: { name: true } }),
     prisma.company.findUniqueOrThrow({ where: { id: actor.companyId }, select: { timezone: true } }),
-    loadCompanyRecordsForAi(actor.companyId),
+    loadRecordsForAi(actor),
   ]);
-  let minimised: MinimisedForAi;
-  let terms: string[];
-  const collectIncidents = sensitiveFieldsEnabled();
   try {
-    minimised = minimiseForAi(
+    const minimised = minimiseForAi(
       { rawInput: report.rawInput, reportDate: isoDate(report.reportDate), timezone: company.timezone },
       records,
     );
+
     // A second line after the removals: notes about injuries or health are not
     // sent, and the model is not asked for incidents. The project and site
     // names are used here only, so "Lakeside Clinic" does not count; they are
     // never sent.
-    terms = healthTermsBlockingAi(minimised.payload.notes, [project.name, site.name], collectIncidents);
+    const collectIncidents = sensitiveFieldsEnabled();
+    const healthTerms = healthTermsBlockingAi(minimised.payload.notes, [project.name, site.name], collectIncidents);
+    return { minimised, collectIncidents, healthTerms };
   } catch (err) {
     // Notes longer than the checks read are refused, never cut.
     if (err instanceof NotesTooLongForAiError) throw validationError(err.message);
     throw err;
   }
-  if (terms.length > 0) throw new DailyReportError(422, 'AI_SENSITIVE_NOTES', HEALTH_NOTES_MESSAGE, { terms });
+}
 
-  return { report, minimised, collectIncidents };
+/** Notes that mention an injury or health are not sent: 422 AI_SENSITIVE_NOTES with the words found. */
+function assertNoHealthTerms(terms: string[]): void {
+  if (terms.length > 0) throw new DailyReportError(422, 'AI_SENSITIVE_NOTES', HEALTH_NOTES_MESSAGE, { terms });
 }
 
 /**
  * The text AI drafting would send, for the user to check before sending:
  * the notes as sent, the report date, the time zone, how many items of each
  * kind were taken out (counts only) and the hash to send it with. No slot is
- * used, nothing is written and no provider is called.
+ * used, the report is not changed and no provider is called; the check is
+ * counted for the preview limits (recordPreview).
  */
 export async function previewExtraction(actor: RequestUser, projectId: string, siteId: string, reportId: string) {
-  const { report, minimised } = await prepareAiRequest(actor, projectId, siteId, reportId);
+  const report = await loadDraftForAi(actor, projectId, siteId, reportId);
+  await recordPreview(actor, report.id);
+  const { minimised, healthTerms } = await minimiseReport(actor, projectId, siteId, report);
+  assertNoHealthTerms(healthTerms);
   return {
     notes:       minimised.payload.notes,
     reportDate:  minimised.payload.reportDate,
     timezone:    minimised.payload.timezone,
     removed:     { ...minimised.removed },
-    previewHash: previewHashOf(report.id, minimised.payload),
+    previewHash: previewHashOf(previewKey(), report.id, minimised.payload),
   };
 }
 
 export async function extractDraft(
   deps: DailyReportDeps, actor: RequestUser, projectId: string, siteId: string, reportId: string, previewHash: string,
 ) {
-  const { report, minimised, collectIncidents } = await prepareAiRequest(actor, projectId, siteId, reportId);
+  const report = await loadDraftForAi(actor, projectId, siteId, reportId);
+  const { minimised, collectIncidents, healthTerms } = await minimiseReport(actor, projectId, siteId, report);
   // Only the text the user reviewed is sent: refused, with nothing written, if it changed since.
-  if (previewHashOf(report.id, minimised.payload) !== previewHash) {
+  if (!previewMatches(report.id, minimised, previewHash)) {
     throw new DailyReportError(409, 'AI_PREVIEW_CHANGED', PREVIEW_CHANGED_MESSAGE);
   }
+  assertNoHealthTerms(healthTerms);
 
   await reserveExtractionSlot(actor, report.id);
 

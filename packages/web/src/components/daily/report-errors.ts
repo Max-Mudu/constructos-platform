@@ -18,7 +18,7 @@ export interface ErrorView {
 
 const AI_CODES = new Set([
   'AI_DISABLED', 'AI_UNAVAILABLE', 'AI_BUSY', 'AI_NO_DRAFT', 'AI_CAP_REACHED', 'AI_MONTHLY_CAP_REACHED', 'AI_PAUSED',
-  'AI_SENSITIVE_NOTES', 'AI_PREVIEW_CHANGED', 'AI_ERROR',
+  'AI_SENSITIVE_NOTES', 'AI_PREVIEW_CHANGED', 'AI_PREVIEW_LIMIT', 'AI_ERROR',
 ]);
 
 const VIEWS: Record<string, Omit<ErrorView, 'code'>> = {
@@ -68,6 +68,12 @@ const VIEWS: Record<string, Omit<ErrorView, 'code'>> = {
     title: 'The text to send has changed',
     message: 'The text to send has changed. Check it again before sending.',
     retryable: true, ai: true,
+  },
+  // Checks of the text to send are limited per report and per user each day.
+  AI_PREVIEW_LIMIT: {
+    title: 'Limit reached for today',
+    message: 'The limit for checking the text to send has been reached for today. Fill in the report yourself, or try again tomorrow.',
+    retryable: false, ai: true,
   },
   AI_ERROR: {
     title: 'AI drafting failed',

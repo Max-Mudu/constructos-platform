@@ -15,7 +15,7 @@ import type { ExtractionContext } from './types';
  * v3: the notes reach the model after redaction (redact.ts) and the prompt
  * says what the markers mean; the no-incidents variant is new.
  * v4: the context block holds only the report date and time zone; names from
- * the company's records arrive as placeholders (pseudonymise.ts), and ID,
+ * the records the user may read arrive as placeholders (pseudonymise.ts), and ID,
  * account and payment-code markers are new.
  */
 export const PROMPT_VERSION = 'dsr-extract-v4';

@@ -6,10 +6,13 @@
  *    every kind of record: ids, project and site names, locations, workers
  *    with phone and ID numbers and wages, contractors, suppliers, deliveries,
  *    photos and captions never reach it;
- *  - identifiers are removed and the company's names are replaced with
- *    placeholders before sending, and put back in the stored draft; the
- *    mapping is never stored or logged; a name that is not in the records is
- *    sent as written (negative control);
+ *  - identifiers are removed and names from the records the user may read
+ *    are replaced with placeholders before sending, and put back in the
+ *    stored draft; the mapping is never stored or logged; a name that is not
+ *    in those records is sent as written (negative control);
+ *  - those records are the ones the user may read through the app: workers
+ *    on their sites, team members they may list, deliveries on their sites,
+ *    and consultant names only with financial read access;
  *  - the health-notes check is a second line after the removals, and the
  *    no-incidents request while SENSITIVE_DATA_FIELDS is disabled.
  *
@@ -35,9 +38,9 @@ import { env } from '../src/utils/env';
 import { MemoryStorageDriver } from '../src/services/storage/memory';
 import { resetAiDraftingState } from '../src/services/daily-report/ai-drafting';
 import {
-  TEST_JPEG_BYTES, assignUserToProject, buildMultipartFile, clearDatabase, createTestCompany, createTestContractor,
-  createTestBudget, createTestDelivery, createTestLineItem, createTestProject, createTestSite, createTestSupplier, createTestUser,
-  createTestWorker, TestUser,
+  TEST_JPEG_BYTES, assignUserToProject, assignWorkerToSite, buildMultipartFile, clearDatabase, createTestCompany,
+  createTestContractor, createTestBudget, createTestDelivery, createTestLineItem, createTestProject, createTestSite,
+  createTestSupplier, createTestUser, createTestWorker, TestUser,
 } from './helpers/fixtures';
 import { previewThenExtract } from './helpers/ai-extract';
 
@@ -141,7 +144,11 @@ async function setup(slug: string, notes: string, projectName = 'Lakeside Clinic
 }
 type Ctx = Awaited<ReturnType<typeof setup>>;
 
-/** Every kind of record a company holds, each with names and numbers that must never be sent. */
+/**
+ * Every kind of record a company holds, each with names and numbers that must
+ * never be sent. The workers are on the supervisor's site, so the supervisor
+ * may read them.
+ */
 async function seedRecords(ctx: Ctx) {
   const baraka = await createTestWorker(ctx.company.id, { firstName: 'Baraka', lastName: 'Otieno', dailyWage: 2417 });
   await prisma.worker.update({
@@ -151,6 +158,9 @@ async function seedRecords(ctx: Ctx) {
     },
   });
   const neema = await createTestWorker(ctx.company.id, { firstName: 'Neema', lastName: 'Wanjiku' });
+  for (const worker of [baraka, neema]) {
+    await assignWorkerToSite(ctx.company.id, ctx.project.id, ctx.site.id, worker.id, ctx.admin.id);
+  }
   const contractor = await createTestContractor(ctx.company.id, 'Otieno & Sons Ltd');
   await prisma.contractor.update({ where: { id: contractor.id }, data: { contactPerson: 'Juma Mwangi', phone: '0755 000 666' } });
   const supplier = await createTestSupplier(ctx.company.id, {
@@ -166,6 +176,29 @@ const aiRows = (companyId: string) => prisma.auditLog.findMany({
 });
 const resultRow = async (companyId: string) =>
   (await aiRows(companyId)).find((r) => r.entityType === 'daily_report_ai_extraction_result')!;
+
+/** A consultant on a budget of the project: a name only users with financial read access may see. */
+async function addConsultant(ctx: Ctx, consultantName: string, projectId = ctx.project.id) {
+  const budget = await createTestBudget(ctx.company.id, projectId);
+  const line = await createTestLineItem(budget.id, ctx.company.id, projectId, { category: 'consultants' });
+  await prisma.consultantCostEntry.create({
+    data: {
+      budgetLineItemId: line.id, companyId: ctx.company.id, projectId,
+      consultantType: 'engineer', consultantName, feeAgreed: 1000,
+    },
+  });
+}
+
+/** The text a preview shows the user (nothing is sent). */
+async function previewAs(reportUrl: string, user: TestUser) {
+  const res = await app.inject({ method: 'POST', url: `${reportUrl}/extract/preview`, headers: auth(user), payload: {} });
+  expect(res.statusCode).toBe(200);
+  return res.json().preview as { notes: string; removed: { names: number } };
+}
+
+const PEOPLE_NOTES =
+  'Zawadi and Kiprop checked the slab. Imani called. Juma Mwangi and Faraji brought the pump; driver Kassim Ali. ' +
+  'Eng. Wekesa Barasa approved the rebar. Mzee Kazungu watched.';
 
 // ─── P7, P8, P9: a fully populated report ─────────────────────────────────────
 
@@ -225,7 +258,7 @@ describe('a fully populated report: what the provider request holds', () => {
     expect(body['output_config'].format.schema).toBe(DAILY_REPORT_DRAFT_JSON_SCHEMA);
 
     const sent = JSON.stringify(body);
-    // Positive control: a name that is not in the company's records is sent as written.
+    // Positive control: a name that is not in the records the user may read is sent as written.
     expect(sent).toContain('Mzee Kazungu');
     const never = [
       ctx.company.id, ctx.project.id, ctx.site.id, ctx.report.id, ctx.admin.id, ctx.sup.id, photoRow.id, ...records.ids,
@@ -274,23 +307,12 @@ describe('a fully populated report: what the provider request holds', () => {
     }
   });
 
-  it('team members, worker emergency contacts, contact people, drivers and consultants are replaced too', async () => {
+  it('for a company admin, team members, worker emergency contacts, contact people, drivers and consultants are replaced too', async () => {
     current = echo;
-    const ctx = await setup(
-      'aim-people',
-      'Zawadi and Kiprop checked the slab. Imani called. Juma Mwangi and Faraji brought the pump; driver Kassim Ali. ' +
-      'Eng. Wekesa Barasa approved the rebar. Mzee Kazungu watched.',
-    );
+    const ctx = await setup('aim-people', PEOPLE_NOTES);
     await seedRecords(ctx);
-    const budget = await createTestBudget(ctx.company.id, ctx.project.id);
-    const line = await createTestLineItem(budget.id, ctx.company.id, ctx.project.id, { category: 'consultants' });
-    await prisma.consultantCostEntry.create({
-      data: {
-        budgetLineItemId: line.id, companyId: ctx.company.id, projectId: ctx.project.id,
-        consultantType: 'engineer', consultantName: 'Wekesa Barasa', feeAgreed: 1000,
-      },
-    });
-    const res = await previewThenExtract(app, ctx.reportUrl, auth(ctx.sup));
+    await addConsultant(ctx, 'Wekesa Barasa');
+    const res = await previewThenExtract(app, ctx.reportUrl, auth(ctx.admin));
     expect(res.statusCode).toBe(200);
     expect(echo.calls[0]!.rawInput).toBe(
       '[Person 1] and [Person 2] checked the slab. [Person 3] called. [Person 4] and [Person 5] brought the pump; ' +
@@ -312,6 +334,80 @@ describe('a fully populated report: what the provider request holds', () => {
     const res = await previewThenExtract(app, ctx.reportUrl, auth(ctx.sup));
     expect(res.statusCode).toBe(200);
     expect(echo.calls[0]!.rawInput).toBe('Baraka Otieno poured 12 m3.');
+  });
+});
+
+// ─── P8: only records the user may read ───────────────────────────────────────
+
+describe('names come only from records the user may read', () => {
+  it('for a supervisor, the same notes: their own name and the records of their site; not other team members or consultants', async () => {
+    current = echo;
+    const ctx = await setup('aim-scope-sup', PEOPLE_NOTES);
+    await seedRecords(ctx);
+    await addConsultant(ctx, 'Wekesa Barasa');
+    const res = await previewThenExtract(app, ctx.reportUrl, auth(ctx.sup));
+    expect(res.statusCode).toBe(200);
+    expect(echo.calls[0]!.rawInput).toBe(
+      'Zawadi and [Person 1] checked the slab. [Person 2] called. [Person 3] and [Person 4] brought the pump; ' +
+      'driver [Person 5]. Eng. Wekesa Barasa approved the rebar. Mzee Kazungu watched.',
+    );
+  });
+
+  it('a supervisor of site A: a worker only on site B is not replaced; once on site A, the worker is', async () => {
+    const ctx = await setup('aim-scope-site', 'Baraka Otieno poured 12 m3. Neema helped.');
+    const siteB = await createTestSite(ctx.company.id, ctx.project.id, 'East Wing');
+    const baraka = await createTestWorker(ctx.company.id, { firstName: 'Baraka', lastName: 'Otieno' });
+    const neema = await createTestWorker(ctx.company.id, { firstName: 'Neema', lastName: 'Wanjiku' });
+    await assignWorkerToSite(ctx.company.id, ctx.project.id, siteB.id, baraka.id, ctx.admin.id);
+    await assignWorkerToSite(ctx.company.id, ctx.project.id, ctx.site.id, neema.id, ctx.admin.id);
+
+    expect(await previewAs(ctx.reportUrl, ctx.sup)).toMatchObject({
+      notes: 'Baraka Otieno poured 12 m3. [Worker 1] helped.', removed: { names: 1 },
+    });
+    // The company admin may read every worker of the company.
+    expect((await previewAs(ctx.reportUrl, ctx.admin)).notes).toBe('[Worker 1] poured 12 m3. [Worker 2] helped.');
+    // Control: once the worker is on the supervisor's site, the name is replaced for the supervisor too.
+    await assignWorkerToSite(ctx.company.id, ctx.project.id, ctx.site.id, baraka.id, ctx.admin.id);
+    expect((await previewAs(ctx.reportUrl, ctx.sup)).notes).toBe('[Worker 1] poured 12 m3. [Worker 2] helped.');
+  });
+
+  it('a consultant name from a budget is replaced only with financial read access to that project', async () => {
+    const ctx = await setup('aim-scope-finance', 'Eng. Wekesa Barasa approved the rebar. Achieng Nduta visited.');
+    await addConsultant(ctx, 'Wekesa Barasa');
+    const hillView = await createTestProject(ctx.company.id, 'Hill View');
+    await addConsultant(ctx, 'Achieng Nduta', hillView.id);
+    const pm = await createTestUser(app, ctx.company.id, 'project_manager', 'aim-scope-finance-pm');
+    const pmFinance = await createTestUser(app, ctx.company.id, 'project_manager', 'aim-scope-finance-pmf', { canViewFinance: true });
+    await assignUserToProject(ctx.company.id, ctx.project.id, pm.id);
+    await assignUserToProject(ctx.company.id, ctx.project.id, pmFinance.id);
+
+    const unchanged = 'Eng. Wekesa Barasa approved the rebar. Achieng Nduta visited.';
+    expect((await previewAs(ctx.reportUrl, ctx.sup)).notes).toBe(unchanged);
+    expect((await previewAs(ctx.reportUrl, pm)).notes).toBe(unchanged);
+    // Financial read access to this project only: the consultant of the other project stays as written.
+    expect((await previewAs(ctx.reportUrl, pmFinance)).notes).toBe('Eng. [Person 1] approved the rebar. Achieng Nduta visited.');
+    expect((await previewAs(ctx.reportUrl, ctx.admin)).notes).toBe('Eng. [Person 1] approved the rebar. [Person 2] visited.');
+  });
+
+  it("team members: a supervisor's own name; a project manager's project members; a company admin's whole company", async () => {
+    const ctx = await setup('aim-scope-team', 'Zawadi, Amani and Kiprop checked the slab.');
+    const pm = await createTestUser(app, ctx.company.id, 'project_manager', 'aim-scope-team-pm');
+    await rename(pm, 'Amani', 'Njoroge', '0790 000 555');
+    await assignUserToProject(ctx.company.id, ctx.project.id, pm.id);
+
+    expect((await previewAs(ctx.reportUrl, ctx.sup)).notes).toBe('Zawadi, Amani and [Person 1] checked the slab.');
+    expect((await previewAs(ctx.reportUrl, pm)).notes).toBe('Zawadi, [Person 1] and [Person 2] checked the slab.');
+    expect((await previewAs(ctx.reportUrl, ctx.admin)).notes).toBe('[Person 1], [Person 2] and [Person 3] checked the slab.');
+  });
+
+  it('a driver recorded on another site is not replaced for a supervisor; for a company admin it is', async () => {
+    const ctx = await setup('aim-scope-delivery', 'Driver Kassim brought 20 t of sand.');
+    const siteB = await createTestSite(ctx.company.id, ctx.project.id, 'East Wing');
+    const delivery = await createTestDelivery(ctx.company.id, ctx.project.id, siteB.id, ctx.admin.id, { supplierName: 'Mto Hardware' });
+    await prisma.deliveryRecord.update({ where: { id: delivery.id }, data: { driverName: 'Kassim Ali' } });
+
+    expect((await previewAs(ctx.reportUrl, ctx.sup)).notes).toBe('Driver Kassim brought 20 t of sand.');
+    expect((await previewAs(ctx.reportUrl, ctx.admin)).notes).toBe('Driver [Person 1] brought 20 t of sand.');
   });
 });
 

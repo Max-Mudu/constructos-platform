@@ -1,9 +1,10 @@
 /**
- * Names and identifiers from the company's own records are replaced before
+ * Names and identifiers from records the user may read are replaced before
  * the notes leave the server (pseudonymise.ts), and the request is built from
  * an explicit list of fields (pre-send.ts). Pure functions: no database, no
  * network. Every name and number is invented.
  */
+import { createHash } from 'node:crypto';
 import { DailyReportDraftV1 } from '../src/services/daily-report/content.schema';
 import { MAX_NOTES_CHARS, NotesTooLongForAiError } from '../src/services/daily-report/extractor/limits';
 import { buildUserMessage } from '../src/services/daily-report/extractor/prompt';
@@ -168,15 +169,22 @@ describe('the provider request: an explicit list of fields', () => {
     expect(buildUserMessage(input.rawInput, input.context)).toContain(`<site_notes>\n${minimised.payload.notes}\n</site_notes>`);
   });
 
-  it('previewHashOf changes with any field and with the report', () => {
+  it('previewHashOf changes with any field, with the report and with the key', () => {
+    const key = 'key-one';
     const payload = pickProviderFields({ notes: 'n', reportDate: '2026-12-14', timezone: 'Africa/Nairobi' });
-    const hash = previewHashOf('r1', payload);
+    const hash = previewHashOf(key, 'r1', payload);
     expect(hash).toMatch(/^[0-9a-f]{64}$/);
-    expect(previewHashOf('r1', pickProviderFields({ ...payload }))).toBe(hash);
-    expect(previewHashOf('r2', payload)).not.toBe(hash);
-    expect(previewHashOf('r1', pickProviderFields({ ...payload, notes: 'n ' }))).not.toBe(hash);
-    expect(previewHashOf('r1', pickProviderFields({ ...payload, reportDate: '2026-12-15' }))).not.toBe(hash);
-    expect(previewHashOf('r1', pickProviderFields({ ...payload, timezone: 'UTC' }))).not.toBe(hash);
+    expect(previewHashOf(key, 'r1', pickProviderFields({ ...payload }))).toBe(hash);
+    expect(previewHashOf(key, 'r2', payload)).not.toBe(hash);
+    expect(previewHashOf(key, 'r1', pickProviderFields({ ...payload, notes: 'n ' }))).not.toBe(hash);
+    expect(previewHashOf(key, 'r1', pickProviderFields({ ...payload, reportDate: '2026-12-15' }))).not.toBe(hash);
+    expect(previewHashOf(key, 'r1', pickProviderFields({ ...payload, timezone: 'UTC' }))).not.toBe(hash);
+    expect(previewHashOf('key-two', 'r1', payload)).not.toBe(hash);
+    // Not a plain digest of the fields: without the key the hash cannot be made.
+    const plain = createHash('sha256')
+      .update(JSON.stringify(['ai-preview-v2', 'r1', ...PROVIDER_FIELDS.map((field) => payload[field])]))
+      .digest('hex');
+    expect(plain).not.toBe(hash);
   });
 
   it('notes longer than the maximum are refused, not cut', () => {

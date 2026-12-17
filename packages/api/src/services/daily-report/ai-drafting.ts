@@ -29,6 +29,8 @@ import { roundUsd } from './extractor/cost';
 export const AI_EXTRACTION_AUDIT_ENTITY = 'daily_report_ai_extraction';
 /** Outcome of each attempt (status, usage, estimated cost). Not counted towards the caps. */
 export const AI_EXTRACTION_RESULT_AUDIT_ENTITY = 'daily_report_ai_extraction_result';
+/** One row per check of the text to send (preview); counted for the preview limits only. */
+export const AI_PREVIEW_AUDIT_ENTITY = 'daily_report_ai_preview';
 /** Platform alert claims (companyId null): entityId "YYYY-MM:<percent>" or "provider-paused:YYYY-MM-DD". */
 export const AI_ALERT_AUDIT_ENTITY = 'daily_report_ai_alert';
 

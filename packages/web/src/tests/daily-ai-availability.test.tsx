@@ -135,6 +135,8 @@ describe('refusal messages', () => {
       "Your company's AI drafting limit for this month has been reached. Your notes are saved — fill in the report yourself."],
     ['AI_SENSITIVE_NOTES', 422, 'Not sent for AI drafting',
       'These notes mention an injury or health, so they were not sent for AI drafting. Remove those details, or fill in the report yourself.'],
+    ['AI_PREVIEW_LIMIT', 429, 'Limit reached for today',
+      'The limit for checking the text to send has been reached for today. Fill in the report yourself, or try again tomorrow.'],
   ])('%s', (code, status, title, message) => {
     const v = describeError(err(status as number, code as string), 'extract');
     expect(v).toEqual({ code, title, message, retryable: false, ai: true });

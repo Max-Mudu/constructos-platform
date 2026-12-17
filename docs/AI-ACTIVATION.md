@@ -28,15 +28,20 @@ changed):
    numbers written next to "account" or "a/c", and payment codes when the
    notes mention M-Pesa or a payment. Each becomes a marker such as
    `[phone removed]`. Quantities, amounts and grid references stay.
-2. **Names from the company's records are replaced** with placeholders such as
-   `[Worker 1]`, `[Person 2]`, `[Contractor 1]` and `[Supplier 3]`: the names
-   of its workers (and their emergency contacts), users, contractors and
-   suppliers (and their contact people), the consultants in its budgets, and
-   the supplier and driver names of its deliveries. ID and phone numbers held in those records are removed
-   wherever they appear. A person's full name and each part of it of three
-   letters or more, and a business's name with or without "Ltd" and similar
-   endings, are matched as whole words, in any case, also with "'s". A name
-   that is not in the company's records is sent as written.
+2. **Names from the records the user may read are replaced** with
+   placeholders such as `[Worker 1]`, `[Person 2]`, `[Contractor 1]` and
+   `[Supplier 3]`, by the same rules as the rest of the app: the workers the
+   user may see (and their emergency contacts), the user's own name (a
+   project manager also the members of their projects, a company admin every
+   user), the company's contractors and suppliers (and their contact people),
+   the supplier and driver names of deliveries on the user's projects and
+   sites, and the consultants in budgets only for users with financial read
+   access to that project. ID and phone numbers held in those records are
+   removed wherever they appear. A person's full name and each part of it of
+   three letters or more, and a business's name with or without "Ltd" and
+   similar endings, are matched as whole words, in any case, also with "'s".
+   A name that is not in those records is sent as written, so the user's own
+   check (step 4) is the control for it.
 3. **Notes about an injury or health** are not sent while
    `SENSITIVE_DATA_FIELDS=disabled`: the user is told why, and that they can
    remove those words or fill in the report themselves.
@@ -51,9 +56,16 @@ link between a placeholder and a name exists only in memory for that one
 request: it is never stored, logged or sent.
 
 Requests: `POST .../daily-reports/:reportId/extract/preview` (the text to
-send; sends nothing, writes nothing, uses no daily or monthly slot) and
-`POST .../daily-reports/:reportId/extract` with `{ "previewHash": "..." }`
-from the preview.
+send; sends nothing, changes nothing in the report and uses no daily or
+monthly slot) and `POST .../daily-reports/:reportId/extract` with
+`{ "previewHash": "..." }` from the preview. The hash is keyed on the server,
+so only a preview gives one that the send accepts.
+
+Checks of the text to send are limited to 10 per report and 30 per user each
+UTC day. Over a limit the preview is refused with `429 AI_PREVIEW_LIMIT` and a
+`resetsAt` time; this uses no drafting slot. Notes longer than 20,000
+characters are not sent (`422`). Every check of the notes takes time in
+proportion to their length (`tests/ai-pattern-timing.test.ts`).
 
 ## 2. Settings
 
@@ -139,10 +151,10 @@ docker exec constructos-api node dist/scripts/company-admin.js list --confirm-pr
 Enable only the fictitious demo company first (`--companies <its id>`).
 Signed in as one of its supervisors, on a draft report:
 
-1. Write notes with invented names from the demo company's records, a phone
-   number and a quantity. Choose **Generate draft with AI**: the text to send
-   shows placeholders and markers instead of them, with the report date and
-   time zone.
+1. Write notes with invented names of workers on that supervisor's site, a
+   phone number and a quantity. Choose **Generate draft with AI**: the text to
+   send shows placeholders and markers instead of them, with the report date
+   and time zone.
 2. Choose **Send for AI drafting**: the Review screen opens with the draft;
    the names are back; nothing is final until every section is checked.
 3. Notes that mention an injury: the app says they were not sent.

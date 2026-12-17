@@ -2,8 +2,8 @@ import { assertScanLength } from './limits';
 import { REDACTED_ID, REDACTED_PHONE } from './redact';
 
 /**
- * Names and identifiers the company holds in its own records are taken out of
- * the copy of the notes sent to the AI provider:
+ * Names and identifiers held in records the user may read (ai-records.ts) are
+ * taken out of the copy of the notes sent to the AI provider:
  *
  *  - names of workers, team members (users), contractors, suppliers and contact
  *    people (worker emergency contacts, contractor and supplier contacts,
@@ -21,8 +21,9 @@ import { REDACTED_ID, REDACTED_PHONE } from './redact';
  * as the notes wrote them (restore). The mapping lives only in this closure
  * for the one request: it is never stored, logged or returned to a client.
  *
- * Names that are not in the company's records (a visitor, an inspector) are
- * not recognised here and are sent as written.
+ * Names that are not in those records (a visitor, an inspector, a person the
+ * user's records do not show) are not recognised here and are sent as
+ * written; the user sees the text to send before it is sent.
  *
  * The text is read in one pass of words: names are looked up in a map, never
  * built into a pattern, so the work grows with the length of the text.
@@ -30,7 +31,7 @@ import { REDACTED_ID, REDACTED_PHONE } from './redact';
 
 export type NameKind = 'worker' | 'person' | 'contractor' | 'supplier';
 
-/** The company's records, as plain strings. Empty and missing values are ignored. */
+/** Records the user may read, as plain strings. Empty and missing values are ignored. */
 export interface CompanyRecords {
   /** Workers' full names. */
   workers:     ReadonlyArray<string | null | undefined>;
