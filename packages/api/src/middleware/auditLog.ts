@@ -1,5 +1,6 @@
 import { FastifyRequest, FastifyReply, HookHandlerDoneFunction } from 'fastify';
 import { prisma } from '../utils/prisma';
+import { auditPath } from '../utils/audit-path';
 import { AuditAction } from '@prisma/client';
 
 const METHOD_TO_ACTION: Record<string, AuditAction | undefined> = {
@@ -25,8 +26,8 @@ export async function auditLogHook(
     return;
   }
 
-  // Extract entity info from URL pattern: /api/v1/<entityType>/<entityId>
-  const parts = request.url.split('/').filter(Boolean);
+  // Extract entity info from the path (no query string): /api/v1/<entityType>/<entityId>
+  const parts = auditPath(request.url).split('/').filter(Boolean);
   const entityType = parts[2] ?? null;
   const entityId = parts[3] ?? null;
 
@@ -48,7 +49,7 @@ export async function auditLogHook(
   } catch {
     // Audit log failure must never break the request
     // Log to stderr and continue
-    process.stderr.write(`[audit] Failed to write audit log for ${request.method} ${request.url}\n`);
+    process.stderr.write(`[audit] Failed to write audit log for ${request.method} ${auditPath(request.url)}\n`);
   }
 
   done();
