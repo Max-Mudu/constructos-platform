@@ -55,14 +55,16 @@ declare module 'fastify' {
 }
 
 /**
- * Returns the path part of a URL — no query string, no fragment.
+ * Returns the path part of a URL — no query string, no fragment: everything
+ * before the first '?', ';' or '#'. The router starts the query string at any
+ * of the three (';' because useSemicolonDelimiter is on by default in Fastify 4).
  *
  * GET /api/v1/events carries the access JWT as ?token= (EventSource cannot
  * send headers), so a URL with its query string must never be logged.
  */
 export function stripQueryString(url: string | undefined): string | undefined {
   if (typeof url !== 'string') return url;
-  const cut = url.search(/[?#]/);
+  const cut = url.search(/[?;#]/);
   return cut === -1 ? url : url.slice(0, cut);
 }
 

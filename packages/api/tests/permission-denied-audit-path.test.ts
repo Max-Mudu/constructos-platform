@@ -48,14 +48,12 @@ function partsOf(word: string): string[] {
   return parts;
 }
 
-/** The recorded path is exactly `path`, and no column of the row holds the query or the search word. */
+/** The recorded path is exactly `path`, and no column of the row holds the query or any part of the search word. */
 function expectPathOnly(row: AuditLog, path: string): void {
   expect(row.entityId).toBe(path);
-  expect(row.entityId).not.toContain('?');
-  const entityId = (row.entityId ?? '').toLowerCase();
-  for (const part of partsOf(SEARCH_WORD)) expect(entityId).not.toContain(part);
+  expect(row.entityId).not.toMatch(/[?;#]/);
   const wholeRow = JSON.stringify(row).toLowerCase();
-  expect(wholeRow).not.toContain(SEARCH_WORD.toLowerCase());
+  for (const part of partsOf(SEARCH_WORD)) expect(wholeRow).not.toContain(part);
   expect(wholeRow).not.toContain('search=');
 }
 
@@ -67,6 +65,24 @@ describe('permission_denied audit row of a request refused for the role', () => 
     const res = await app.inject({
       method: 'GET',
       url: `/api/v1/labour?search=${SEARCH_WORD}&limit=10`,
+      headers: { authorization: `Bearer ${viewer.accessToken}` },
+    });
+    expect(res.statusCode).toBe(403);
+
+    const logs = await prisma.auditLog.findMany({
+      where: { userId: viewer.id, action: 'permission_denied', entityType: 'route' },
+    });
+    expect(logs).toHaveLength(1);
+    expectPathOnly(logs[0]!, '/api/v1/labour');
+  });
+
+  it('a viewer refused on the labour search sent as ;search= is recorded with the path only', async () => {
+    const { company } = await createTestCompany(app, 'audit-path-labour-semicolon');
+    const viewer = await createTestUser(app, company.id, 'viewer', 'audit-path-labour-semicolon');
+
+    const res = await app.inject({
+      method: 'GET',
+      url: `/api/v1/labour;search=${SEARCH_WORD}`,
       headers: { authorization: `Bearer ${viewer.accessToken}` },
     });
     expect(res.statusCode).toBe(403);
