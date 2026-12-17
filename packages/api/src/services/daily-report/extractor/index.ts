@@ -5,13 +5,25 @@ import { FakeReportExtractor, FakeDraftInput } from './fake';
 import { ExtractionError, ExtractionResult, ReportExtractor } from './types';
 
 export * from './types';
-export { AnthropicReportExtractor } from './anthropic';
-export type { AnthropicMessagesClient, AnthropicReportExtractorOptions, ExtractorLogger, ExtractionEffort } from './anthropic';
+export { AnthropicReportExtractor, DEFAULT_EXTRACTION_MODEL } from './anthropic';
+export type {
+  AnthropicMessagesClient, AnthropicReportExtractorOptions, ExtractorCredentials, ExtractorLogger, ExtractionEffort,
+} from './anthropic';
 export { FakeReportExtractor, FAKE_MODEL } from './fake';
-export type { FakeDraftInput, FakeExtractorCall } from './fake';
-export { PROMPT_VERSION, SYSTEM_PROMPT, buildUserMessage, neutraliseDelimiters } from './prompt';
+export type { FakeDraftInput, FakeExtractorCall, FakeExtractorOptions } from './fake';
+export {
+  PROMPT_VERSION, PROMPT_VERSION_NO_INCIDENTS, SYSTEM_PROMPT, SYSTEM_PROMPT_NO_INCIDENTS, buildUserMessage, neutraliseDelimiters,
+} from './prompt';
 export { findUnsupportedNumbers } from './provenance';
-export { DAILY_REPORT_DRAFT_JSON_SCHEMA } from './draft-json-schema';
+export { DAILY_REPORT_DRAFT_JSON_SCHEMA, DAILY_REPORT_DRAFT_JSON_SCHEMA_NO_INCIDENTS } from './draft-json-schema';
+export { redactForAi } from './redact';
+export { findHealthTerms } from './health-terms';
+export { pseudonymise } from './pseudonymise';
+export type { CompanyRecords } from './pseudonymise';
+export {
+  PROVIDER_FIELDS, extractionInputFrom, healthTermsBlockingAi, minimiseForAi, pickProviderFields, previewHashOf,
+} from './pre-send';
+export type { MinimisedForAi, ProviderPayload, RemovedCounts } from './pre-send';
 
 /** AI turned off: every extraction fails with AI_DISABLED and the report stays manual. */
 export class DisabledReportExtractor implements ReportExtractor {
@@ -24,7 +36,10 @@ export class DisabledReportExtractor implements ReportExtractor {
  * The extractor for the configured provider (env.DAILY_REPORT_AI_PROVIDER):
  *  - 'disabled'  → DisabledReportExtractor (throws AI_DISABLED)
  *  - 'fake'      → FakeReportExtractor (deterministic, no network)
- *  - 'anthropic' → AnthropicReportExtractor with env model and timeout
+ *  - 'anthropic' → AnthropicReportExtractor with the env model and timeout,
+ *    authenticated with ANTHROPIC_API_KEY only. Without a key it fails every
+ *    call with AI_UNAVAILABLE and never creates a client (ai-drafting.ts
+ *    reports AI drafting as not configured before that).
  *
  * The Anthropic SDK is loaded only inside AnthropicReportExtractor.extract(),
  * via `await import('@anthropic-ai/sdk')`, so it is never loaded in fake or
@@ -32,11 +47,14 @@ export class DisabledReportExtractor implements ReportExtractor {
  */
 export function getReportExtractor(): ReportExtractor {
   switch (env.DAILY_REPORT_AI_PROVIDER) {
-    case 'anthropic':
+    case 'anthropic': {
+      const apiKey = (process.env['ANTHROPIC_API_KEY'] ?? '').trim();
       return new AnthropicReportExtractor({
+        credentials: apiKey ? { apiKey } : null,
         model: env.DAILY_REPORT_AI_MODEL,
         timeoutMs: env.DAILY_REPORT_AI_TIMEOUT_MS,
       });
+    }
     case 'fake':
       // Local demos may supply a canned draft; production never runs 'fake' (env.ts).
       return env.DAILY_REPORT_AI_FAKE_DRAFT_FILE

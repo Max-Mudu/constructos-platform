@@ -12,8 +12,15 @@
  *    wages are financial under canViewFinancialData (report.service.ts) and a
  *    daily report is readable by roles without financial access.
  *  - AI extraction writes ONLY the ai* / extraction* columns, never `content`.
- *  - Audit rows carry ids, statuses, revisions and usage only — never rawInput,
- *    content, captions or model output.
+ *    It runs only when AI drafting is available to the company (ai-drafting.ts)
+ *    and only after the user has reviewed the exact text to send (preview,
+ *    then extract with its hash). It sends only the allowed fields
+ *    (extractor/pre-send.ts): the notes with identifiers removed and the
+ *    company's names replaced with placeholders, the report date and the
+ *    time zone. While SENSITIVE_DATA_FIELDS is disabled it refuses notes that
+ *    mention injuries or health and asks the model for no incidents.
+ *  - Audit rows carry ids, statuses, revisions, usage and estimated cost only —
+ *    never rawInput, content, captions or model output.
  *  - This module never writes labour, attendance, inventory, delivery,
  *    schedule or finance tables.
  *  - While SENSITIVE_DATA_FIELDS is disabled (utils/sensitive-fields.ts), no
@@ -30,7 +37,16 @@ import { getAccessibleSiteIds } from '../../middleware/requireProjectAccess';
 import { StorageDriver, SIGNED_URL_TTL_SECONDS } from '../storage/types';
 import { InvalidImageError, normalisePhoto } from '../storage/image';
 import { validateMagicBytes } from '../upload.service';
-import { ExtractionError, ExtractionErrorCode, ReportExtractor } from './extractor/types';
+import { ExtractionError, ExtractionErrorCode, ExtractionUsage, ReportExtractor } from './extractor/types';
+import {
+  MinimisedForAi, extractionInputFrom, healthTermsBlockingAi, minimiseForAi, previewHashOf,
+} from './extractor/pre-send';
+import { loadCompanyRecordsForAi } from './ai-records';
+import {
+  AI_EXTRACTION_AUDIT_ENTITY, AI_EXTRACTION_RESULT_AUDIT_ENTITY, aiDraftingStatus, budgetReached, checkBudgetAlerts,
+  forgetCachedSpend, monthToDateSpendUsd, reportProviderPaused, startOfNextUtcDay, startOfNextUtcMonth,
+  startOfUtcDay, startOfUtcMonth,
+} from './ai-drafting';
 import { RenderDailyReportPdf } from './pdf/types';
 import {
   CONTENT_SCHEMA_VERSION, DailyReportContentV1, DailyReportDraftV1, SECTION_KEYS, emptyContent,
@@ -58,10 +74,7 @@ export const MAX_PHOTOS_PER_REPORT   = 30;
 export const MAX_PHOTO_BYTES         = 10 * 1024 * 1024;
 export const MAX_CAPTION_CHARS       = 300;
 export const DAILY_REPORT_PHOTO_TYPES = new Set(['image/jpeg', 'image/png']);
-/** One row per extraction attempt, written before the model call; the daily cap counts these. */
-export const AI_EXTRACTION_AUDIT_ENTITY = 'daily_report_ai_extraction';
-/** Outcome of each attempt (status, usage). Not counted towards the cap. */
-export const AI_EXTRACTION_RESULT_AUDIT_ENTITY = 'daily_report_ai_extraction_result';
+export { AI_EXTRACTION_AUDIT_ENTITY, AI_EXTRACTION_RESULT_AUDIT_ENTITY };
 
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 
@@ -79,10 +92,6 @@ export function isValidIsoDate(value: string): boolean {
 }
 
 export { todayInTimeZone };
-
-function startOfUtcDay(now: Date = new Date()): Date {
-  return new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()));
-}
 
 const personSelect = { id: true, firstName: true, lastName: true } as const;
 type Person = { id: string; firstName: string; lastName: string };
@@ -486,77 +495,183 @@ const EXTRACTION_HTTP: Record<ExtractionErrorCode, { status: number; message: st
   AI_BUSY:        { status: 503, message: 'AI extraction is busy; try again shortly' },
   AI_NO_DRAFT:    { status: 422, message: 'AI could not produce a draft from these notes' },
   AI_ERROR:       { status: 502, message: 'AI extraction failed' },
+  AI_PAUSED:      { status: 503, message: 'AI drafting is paused. Fill in the report yourself.' },
 };
 
+const aiPaused = () => new DailyReportError(503, 'AI_PAUSED', EXTRACTION_HTTP.AI_PAUSED.message);
+
 /**
- * Atomically claims one of today's AI extractions for the company before the
- * model is called. A per-company advisory lock serialises the count + insert,
- * so concurrent requests cannot all pass the check; the lock is released at
- * commit, before the (slow) model call. The reservation row is what the cap
- * counts; the outcome is written separately as a result row.
+ * AI drafting must be available to the company (ai-drafting.ts). Checked
+ * before anything is written: no slot is used, no audit row is written and
+ * the report is not marked failed.
  */
-async function reserveExtractionSlot(actor: RequestUser, reportId: string): Promise<void> {
+async function assertAiDraftingAvailable(companyId: string): Promise<void> {
+  const status = await aiDraftingStatus(companyId);
+  if (status.available) return;
+  if (status.reason === 'paused') throw aiPaused();
+  throw new DailyReportError(503, 'AI_DISABLED', EXTRACTION_HTTP.AI_DISABLED.message, { reason: status.reason });
+}
+
+/**
+ * Atomically claims one AI extraction for the company before the model is
+ * called. A per-company advisory lock serialises the counts + insert, so
+ * concurrent requests cannot all pass the checks; the lock is released at
+ * commit, before the (slow) model call. The reservation row is what the caps
+ * count (per UTC day and per UTC month); the outcome is written separately as
+ * a result row. The platform's monthly budget is re-checked here from the
+ * database. Nothing is written when a check fails.
+ */
+async function reserveExtractionSlot(actor: RequestUser, reportId: string, now: Date = new Date()): Promise<void> {
   await prisma.$transaction(async (tx) => {
     await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`daily-report-ai-cap:${actor.companyId}`}::text, 0))`;
-    const used = await tx.auditLog.count({
-      where: {
-        companyId: actor.companyId,
-        entityType: AI_EXTRACTION_AUDIT_ENTITY,
-        createdAt: { gte: startOfUtcDay() },
-      },
+    const attempts = (since: Date) => tx.auditLog.count({
+      where: { companyId: actor.companyId, entityType: AI_EXTRACTION_AUDIT_ENTITY, createdAt: { gte: since } },
     });
-    if (used >= env.DAILY_REPORT_AI_DAILY_CAP_PER_COMPANY) {
-      throw new DailyReportError(429, 'AI_CAP_REACHED', 'Daily AI extraction limit reached for your company');
+    if (await attempts(startOfUtcDay(now)) >= env.DAILY_REPORT_AI_DAILY_CAP_PER_COMPANY) {
+      throw new DailyReportError(429, 'AI_CAP_REACHED', "Today's AI drafting limit for your company has been reached.", {
+        resetsAt: startOfNextUtcDay(now).toISOString(),
+      });
     }
+    if (await attempts(startOfUtcMonth(now)) >= env.DAILY_REPORT_AI_MONTHLY_CAP_PER_COMPANY) {
+      throw new DailyReportError(429, 'AI_MONTHLY_CAP_REACHED', "This month's AI drafting limit for your company has been reached.", {
+        resetsAt: startOfNextUtcMonth(now).toISOString(),
+      });
+    }
+    const budget = env.DAILY_REPORT_AI_MONTHLY_BUDGET_USD;
+    if (budget !== null && budgetReached(await monthToDateSpendUsd(tx, now), budget)) throw aiPaused();
     await audit(actor, 'create', AI_EXTRACTION_AUDIT_ENTITY, reportId, { status: 'started' }, tx);
   });
 }
 
-export async function extractDraft(
-  deps: DailyReportDeps, actor: RequestUser, projectId: string, siteId: string, reportId: string,
-) {
+/** Token counts kept on the report (aiUsage): no cost figures. */
+function storedUsage(usage: ExtractionUsage): Record<string, unknown> {
+  return {
+    inputTokens:              usage.inputTokens,
+    outputTokens:             usage.outputTokens,
+    cacheReadInputTokens:     usage.cacheReadInputTokens,
+    cacheCreationInputTokens: usage.cacheCreationInputTokens,
+    latencyMs:                usage.latencyMs,
+    stopReason:               usage.stopReason,
+    requestId:                usage.requestId,
+    fallbackUsed:             usage.fallbackUsed ?? false,
+  };
+}
+
+/** Usage and estimated cost on the result audit row (operator records; never sent to clients). */
+function auditedUsage(usage: ExtractionUsage | undefined): Record<string, unknown> {
+  if (!usage) return { estimatedCostUsd: 0 };
+  return {
+    usage:            storedUsage(usage),
+    attempts:         (usage.attempts ?? []).map((a) => ({ ...a })),
+    inferenceGeo:     usage.inferenceGeo ?? null,
+    estimatedCostUsd: usage.estimatedCostUsd ?? 0,
+    costBasis:        usage.costBasis ?? 'reported',
+  };
+}
+
+const HEALTH_NOTES_MESSAGE =
+  'These notes mention an injury or health, so they were not sent for AI drafting. Remove those details, or write this report yourself.';
+
+const PREVIEW_CHANGED_MESSAGE = 'The text to send has changed. Check it again before sending.';
+
+/**
+ * Exactly what AI drafting would send for this report, and the checks that
+ * come before any slot or provider call: the report is a draft, AI drafting
+ * is available to the company, there are notes, and (while
+ * SENSITIVE_DATA_FIELDS is disabled) the notes as they would be sent mention
+ * no injury or health. Writes nothing. Shared by the preview and the send, so
+ * both see the same text.
+ */
+async function prepareAiRequest(
+  actor: RequestUser, projectId: string, siteId: string, reportId: string,
+): Promise<{ report: DailyReport; minimised: MinimisedForAi; collectIncidents: boolean }> {
   const report = await loadReport(actor, projectId, siteId, reportId);
   assertDraft(report);
+  await assertAiDraftingAvailable(actor.companyId);
   if (report.rawInput.trim() === '') throw validationError('Save some site notes before running extraction');
 
-  await reserveExtractionSlot(actor, report.id);
-
-  const [project, site, company] = await Promise.all([
+  const [project, site, company, records] = await Promise.all([
     prisma.project.findUniqueOrThrow({ where: { id: projectId }, select: { name: true } }),
     prisma.jobSite.findUniqueOrThrow({ where: { id: siteId }, select: { name: true } }),
     prisma.company.findUniqueOrThrow({ where: { id: actor.companyId }, select: { timezone: true } }),
+    loadCompanyRecordsForAi(actor.companyId),
   ]);
+  const minimised = minimiseForAi(
+    { rawInput: report.rawInput, reportDate: isoDate(report.reportDate), timezone: company.timezone },
+    records,
+  );
+
+  // A second line after the removals: notes about injuries or health are not
+  // sent, and the model is not asked for incidents. The project and site
+  // names are used here only, so "Lakeside Clinic" does not count; they are
+  // never sent.
+  const collectIncidents = sensitiveFieldsEnabled();
+  const terms = healthTermsBlockingAi(minimised.payload.notes, [project.name, site.name], collectIncidents);
+  if (terms.length > 0) throw new DailyReportError(422, 'AI_SENSITIVE_NOTES', HEALTH_NOTES_MESSAGE, { terms });
+
+  return { report, minimised, collectIncidents };
+}
+
+/**
+ * The text AI drafting would send, for the user to check before sending:
+ * the notes as sent, the report date, the time zone, how many items of each
+ * kind were taken out (counts only) and the hash to send it with. No slot is
+ * used, nothing is written and no provider is called.
+ */
+export async function previewExtraction(actor: RequestUser, projectId: string, siteId: string, reportId: string) {
+  const { report, minimised } = await prepareAiRequest(actor, projectId, siteId, reportId);
+  return {
+    notes:       minimised.payload.notes,
+    reportDate:  minimised.payload.reportDate,
+    timezone:    minimised.payload.timezone,
+    removed:     { ...minimised.removed },
+    previewHash: previewHashOf(report.id, minimised.payload),
+  };
+}
+
+export async function extractDraft(
+  deps: DailyReportDeps, actor: RequestUser, projectId: string, siteId: string, reportId: string, previewHash: string,
+) {
+  const { report, minimised, collectIncidents } = await prepareAiRequest(actor, projectId, siteId, reportId);
+  // Only the text the user reviewed is sent: refused, with nothing written, if it changed since.
+  if (previewHashOf(report.id, minimised.payload) !== previewHash) {
+    throw new DailyReportError(409, 'AI_PREVIEW_CHANGED', PREVIEW_CHANGED_MESSAGE);
+  }
+
+  await reserveExtractionSlot(actor, report.id);
 
   let code: ExtractionErrorCode | null = null;
+  let failedUsage: ExtractionUsage | undefined;
   let result: Awaited<ReturnType<ReportExtractor['extract']>> | null = null;
   try {
-    result = await deps.extractor.extract({
-      rawInput: report.rawInput,
-      context: {
-        projectName: project.name,
-        siteName:    site.name,
-        reportDate:  isoDate(report.reportDate),
-        timezone:    company.timezone,
-      },
-    });
-    // Defence in depth: never store a draft that does not match the schema.
-    const parsed = DailyReportDraftV1.safeParse(result.draft);
-    if (!parsed.success) code = 'AI_ERROR';
-    else result = { ...result, draft: draftToStore(parsed.data) };
+    result = await deps.extractor.extract(extractionInputFrom(minimised.payload, collectIncidents));
+    // Names go back in before the draft is checked, stored or shown. Defence
+    // in depth: never store a draft that does not match the schema.
+    const parsed = DailyReportDraftV1.safeParse(minimised.restore(result.draft));
+    if (!parsed.success) {
+      code = 'AI_ERROR';
+      failedUsage = result.usage;
+    } else {
+      result = { ...result, draft: draftToStore(parsed.data) };
+    }
   } catch (err) {
     code = err instanceof ExtractionError ? err.code : 'AI_ERROR';
+    failedUsage = err instanceof ExtractionError ? err.usage : undefined;
   }
 
   if (code !== null || result === null) {
     const failCode: ExtractionErrorCode = code ?? 'AI_ERROR';
+    if (failCode === 'AI_PAUSED') await reportProviderPaused();
     // rawInput and content are left untouched.
     await prisma.dailyReport.updateMany({
       where: { id: report.id, status: 'draft' },
       data:  { extractionStatus: 'failed', extractionError: failCode },
     });
     await audit(actor, 'create', AI_EXTRACTION_RESULT_AUDIT_ENTITY, report.id, {
-      status: 'failed', errorCode: failCode,
+      status: 'failed', errorCode: failCode, ...auditedUsage(failedUsage),
     });
+    forgetCachedSpend();
+    if ((failedUsage?.estimatedCostUsd ?? 0) > 0) await checkBudgetAlerts();
     const http = EXTRACTION_HTTP[failCode];
     throw new DailyReportError(http.status, failCode, http.message);
   }
@@ -568,7 +683,7 @@ export async function extractDraft(
       aiDraft: { draft: result.draft, unsupportedNumbers: result.unsupportedNumbers } as unknown as Prisma.InputJsonValue,
       aiModel:          result.model,
       aiPromptVersion:  result.promptVersion,
-      aiUsage:          { ...result.usage } as Prisma.InputJsonValue,
+      aiUsage:          storedUsage(result.usage) as Prisma.InputJsonValue,
       extractionStatus: 'succeeded',
       extractionError:  null,
     },
@@ -577,9 +692,12 @@ export async function extractDraft(
     status:  count === 0 ? 'discarded' : 'succeeded',
     model:   result.model,
     promptVersion: result.promptVersion,
-    usage:   { ...result.usage },
+    ...auditedUsage(result.usage),
     unsupportedNumberCount: result.unsupportedNumbers.length,
+    removed: { ...minimised.removed }, // counts only: never the names or the mapping
   });
+  forgetCachedSpend();
+  if ((result.usage.estimatedCostUsd ?? 0) > 0) await checkBudgetAlerts();
   if (count === 0) throw reportFinal(report.id); // finalised while the model was running
 
   return buildReportDto(deps, actor, report.id);

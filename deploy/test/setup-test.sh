@@ -279,6 +279,20 @@ sums > sums2
 diff sums1 sums2 || bad "a refused second run changed a file"
 pass "a second run without --force refuses and changes nothing"
 
+# ── AI drafting switched on with deploy/ai/ (as root, on the real files) ─────
+# A throwaway value in the form of an API key: never sent anywhere.
+AI_KEY="sk-ant-api03-$(openssl rand -hex 48)"
+AI_COMPANY=0f8fad5b-d9cb-469f-a165-70867728950e
+printf 'ANTHROPIC_API_KEY=%s\n' "$AI_KEY" | sudo tee -a "$API" > /dev/null
+sudo "$SOURCE/deploy/ai/ai-switch.sh" on --budget-usd 20 --companies "$AI_COMPANY" --alert-email "ops@$DOMAIN" > out-ai 2>&1 \
+  || { cat out-ai; bad "ai-switch.sh on, as root on the set-up server"; }
+equals "ai-switch.sh on leaves api.env at 640 root:deploy" "$(mode "$API")" "640 root:deploy"
+equals "ai-switch.sh on: provider" "$(value "$API" DAILY_REPORT_AI_PROVIDER)" anthropic
+no_secrets out-ai "$AI_KEY"
+sudo "$SOURCE/deploy/ai/ai-switch.sh" status > out-ai 2>&1 || { cat out-ai; bad "ai-switch.sh status"; }
+grep -q 'ANTHROPIC_API_KEY *set (never shown)' out-ai || { cat out-ai; bad "ai-switch.sh status: the key"; }
+no_secrets out-ai "$AI_KEY"
+
 # ── --force: copies first, new passwords; pg_read_all_data where it can be granted
 psql_ -c 'GRANT pg_read_all_data TO doadmin WITH ADMIN OPTION'
 { printf '%s\n' "$DOMAIN" "ops@$DOMAIN" "$DB_HOST" "$DOADMIN_PASSWORD" paste; cat pgtls/ca.crt
@@ -311,7 +325,19 @@ same "a pasted CA certificate" "$(sudo cat /etc/constructos/certs/db-ca.crt)" "$
 equals "the key can be shown again on request" "$(grep -c -- '-----BEGIN OPENSSH PRIVATE KEY-----' out3)" 2
 equals "still one GitHub deploy key" "$(sudo grep -c 'command="/opt/constructos/repo/deploy/remote.sh"' /home/deploy/.ssh/authorized_keys)" 1
 no_secrets out3 "$DOADMIN_PASSWORD" "$RESEND" "$R2_ID" "$R2_SECRET" "$R2_RO_ID" "$R2_RO_SECRET" "$B2_ID" "$B2_KEY" "$COS_PW2" "$BACKUP_PW2" \
-  "$(value "$API" JWT_SECRET)" "$(value "$API" JWT_REFRESH_SECRET)"
+  "$(value "$API" JWT_SECRET)" "$(value "$API" JWT_REFRESH_SECRET)" "$AI_KEY"
+
+# ── --force keeps the AI drafting lines; ai-switch.sh off ────────────────────
+grep -q 'kept from the earlier api.env: DAILY_REPORT_AI_PROVIDER' out3 || { show out3; bad "--force does not report the AI lines it kept"; }
+equals "--force keeps DAILY_REPORT_AI_PROVIDER" "$(value "$API" DAILY_REPORT_AI_PROVIDER)" anthropic
+equals "--force keeps one DAILY_REPORT_AI_PROVIDER line" "$(sudo grep -c '^DAILY_REPORT_AI_PROVIDER=' "$API")" 1
+equals "--force keeps the AI monthly budget" "$(value "$API" DAILY_REPORT_AI_MONTHLY_BUDGET_USD)" 20
+equals "--force keeps the AI company allowlist" "$(value "$API" DAILY_REPORT_AI_COMPANY_ALLOWLIST)" "$AI_COMPANY"
+equals "--force keeps the AI alert address" "$(value "$API" DAILY_REPORT_AI_ALERT_EMAIL)" "ops@$DOMAIN"
+same "--force keeps the API key" "$(value "$API" ANTHROPIC_API_KEY)" "$AI_KEY"
+sudo "$SOURCE/deploy/ai/ai-switch.sh" off > out-ai 2>&1 || { cat out-ai; bad "ai-switch.sh off"; }
+equals "ai-switch.sh off" "$(value "$API" DAILY_REPORT_AI_PROVIDER)" disabled
+equals "ai-switch.sh off leaves api.env at 640 root:deploy" "$(mode "$API")" "640 root:deploy"
 
 echo
 echo "The wizard's output in the first run (throwaway values, deploy key removed):"

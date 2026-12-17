@@ -11,6 +11,7 @@ import { FakeReportExtractor } from '../src/services/daily-report/extractor/fake
 import { SECTION_KEYS } from '../src/services/daily-report/content.schema';
 import { prisma } from '../src/utils/prisma';
 import { env } from '../src/utils/env';
+import { resetAiDraftingState } from '../src/services/daily-report/ai-drafting';
 import { MemoryStorageDriver } from '../src/services/storage/memory';
 import { RenderDailyReportPdf } from '../src/services/daily-report/pdf/types';
 import {
@@ -22,6 +23,7 @@ import {
   createTestDelivery, createTestInvoice, createTestLabourEntry, createTestLineItem, createTestProject,
   createTestSite, createTestUser, createTestWorker, TestUser,
 } from './helpers/fixtures';
+import { previewThenExtract } from './helpers/ai-extract';
 
 // ─── Fake extractor ───────────────────────────────────────────────────────────
 
@@ -90,6 +92,7 @@ afterAll(async () => {
 
 beforeEach(async () => {
   await clearDatabase();
+  resetAiDraftingState();
   mode = 'ok';
   calls.length = 0;
 });
@@ -120,8 +123,8 @@ async function setup(slug = 'drx') {
 
 type Ctx = Awaited<ReturnType<typeof setup>>;
 
-const extract = (ctx: Ctx, user: TestUser = ctx.sup) =>
-  app.inject({ method: 'POST', url: `${ctx.reportUrl}/extract`, headers: auth(user), payload: {} });
+/** Preview, then send with its hash, as the web app does. */
+const extract = (ctx: Ctx, user: TestUser = ctx.sup) => previewThenExtract(app, ctx.reportUrl, auth(user));
 
 async function seedOperationalRows(ctx: Ctx) {
   const worker = await createTestWorker(ctx.company.id);
@@ -173,7 +176,8 @@ describe('POST /:reportId/extract — success', () => {
     expect(rowAfter.rawInput).toBe(RAW);
     expect(rowAfter.status).toBe('draft');
     expect(rowAfter.aiPromptVersion).toBe('dsr-v1-test');
-    expect(rowAfter.aiUsage).toEqual(USAGE);
+    // Token counts only: no cost figures on the report.
+    expect(rowAfter.aiUsage).toEqual({ ...USAGE, fallbackUsed: false });
     // Only ai*/extraction* columns (and updatedAt) changed.
     const changed = (Object.keys(rowAfter) as Array<keyof typeof rowAfter>)
       .filter((k) => JSON.stringify(rowAfter[k]) !== JSON.stringify(rowBefore[k])).sort();
@@ -181,15 +185,21 @@ describe('POST /:reportId/extract — success', () => {
 
     expect(await operationalCounts()).toEqual(before);
 
+    // Only the allowed fields: the notes as sent, the report date and the time zone.
     expect(calls).toEqual([{
       rawInput: RAW,
-      context: { projectName: 'Lakeside Clinic', siteName: 'Main Block', reportDate: '2026-04-07', timezone: 'Africa/Nairobi' },
+      context: { reportDate: '2026-04-07', timezone: 'Africa/Nairobi' },
+      collectIncidents: true,
     }]);
 
     const audits = await extractionAudits(ctx.company.id);
     expect(audits).toHaveLength(1);
     expect(audits[0]).toMatchObject({ entityId: ctx.report.id, userId: ctx.sup.id });
-    expect(audits[0].changesAfter).toMatchObject({ status: 'succeeded', model: 'fake-model-1', usage: USAGE, unsupportedNumberCount: 1 });
+    expect(audits[0].changesAfter).toMatchObject({
+      status: 'succeeded', model: 'fake-model-1', usage: { ...USAGE, fallbackUsed: false }, unsupportedNumberCount: 1,
+      estimatedCostUsd: 0, costBasis: 'reported',
+      removed: { names: 0, email: 0, phone: 0, pin: 0, idNumber: 0, account: 0, paymentRef: 0 },
+    });
     const reservations = await extractionReservations(ctx.company.id);
     expect(reservations).toHaveLength(1);
     expect(reservations[0].changesAfter).toEqual({ status: 'started' });
@@ -259,7 +269,7 @@ describe('POST /:reportId/extract — success', () => {
 
 describe('POST /:reportId/extract — failure', () => {
   it.each([
-    ['AI_DISABLED', 503], ['AI_UNAVAILABLE', 503], ['AI_BUSY', 503], ['AI_NO_DRAFT', 422], ['AI_ERROR', 502],
+    ['AI_DISABLED', 503], ['AI_UNAVAILABLE', 503], ['AI_BUSY', 503], ['AI_NO_DRAFT', 422], ['AI_ERROR', 502], ['AI_PAUSED', 503],
   ] as Array<[ExtractionErrorCode, number]>)('%s → %d, keeps rawInput and content, records the code', async (code, status) => {
     const ctx = await setup();
     const before = await prisma.dailyReport.findUniqueOrThrow({ where: { id: ctx.report.id } });
@@ -274,7 +284,7 @@ describe('POST /:reportId/extract — failure', () => {
 
     const audits = await extractionAudits(ctx.company.id);
     expect(audits).toHaveLength(1);
-    expect(audits[0].changesAfter).toEqual({ status: 'failed', errorCode: code });
+    expect(audits[0].changesAfter).toEqual({ status: 'failed', errorCode: code, estimatedCostUsd: 0 });
 
     const get = (await app.inject({ method: 'GET', url: ctx.reportUrl, headers: auth(ctx.sup) })).json().report;
     expect(get).toMatchObject({ rawInput: RAW, extractionStatus: 'failed', extractionError: code });

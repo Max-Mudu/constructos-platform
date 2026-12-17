@@ -62,6 +62,11 @@ const reopenSchema = z.object({
   expectedUpdatedAt,
 }).strict();
 
+// The hash from POST /:reportId/extract/preview: what the user reviewed before sending.
+const extractSchema = z.object({
+  previewHash: z.string().regex(/^[0-9a-f]{64}$/, 'Review the text to send first'),
+}).strict();
+
 const pdfQuerySchema = z.object({
   revision: z.coerce.number().int().min(0).optional(),
 });
@@ -129,14 +134,30 @@ export async function dailyReportRoutes(fastify: FastifyInstance): Promise<void>
     } catch (err) { return sendDailyReportError(err, reply); }
   });
 
-  // 5. POST /:reportId/extract — AI draft from saved rawInput; writes only ai* fields
+  // 5a. POST /:reportId/extract/preview — exactly what AI drafting would send.
+  // Writes nothing, uses no daily or monthly slot and calls no provider.
+  fastify.post(
+    '/:reportId/extract/preview',
+    { ...EDIT, config: { rateLimit: { max: 20, timeWindow: '1 minute' } } },
+    async (request, reply) => {
+      try {
+        const { projectId, siteId, reportId } = params(request);
+        const preview = await service.previewExtraction(request.user, projectId, siteId, reportId);
+        return reply.header('cache-control', 'no-store').send({ preview });
+      } catch (err) { return sendDailyReportError(err, reply); }
+    },
+  );
+
+  // 5. POST /:reportId/extract — AI draft from saved rawInput; writes only ai* fields.
+  // Body { previewHash }: sent only if the text to send still matches the preview.
   fastify.post(
     '/:reportId/extract',
     { ...EDIT, config: { rateLimit: { max: 6, timeWindow: '1 minute' } } },
     async (request, reply) => {
       try {
         const { projectId, siteId, reportId } = params(request);
-        const report = await service.extractDraft(deps(), request.user, projectId, siteId, reportId);
+        const { previewHash } = parse(extractSchema, request.body);
+        const report = await service.extractDraft(deps(), request.user, projectId, siteId, reportId, previewHash);
         return reply.send({ report });
       } catch (err) { return sendDailyReportError(err, reply); }
     },

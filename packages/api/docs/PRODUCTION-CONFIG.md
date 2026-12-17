@@ -88,11 +88,15 @@ The storage driver backs the Daily Report photos and PDFs. With `STORAGE_DRIVER=
 
 | Variable | Required? | Default | Production guidance |
 |---|---|---|---|
-| `DAILY_REPORT_AI_PROVIDER` | Optional | `disabled` (`fake` under test) | `disabled` or `anthropic`. `fake` is refused in production. Enable `anthropic` only after the data-processing approval for sending site notes to the provider. |
-| `ANTHROPIC_API_KEY` | With `anthropic` | none | Read by the Anthropic SDK itself. Use a workspace key with a spend limit. |
+| `DAILY_REPORT_AI_PROVIDER` | Optional | `disabled` (`fake` under test) | `disabled` or `anthropic`. `fake` is refused in production. `anthropic` only by the owner's decision, set with `deploy/ai/ai-switch.sh`: [docs/AI-ACTIVATION.md](../../../docs/AI-ACTIVATION.md). |
+| `ANTHROPIC_API_KEY` | With `anthropic` | none | Read by the Anthropic SDK itself. A key from a dedicated Console workspace with a monthly spend limit, written with `deploy/ai/set-key.sh`. Without it AI drafting is unavailable (start-up warning). |
+| `DAILY_REPORT_AI_COMPANY_ALLOWLIST` | With `anthropic` | empty: no company | Comma-separated company ids that may use AI drafting. |
+| `DAILY_REPORT_AI_MONTHLY_BUDGET_USD` | With `anthropic` | none | US dollars. When the estimated cost of the current UTC month reaches it, AI drafting pauses for every company. Without it AI drafting is unavailable. |
+| `DAILY_REPORT_AI_ALERT_EMAIL` | Optional | none | Receives the 50, 80 and 100 % budget alerts and the provider spend-limit alert; without it (or without SMTP) they are only logged. |
 | `DAILY_REPORT_AI_MODEL` | Optional | `claude-sonnet-5-5` | Leave the default unless told otherwise. |
 | `DAILY_REPORT_AI_TIMEOUT_MS` | Optional | `45000` | A positive integer. |
-| `DAILY_REPORT_AI_DAILY_CAP_PER_COMPANY` | Optional | `200` | A positive integer: extraction runs per company per day. |
+| `DAILY_REPORT_AI_DAILY_CAP_PER_COMPANY` | Optional | `25` | A positive integer: drafts per company per UTC day. |
+| `DAILY_REPORT_AI_MONTHLY_CAP_PER_COMPANY` | Optional | `300` | A positive integer: drafts per company per UTC month. |
 | `DAILY_REPORT_AI_FAKE_DRAFT_FILE` | Never in production | empty | Local demos only (fake provider). |
 
 ### Data minimisation
@@ -184,7 +188,8 @@ Any provider with SMTP submission works. Verify your sending domain (SPF and DKI
 | `POST /api/v1/auth/forgot-password` | 5 per 15 minutes | Client address |
 | `POST /api/v1/companies/me/users/:id/setup-link` | 10 per 15 minutes | Client address |
 | `POST .../daily-reports/:id/extract` | 6 per minute | Client address |
-| Daily Report AI extraction | `DAILY_REPORT_AI_DAILY_CAP_PER_COMPANY` (default 200) per day | Company (counted in the database) |
+| `POST .../daily-reports/:id/extract/preview` | 20 per minute | Client address |
+| Daily Report AI extraction | `DAILY_REPORT_AI_DAILY_CAP_PER_COMPANY` (default 25) per UTC day and `DAILY_REPORT_AI_MONTHLY_CAP_PER_COMPANY` (default 300) per UTC month; the preview uses none | Company (counted in the database) |
 | Failed sign-ins | 10 in a row lock the account for 15 minutes | Account (stored in the database) |
 
 A request over a limit gets `429 Too Many Requests`. The request limits are switched off only under `NODE_ENV=test`.
@@ -238,7 +243,7 @@ Set the API service to **one replica** and check it after every settings change 
   - either `STORAGE_DRIVER=s3` with a private bucket and a bucket-scoped key,
   - or a persistent volume with `ALLOW_LOCAL_STORAGE_IN_PRODUCTION=true` and `FILE_URL_SECRET`.
 - [ ] `ALLOW_PUBLIC_REGISTRATION`, `SSE_ENABLED` and `CI` are unset.
-- [ ] `DAILY_REPORT_AI_PROVIDER` is `disabled`, or `anthropic` with approval and a spend-limited key.
+- [ ] `DAILY_REPORT_AI_PROVIDER` is `disabled`, unless the owner has decided to switch AI drafting on ([docs/AI-ACTIVATION.md](../../../docs/AI-ACTIVATION.md)).
 - [ ] `SENSITIVE_DATA_FIELDS` is `disabled` (or unset), unless the owner approved `enabled`.
 - [ ] The boot log shows no `[WARN]` lines.
 
@@ -271,11 +276,11 @@ Work through this in order for each Railway environment (QA first, then producti
 | `S3_BUCKET` | The private bucket for this environment | |
 | `S3_REGION` | `auto` | |
 | `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY` | A token scoped to that one bucket (Object Read & Write) | Any missing `S3_*` variable is named in the error when the storage routes are first used. |
-| `DAILY_REPORT_AI_PROVIDER` | `disabled`, or `anthropic` after approval | |
-| `ANTHROPIC_API_KEY` | Only with `anthropic`: a spend-limited workspace key | |
+| `DAILY_REPORT_AI_PROVIDER` | `disabled`; `anthropic` only by the owner's decision | [docs/AI-ACTIVATION.md](../../../docs/AI-ACTIVATION.md) |
+| `ANTHROPIC_API_KEY` | Only with `anthropic`: a key from a dedicated workspace with a monthly spend limit | |
 | `SENSITIVE_DATA_FIELDS` | `disabled`, or `enabled` after owner approval | With `disabled`, the worker form has no Emergency Contact card and the daily report has no "Add incident". |
 
-Optional, with sensible defaults: `SITE_SCOPE_STRICT` (on in production; leave it unset), `JWT_EXPIRES_IN` (`15m`), `DAILY_REPORT_AI_MODEL`, `DAILY_REPORT_AI_TIMEOUT_MS`, `DAILY_REPORT_AI_DAILY_CAP_PER_COMPANY`.
+Optional, with sensible defaults: `SITE_SCOPE_STRICT` (on in production; leave it unset), `JWT_EXPIRES_IN` (`15m`), `DAILY_REPORT_AI_MODEL`, `DAILY_REPORT_AI_TIMEOUT_MS`, `DAILY_REPORT_AI_DAILY_CAP_PER_COMPANY`, `DAILY_REPORT_AI_MONTHLY_CAP_PER_COMPANY`.
 
 Storage details, costs and the move from local disk are in [STORAGE-R2.md](STORAGE-R2.md).
 

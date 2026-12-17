@@ -3,9 +3,10 @@
  * records the request and returns canned responses or throws real SDK error
  * classes. No database. All data synthetic.
  */
-import {
+import Anthropic, {
   APIConnectionError,
   APIConnectionTimeoutError,
+  APIError,
   APIUserAbortError,
   BadRequestError,
   InternalServerError,
@@ -16,16 +17,19 @@ import { env } from '../src/utils/env';
 import {
   AnthropicMessagesClient,
   AnthropicReportExtractor,
+  DEFAULT_EXTRACTION_MODEL,
   ExtractorLogger,
   SERVER_SIDE_FALLBACK_BETA,
 } from '../src/services/daily-report/extractor/anthropic';
-import { DAILY_REPORT_DRAFT_JSON_SCHEMA } from '../src/services/daily-report/extractor/draft-json-schema';
-import { PROMPT_VERSION, SYSTEM_PROMPT } from '../src/services/daily-report/extractor/prompt';
+import {
+  DAILY_REPORT_DRAFT_JSON_SCHEMA, DAILY_REPORT_DRAFT_JSON_SCHEMA_NO_INCIDENTS,
+} from '../src/services/daily-report/extractor/draft-json-schema';
+import {
+  PROMPT_VERSION, PROMPT_VERSION_NO_INCIDENTS, SYSTEM_PROMPT, SYSTEM_PROMPT_NO_INCIDENTS,
+} from '../src/services/daily-report/extractor/prompt';
 import { ExtractionContext, ExtractionError } from '../src/services/daily-report/extractor/types';
 
 const CONTEXT: ExtractionContext = {
-  projectName: 'Syokimau Flats (synthetic)',
-  siteName: 'Phase 1',
   reportDate: '2026-11-04',
   timezone: 'Africa/Nairobi',
 };
@@ -106,7 +110,8 @@ describe('AnthropicReportExtractor request shape', () => {
     expect(messages).toHaveLength(1);
     expect(messages[messages.length - 1]!['role']).toBe('user');
     expect(messages[0]!['content']).toContain(`<site_notes>\n${NOTES}\n</site_notes>`);
-    expect(messages[0]!['content']).toContain('<report_context>\nProject: Syokimau Flats (synthetic)');
+    expect(messages[0]!['content']).toContain('<report_context>\nReport date: 2026-11-04\nTimezone: Africa/Nairobi\n</report_context>');
+    expect(messages[0]!['content']).not.toMatch(/Project:|Site:/);
 
     for (const key of ['temperature', 'top_p', 'top_k', 'thinking', 'stream', 'tools', 'tool_choice']) {
       expect(body).not.toHaveProperty(key);
@@ -118,27 +123,37 @@ describe('AnthropicReportExtractor request shape', () => {
     expect(options['signal']).toBeInstanceOf(AbortSignal);
   });
 
-  it('takes the model from the option, else from env.DAILY_REPORT_AI_MODEL', async () => {
+  it('takes the model from the option, else the default model (the same as the env default)', async () => {
     const withOption = make(response(), { model: 'claude-opus-5-5' });
     await run(withOption.extractor);
     expect((withOption.create.mock.calls[0]![0] as AnyResponse)['model']).toBe('claude-opus-5-5');
 
-    const saved = env.DAILY_REPORT_AI_MODEL;
-    env.DAILY_REPORT_AI_MODEL = 'claude-haiku-5-5';
-    try {
-      const { client, create } = stubClient(response());
-      const fromEnv = new AnthropicReportExtractor({ client, logger: () => {} });
-      expect(fromEnv.model).toBe('claude-haiku-5-5');
-      await run(fromEnv);
-      expect((create.mock.calls[0]![0] as AnyResponse)['model']).toBe('claude-haiku-5-5');
-      const options = create.mock.calls[0]![1] as AnyResponse;
-      expect(options['signal']).toBeInstanceOf(AbortSignal);
-      // env timeout per attempt, clamped to the remaining overall budget (80 s default).
-      expect(options['timeout']).toBeLessThanOrEqual(Math.min(env.DAILY_REPORT_AI_TIMEOUT_MS, 80_000));
-      expect(options['timeout']).toBeGreaterThan(Math.min(env.DAILY_REPORT_AI_TIMEOUT_MS, 80_000) - 5_000);
-    } finally {
-      env.DAILY_REPORT_AI_MODEL = saved;
-    }
+    expect(DEFAULT_EXTRACTION_MODEL).toBe('claude-sonnet-5-5');
+    expect(env.DAILY_REPORT_AI_MODEL).toBe(DEFAULT_EXTRACTION_MODEL);
+    const { client, create } = stubClient(response());
+    const byDefault = new AnthropicReportExtractor({ client, logger: () => {} });
+    expect(byDefault.model).toBe(DEFAULT_EXTRACTION_MODEL);
+    await run(byDefault);
+    expect((create.mock.calls[0]![0] as AnyResponse)['model']).toBe(DEFAULT_EXTRACTION_MODEL);
+    const options = create.mock.calls[0]![1] as AnyResponse;
+    expect(options['signal']).toBeInstanceOf(AbortSignal);
+    // 45 s per attempt by default, clamped to the remaining overall budget (80 s default).
+    expect(options['timeout']).toBeLessThanOrEqual(45_000);
+    expect(options['timeout']).toBeGreaterThan(40_000);
+  });
+
+  it('without incidents: the no-incidents prompt and schema, and its prompt version', async () => {
+    const { extractor, create } = make(response());
+    const result = await extractor.extract({ rawInput: NOTES, context: CONTEXT, collectIncidents: false });
+    const body = create.mock.calls[0]![0] as AnyResponse;
+    expect(body['system']).toEqual([{ type: 'text', text: SYSTEM_PROMPT_NO_INCIDENTS, cache_control: { type: 'ephemeral' } }]);
+    expect(body['output_config'].format.schema).toBe(DAILY_REPORT_DRAFT_JSON_SCHEMA_NO_INCIDENTS);
+    expect(result.promptVersion).toBe(PROMPT_VERSION_NO_INCIDENTS);
+    expect(JSON.stringify(body['output_config'].format.schema)).not.toContain('"incidents"');
+    expect(SYSTEM_PROMPT_NO_INCIDENTS).not.toContain('Add each incident');
+    expect(SYSTEM_PROMPT).toContain('Add each incident');
+    expect(PROMPT_VERSION).toBe('dsr-extract-v4');
+    expect(PROMPT_VERSION_NO_INCIDENTS).toBe('dsr-extract-v4-no-incidents');
   });
 
   it('omits fallbacks and the beta header when serverSideFallback is false, and effort when null', async () => {
@@ -180,6 +195,44 @@ describe('AnthropicReportExtractor success', () => {
     });
     expect(result.usage.latencyMs).toBeGreaterThanOrEqual(0);
     expect(logs).toEqual([]);
+  });
+
+  it('records the estimated cost of the response (no iterations: the answering model)', async () => {
+    const { extractor } = make(response());
+    const result = await run(extractor);
+    // Sonnet 5.5: 1500 input × $2 + 600 output × $10 + 1200 cache reads × $0.10, per million tokens.
+    expect(result.usage.estimatedCostUsd).toBeCloseTo(0.00912, 6);
+    expect(result.usage.costBasis).toBe('reported');
+    expect(result.usage.fallbackUsed).toBe(false);
+    expect(result.usage.attempts).toEqual([expect.objectContaining({ type: 'response', model: 'claude-sonnet-5-5', priceKnown: true })]);
+  });
+
+  it('counts every attempt of a server-side fallback from usage.iterations', async () => {
+    const { extractor } = make(response({
+      model: 'claude-opus-5-5',
+      content: [
+        { type: 'text', text: '{"weather": {"cond' },
+        { type: 'fallback', from: { model: 'claude-sonnet-5-5' }, to: { model: 'claude-opus-5-5' } },
+        { type: 'text', text: JSON.stringify(DRAFT) },
+      ],
+      // Top-level usage describes only the answering attempt.
+      usage: {
+        input_tokens: 2000, output_tokens: 800, cache_read_input_tokens: 0, cache_creation_input_tokens: 0,
+        iterations: [
+          { type: 'message', model: null, input_tokens: 2000, output_tokens: 300, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 },
+          { type: 'fallback_message', model: 'claude-opus-5-5', input_tokens: 2000, output_tokens: 800, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 },
+        ],
+      },
+    }));
+    const result = await run(extractor);
+    expect(result.usage.fallbackUsed).toBe(true);
+    expect(result.usage.attempts!.map((a) => [a.type, a.model])).toEqual([
+      ['message', 'claude-sonnet-5-5'], ['fallback_message', 'claude-opus-5-5'],
+    ]);
+    // Sonnet 5.5 declined: 2000 × $2 + 300 × $10 = $0.007; Opus 5.5 answered: 2000 × $4 + 800 × $20 = $0.024.
+    expect(result.usage.estimatedCostUsd).toBeCloseTo(0.031, 6);
+    // Top-level counts are still those of the answering attempt.
+    expect(result.usage).toMatchObject({ inputTokens: 2000, outputTokens: 800 });
   });
 
   it('flags draft numbers that are not in the notes', async () => {
@@ -255,46 +308,152 @@ describe('AnthropicReportExtractor failure mapping', () => {
     noLeak(logs);
   });
 
+  /** An error body as the API sends it: { type: 'error', error: { type, message, details? } }. */
+  const body = (type: string, message: string, errorCode?: string) => ({
+    type: 'error', error: { type, message, ...(errorCode ? { details: { error_code: errorCode } } : {}) },
+  });
+  // APIError.generate is how the SDK builds the error for a status; the client
+  // also picks a subclass by error code (EnforcedSpendLimitReachedError).
+  const generated = (status: number, b: object, id: string) => APIError.generate(status, b, undefined, headers(id));
+
   it.each([
-    ['rate limit (429)', () => new RateLimitError(429, { type: 'error', error: { type: 'rate_limit_error', message: OUTPUT_MARKER } }, OUTPUT_MARKER, headers('req_429')), 'AI_BUSY', 429, 'req_429'],
-    ['overloaded (529)', () => new OverloadedError(529, { type: 'error', error: { type: 'overloaded_error', message: OUTPUT_MARKER } }, OUTPUT_MARKER, headers('req_529')), 'AI_BUSY', 529, 'req_529'],
+    ['rate limit (429)', () => new RateLimitError(429, body('rate_limit_error', OUTPUT_MARKER), OUTPUT_MARKER, headers('req_429')), 'AI_BUSY', 429, 'req_429'],
+    ['ramp limit (429 ramp_limit_exceeded)', () => generated(429, body('rate_limit_error', OUTPUT_MARKER, 'ramp_limit_exceeded'), 'req_ramp'), 'AI_BUSY', 429, 'req_ramp'],
+    ['overloaded (529)', () => new OverloadedError(529, body('overloaded_error', OUTPUT_MARKER), OUTPUT_MARKER, headers('req_529')), 'AI_BUSY', 529, 'req_529'],
     ['connection error', () => new APIConnectionError({ message: OUTPUT_MARKER }), 'AI_UNAVAILABLE', null, null],
     ['timeout', () => new APIConnectionTimeoutError({ message: OUTPUT_MARKER }), 'AI_UNAVAILABLE', null, null],
-    ['server error (500)', () => new InternalServerError(500, { type: 'error', error: { type: 'api_error', message: OUTPUT_MARKER } }, OUTPUT_MARKER, headers('req_500')), 'AI_ERROR', 500, 'req_500'],
-    ['bad request (400)', () => new BadRequestError(400, { type: 'error', error: { type: 'invalid_request_error', message: OUTPUT_MARKER } }, OUTPUT_MARKER, headers('req_400')), 'AI_ERROR', 400, 'req_400'],
+    ['server error (500)', () => new InternalServerError(500, body('api_error', OUTPUT_MARKER), OUTPUT_MARKER, headers('req_500')), 'AI_ERROR', 500, 'req_500'],
+    ['service unavailable (503)', () => generated(503, body('api_error', OUTPUT_MARKER), 'req_503'), 'AI_ERROR', 503, 'req_503'],
+    ['bad request (400)', () => new BadRequestError(400, body('invalid_request_error', OUTPUT_MARKER), OUTPUT_MARKER, headers('req_400')), 'AI_ERROR', 400, 'req_400'],
+    ['invalid key (401)', () => generated(401, body('authentication_error', OUTPUT_MARKER), 'req_401'), 'AI_UNAVAILABLE', 401, 'req_401'],
+    ['key without permission (403)', () => generated(403, body('permission_error', OUTPUT_MARKER), 'req_403'), 'AI_UNAVAILABLE', 403, 'req_403'],
+    ['tier spend cap (429 enforced_spend_limit_reached)', () => new Anthropic.EnforcedSpendLimitReachedError(429, body('rate_limit_error', `You have reached your API usage limits: ${OUTPUT_MARKER}`, 'enforced_spend_limit_reached'), undefined, headers('req_cap')), 'AI_PAUSED', 429, 'req_cap'],
+    ['tier spend cap, generic 429 class', () => generated(429, body('rate_limit_error', OUTPUT_MARKER, 'enforced_spend_limit_reached'), 'req_cap2'), 'AI_PAUSED', 429, 'req_cap2'],
+    ['contract spend limit (429)', () => generated(429, body('rate_limit_error', OUTPUT_MARKER, 'contract_spend_limit_reached'), 'req_contract'), 'AI_PAUSED', 429, 'req_contract'],
+    ['organisation spend limit set in the Console (400)', () => generated(400, body('invalid_request_error', `You have reached your specified API usage limits. ${OUTPUT_MARKER}`), 'req_org'), 'AI_PAUSED', 400, 'req_org'],
+    ['workspace spend limit set in the Console (400)', () => generated(400, body('invalid_request_error', `You have reached your specified workspace API usage limits. ${OUTPUT_MARKER}`), 'req_ws'), 'AI_PAUSED', 400, 'req_ws'],
+    ['billing problem (402)', () => generated(402, body('billing_error', OUTPUT_MARKER), 'req_402'), 'AI_PAUSED', 402, 'req_402'],
+    ['credentials not resolvable at request time (plain Error)', () => new Error('Could not resolve authentication method. Expected one of apiKey, authToken'), 'AI_UNAVAILABLE', null, null],
     ['non-SDK error', () => new Error(OUTPUT_MARKER), 'AI_ERROR', null, null],
-  ])('%s → %s, logging only status and request id', async (_name, makeError, code, status, requestId) => {
+  ])('%s → %s, logging only status, request id and codes', async (_name, makeError, code, status, requestId) => {
     const { extractor, logs } = make(() => { throw makeError(); });
     await expectCode(extractor, code as string);
     expect(logs).toHaveLength(1);
     expect(logs[0]![0]).toBe('request failed');
     expect(logs[0]![1]).toMatchObject({ code, status, requestId });
-    expect(Object.keys(logs[0]![1]).sort()).toEqual(['code', 'errorName', 'latencyMs', 'requestId', 'status']);
+    expect(Object.keys(logs[0]![1]).sort()).toEqual(['code', 'errorName', 'latencyMs', 'providerCode', 'requestId', 'status']);
     noLeak(logs);
   });
 
-  // The default client is never constructed for real here: the SDK module is
-  // mocked so no credential lookup or network access can happen.
-  it('maps a client that cannot be constructed (e.g. no credentials) to AI_UNAVAILABLE', async () => {
+  it('logs the provider error code of a spend cap', async () => {
+    const { extractor, logs } = make(() => {
+      throw generated(429, body('rate_limit_error', OUTPUT_MARKER, 'enforced_spend_limit_reached'), 'req_cap3');
+    });
+    await expectCode(extractor, 'AI_PAUSED');
+    expect(logs[0]![1]).toMatchObject({ providerCode: 'enforced_spend_limit_reached' });
+  });
+
+  it('a request that got no response is not billed (no usage), except a timeout, which carries an upper bound', async () => {
+    const busy = make(() => { throw new RateLimitError(429, body('rate_limit_error', 'x'), 'x', headers('r')); });
+    const busyErr = await run(busy.extractor).then(() => null, (e: unknown) => e) as ExtractionError;
+    expect(busyErr.usage).toBeUndefined();
+
+    const timeout = make(() => { throw new APIConnectionTimeoutError({ message: 'x' }); });
+    const timeoutErr = await run(timeout.extractor).then(() => null, (e: unknown) => e) as ExtractionError;
+    expect(timeoutErr.code).toBe('AI_UNAVAILABLE');
+    expect(timeoutErr.usage).toMatchObject({ costBasis: 'upper_bound' });
+    // Two attempts (maxRetries 1) of up to 16,000 output tokens at $10 per million: at least $0.32.
+    expect(timeoutErr.usage!.estimatedCostUsd).toBeGreaterThanOrEqual(0.32);
+  });
+
+  it('a response without a usable draft was still billed: AI_NO_DRAFT carries its usage', async () => {
+    const { extractor } = make(response({ content: [{ type: 'text', text: 'not json' }] }));
+    const err = await run(extractor).then(() => null, (e: unknown) => e) as ExtractionError;
+    expect(err.code).toBe('AI_NO_DRAFT');
+    expect(err.usage).toMatchObject({ inputTokens: 1500, outputTokens: 600, costBasis: 'reported' });
+    expect(err.usage!.estimatedCostUsd).toBeGreaterThan(0);
+  });
+});
+
+/**
+ * The default client. The SDK module is mocked in every test here, so no
+ * credential lookup and no network access can happen.
+ */
+describe('AnthropicReportExtractor default client and credentials', () => {
+  const FAKE_KEY = 'sk-ant-api03-TESTONLY-not-a-real-key-000000000000000000000';
+
+  async function withMockedSdk(
+    behaviour: { throwOnConstruct?: boolean },
+    fn: (ctx: { isolated: any; constructed: unknown[]; create: jest.Mock }) => Promise<void>,
+  ) {
+    const constructed: unknown[] = [];
+    const create = jest.fn(async () => response());
     await jest.isolateModulesAsync(async () => {
       jest.doMock('@anthropic-ai/sdk', () => {
         const actual = jest.requireActual('@anthropic-ai/sdk');
-        class ThrowingAnthropic {
-          constructor() { throw new actual.AnthropicError(OUTPUT_MARKER); }
+        class MockAnthropic {
+          beta = { messages: { create } };
+          constructor(options: unknown) {
+            if (behaviour.throwOnConstruct) throw new actual.AnthropicError(OUTPUT_MARKER);
+            constructed.push(options);
+          }
         }
-        return { ...actual, __esModule: true, default: ThrowingAnthropic };
+        return { ...actual, __esModule: true, default: MockAnthropic };
       });
       const isolated = require('../src/services/daily-report/extractor/anthropic');
-      const logs: Array<[string, Record<string, unknown>]> = [];
-      const extractor = new isolated.AnthropicReportExtractor({
-        logger: (e: string, m: Record<string, unknown>) => { logs.push([e, m]); },
-      });
+      await fn({ isolated, constructed, create });
+    });
+    jest.dontMock('@anthropic-ai/sdk');
+  }
+
+  const capture = () => {
+    const logs: Array<[string, Record<string, unknown>]> = [];
+    return { logs, logger: (e: string, m: Record<string, unknown>) => { logs.push([e, m]); } };
+  };
+
+  it('without credentials: AI_UNAVAILABLE, and no client is ever created', async () => {
+    await withMockedSdk({}, async ({ isolated, constructed, create }) => {
+      const { logs, logger } = capture();
+      const extractor = new isolated.AnthropicReportExtractor({ logger });
+      const err = await extractor.extract({ rawInput: NOTES, context: CONTEXT }).then(() => null, (e: unknown) => e);
+      expect(err).toMatchObject({ name: 'ExtractionError', code: 'AI_UNAVAILABLE' });
+      expect(constructed).toEqual([]);
+      expect(create).not.toHaveBeenCalled();
+      expect(logs).toEqual([['no credentials', { code: 'AI_UNAVAILABLE' }]]);
+    });
+  });
+
+  it('with a key: the client gets only that key, SDK logging off, and the key reaches no log', async () => {
+    await withMockedSdk({}, async ({ isolated, constructed, create }) => {
+      const { logs, logger } = capture();
+      const extractor = new isolated.AnthropicReportExtractor({ logger, credentials: { apiKey: FAKE_KEY }, timeoutMs: 30_000 });
+      await extractor.extract({ rawInput: NOTES, context: CONTEXT });
+      expect(constructed).toEqual([{ apiKey: FAKE_KEY, timeout: 30_000, maxRetries: 1, logLevel: 'off' }]);
+      expect(create).toHaveBeenCalledTimes(1);
+      // The key is a client option only, never part of the request body.
+      expect(JSON.stringify(create.mock.calls[0])).not.toContain(FAKE_KEY);
+      expect(JSON.stringify(logs)).not.toContain(FAKE_KEY);
+    });
+  });
+
+  it("'sdk-default' credentials pass no key: the SDK's own credential chain applies", async () => {
+    await withMockedSdk({}, async ({ isolated, constructed }) => {
+      const extractor = new isolated.AnthropicReportExtractor({ logger: () => {}, credentials: 'sdk-default' });
+      await extractor.extract({ rawInput: NOTES, context: CONTEXT });
+      expect(constructed).toEqual([{ timeout: 45_000, maxRetries: 1, logLevel: 'off' }]);
+    });
+  });
+
+  it('a client that cannot be constructed → AI_UNAVAILABLE, logged by class only', async () => {
+    await withMockedSdk({ throwOnConstruct: true }, async ({ isolated }) => {
+      const { logs, logger } = capture();
+      const extractor = new isolated.AnthropicReportExtractor({ logger, credentials: { apiKey: FAKE_KEY } });
       const err = await extractor.extract({ rawInput: NOTES, context: CONTEXT }).then(() => null, (e: unknown) => e);
       expect(err).toMatchObject({ name: 'ExtractionError', code: 'AI_UNAVAILABLE' });
       expect(logs).toEqual([['client init failed', { code: 'AI_UNAVAILABLE', errorName: 'AnthropicError' }]]);
-      noLeak(logs);
+      expect(JSON.stringify(logs)).not.toContain(OUTPUT_MARKER);
+      expect(JSON.stringify(logs)).not.toContain(FAKE_KEY);
     });
-    jest.dontMock('@anthropic-ai/sdk');
   });
 });
 
@@ -345,7 +504,7 @@ describe('AnthropicReportExtractor overall deadline', () => {
     expect(logs).toHaveLength(1);
     expect(logs[0]![0]).toBe('request failed');
     expect(logs[0]![1]).toMatchObject({ code: 'AI_UNAVAILABLE', status: null, requestId: null });
-    expect(Object.keys(logs[0]![1]).sort()).toEqual(['code', 'errorName', 'latencyMs', 'requestId', 'status']);
+    expect(Object.keys(logs[0]![1]).sort()).toEqual(['code', 'errorName', 'latencyMs', 'providerCode', 'requestId', 'status']);
     expect(JSON.stringify(logs)).not.toContain(NOTES_MARKER);
   });
 

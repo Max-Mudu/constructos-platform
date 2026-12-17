@@ -12,9 +12,14 @@ export interface ErrorView {
   retryable: boolean;
   /** An AI drafting failure: offer "Fill in manually". */
   ai: boolean;
+  /** AI_SENSITIVE_NOTES: the words that stopped sending, so the user knows what to remove. */
+  terms?: string[];
 }
 
-const AI_CODES = new Set(['AI_DISABLED', 'AI_UNAVAILABLE', 'AI_BUSY', 'AI_NO_DRAFT', 'AI_CAP_REACHED', 'AI_ERROR']);
+const AI_CODES = new Set([
+  'AI_DISABLED', 'AI_UNAVAILABLE', 'AI_BUSY', 'AI_NO_DRAFT', 'AI_CAP_REACHED', 'AI_MONTHLY_CAP_REACHED', 'AI_PAUSED',
+  'AI_SENSITIVE_NOTES', 'AI_PREVIEW_CHANGED', 'AI_ERROR',
+]);
 
 const VIEWS: Record<string, Omit<ErrorView, 'code'>> = {
   AI_DISABLED: {
@@ -41,6 +46,28 @@ const VIEWS: Record<string, Omit<ErrorView, 'code'>> = {
     title: 'AI limit reached for today',
     message: "Your company's AI drafting limit has been reached. Your notes are saved — fill in the report yourself.",
     retryable: false, ai: true,
+  },
+  AI_MONTHLY_CAP_REACHED: {
+    title: 'AI limit reached for this month',
+    message: "Your company's AI drafting limit for this month has been reached. Your notes are saved — fill in the report yourself.",
+    retryable: false, ai: true,
+  },
+  AI_PAUSED: {
+    title: 'AI drafting is paused',
+    message: 'AI drafting is paused for now. Your notes are saved — fill in the report yourself.',
+    retryable: false, ai: true,
+  },
+  // While sensitive data fields are disabled, notes that mention injuries or health are not sent for AI drafting.
+  AI_SENSITIVE_NOTES: {
+    title: 'Not sent for AI drafting',
+    message: 'These notes mention an injury or health, so they were not sent for AI drafting. Remove those details, or fill in the report yourself.',
+    retryable: false, ai: true,
+  },
+  // The saved notes (or the names on file) changed after the user checked the text to send.
+  AI_PREVIEW_CHANGED: {
+    title: 'The text to send has changed',
+    message: 'The text to send has changed. Check it again before sending.',
+    retryable: true, ai: true,
   },
   AI_ERROR: {
     title: 'AI drafting failed',
@@ -171,10 +198,22 @@ export function errorCodeOf(err: unknown): string {
   return 'UNKNOWN';
 }
 
+/** The words listed with AI_SENSITIVE_NOTES (at most 10). */
+function termsOf(err: unknown): string[] | undefined {
+  const body = err && typeof err === 'object' ? (err as { body?: unknown }).body : undefined;
+  const terms = body && typeof body === 'object' ? (body as { terms?: unknown }).terms : undefined;
+  if (!Array.isArray(terms)) return undefined;
+  const words = terms.filter((t): t is string => typeof t === 'string' && t.trim() !== '').slice(0, 10);
+  return words.length > 0 ? words : undefined;
+}
+
 export function describeError(err: unknown, context?: 'extract'): ErrorView {
   const code = errorCodeOf(err);
   const view = VIEWS[code];
-  if (view) return { code, ...view };
+  if (view) {
+    const terms = code === 'AI_SENSITIVE_NOTES' ? termsOf(err) : undefined;
+    return terms ? { code, ...view, terms } : { code, ...view };
+  }
   if (context === 'extract') return { code, ...VIEWS.AI_ERROR };
   return { code, ...FALLBACK };
 }

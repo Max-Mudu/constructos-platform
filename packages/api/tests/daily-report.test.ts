@@ -18,6 +18,7 @@ import {
   assignUserToProject, buildMultipartFile, clearDatabase, createTestCompany, createTestDailyReport,
   createTestProject, createTestSite, createTestUser, TEST_JPEG_BYTES, TestUser,
 } from './helpers/fixtures';
+import { previewThenExtract } from './helpers/ai-extract';
 
 // ─── Fakes ────────────────────────────────────────────────────────────────────
 
@@ -451,7 +452,7 @@ describe('finalise → reopen → re-finalise → PDF', () => {
     const lateUpload = await app.inject({ method: 'POST', url: `${ctx.url}/${draft.id}/photos`, headers: { ...auth(ctx.sup), ...mp2.headers }, payload: mp2.body });
     expect(lateUpload.statusCode).toBe(409);
     expect(json(lateUpload).code).toBe('REPORT_FINAL');
-    const ex = await app.inject({ method: 'POST', url: `${ctx.url}/${draft.id}/extract`, headers: auth(ctx.sup), payload: {} });
+    const ex = await previewThenExtract(app, `${ctx.url}/${draft.id}`, auth(ctx.sup));
     expect(ex.statusCode).toBe(409);
   });
 

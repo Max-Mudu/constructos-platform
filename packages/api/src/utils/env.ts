@@ -1,5 +1,5 @@
 import { isIP } from 'net';
-import { productionStartupErrors, productionStartupWarnings } from './production-checks';
+import { aiStartupWarnings, productionStartupErrors, productionStartupWarnings } from './production-checks';
 import { testModeIsolationErrors } from './test-isolation';
 
 /**
@@ -134,6 +134,82 @@ function parsePositiveIntEnv(key: string, defaultValue: number): number {
   return Number(value);
 }
 
+// ─── AI drafting settings ────────────────────────────────────────────────────
+// A malformed AI setting never stops the API: the value is ignored (AI drafting
+// then stays unavailable, or a limit keeps its default) and the problem is
+// printed at start-up. Messages name the variable, never its value.
+const aiSettingProblems: string[] = [];
+
+function parseAiPositiveIntEnv(key: string, defaultValue: number): number {
+  const value = (process.env[key] ?? '').trim();
+  if (value === '') return defaultValue;
+  if (!/^\d+$/.test(value) || Number(value) <= 0 || !Number.isSafeInteger(Number(value))) {
+    aiSettingProblems.push(`${key} is not a positive whole number; the default (${defaultValue}) is used.`);
+    return defaultValue;
+  }
+  return Number(value);
+}
+
+/** US dollars, e.g. "20" or "20.50". Unset or malformed → null (no budget: AI drafting stays unavailable). */
+function parseAiBudgetEnv(key: string): number | null {
+  const value = (process.env[key] ?? '').trim();
+  if (value === '') return null;
+  if (!/^\d{1,7}(\.\d{1,2})?$/.test(value) || Number(value) <= 0) {
+    aiSettingProblems.push(`${key} is not an amount in US dollars such as 20 or 20.50; AI drafting stays unavailable.`);
+    return null;
+  }
+  return Number(value);
+}
+
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+
+/** Comma-separated company ids. Empty → no company. A malformed entry is ignored. */
+export function parseCompanyIdList(raw: string | undefined): { ids: string[]; invalid: number } {
+  const ids: string[] = [];
+  let invalid = 0;
+  for (const part of (raw ?? '').split(',')) {
+    const id = part.trim().toLowerCase();
+    if (id === '') continue;
+    if (!UUID_RE.test(id)) { invalid += 1; continue; }
+    if (!ids.includes(id)) ids.push(id);
+  }
+  return { ids, invalid };
+}
+
+function parseAiAllowlistEnv(key: string): string[] {
+  const { ids, invalid } = parseCompanyIdList(process.env[key]);
+  if (invalid > 0) {
+    aiSettingProblems.push(`${key} has ${invalid} entr${invalid === 1 ? 'y that is' : 'ies that are'} not a company id; ${invalid === 1 ? 'it is' : 'they are'} ignored.`);
+  }
+  return ids;
+}
+
+const EMAIL_RE = /^[^\s@,;<>]+@[^\s@,;<>]+\.[^\s@,;<>]+$/;
+
+function parseAiEmailEnv(key: string): string {
+  const value = (process.env[key] ?? '').trim();
+  if (value === '') return '';
+  if (value.length > 254 || !EMAIL_RE.test(value)) {
+    aiSettingProblems.push(`${key} is not a single e-mail address; AI budget alerts go to the log only.`);
+    return '';
+  }
+  return value;
+}
+
+/**
+ * True when ANTHROPIC_API_KEY is set. The key itself is never copied into
+ * `env` (so it cannot appear in a dump of the settings); the extractor reads
+ * it once, when the provider client is created (services/daily-report/extractor).
+ */
+export function anthropicApiKeyConfigured(): boolean {
+  return (process.env['ANTHROPIC_API_KEY'] ?? '').trim() !== '';
+}
+
+/** The problems found in the AI settings at start-up (also printed then). */
+export function aiSettingsProblems(): readonly string[] {
+  return aiSettingProblems;
+}
+
 function requireEnv(key: string): string {
   const value = process.env[key];
   if (!value) {
@@ -234,7 +310,10 @@ export const env = {
 
   // ─── Daily report: AI extraction ──────────────────────────────────────────
   // 'fake' is deterministic and makes no network calls; 'disabled' leaves the
-  // report fully manual. The Anthropic SDK reads ANTHROPIC_API_KEY itself.
+  // report fully manual. With 'anthropic', AI drafting is offered only when
+  // ANTHROPIC_API_KEY and DAILY_REPORT_AI_MONTHLY_BUDGET_USD are set, and only
+  // to the companies in DAILY_REPORT_AI_COMPANY_ALLOWLIST
+  // (services/daily-report/ai-drafting.ts). docs/AI-ACTIVATION.md.
   DAILY_REPORT_AI_PROVIDER: parseEnumEnv(
     'DAILY_REPORT_AI_PROVIDER', ['anthropic', 'fake', 'disabled'] as const,
     NODE_ENV === 'test' ? 'fake' : 'disabled',
@@ -243,7 +322,17 @@ export const env = {
   DAILY_REPORT_AI_FAKE_DRAFT_FILE: process.env['DAILY_REPORT_AI_FAKE_DRAFT_FILE'] ?? '',
   DAILY_REPORT_AI_MODEL:      process.env['DAILY_REPORT_AI_MODEL'] || 'claude-sonnet-5-5',
   DAILY_REPORT_AI_TIMEOUT_MS: parsePositiveIntEnv('DAILY_REPORT_AI_TIMEOUT_MS', 45_000),
-  DAILY_REPORT_AI_DAILY_CAP_PER_COMPANY: parsePositiveIntEnv('DAILY_REPORT_AI_DAILY_CAP_PER_COMPANY', 200),
+  // Drafting attempts per company: per UTC day and per UTC calendar month.
+  DAILY_REPORT_AI_DAILY_CAP_PER_COMPANY:   parseAiPositiveIntEnv('DAILY_REPORT_AI_DAILY_CAP_PER_COMPANY', 25),
+  DAILY_REPORT_AI_MONTHLY_CAP_PER_COMPANY: parseAiPositiveIntEnv('DAILY_REPORT_AI_MONTHLY_CAP_PER_COMPANY', 300),
+  // Company ids (comma-separated) offered AI drafting. Empty: none with
+  // 'anthropic'; every company with 'fake' (development and tests).
+  DAILY_REPORT_AI_COMPANY_ALLOWLIST: parseAiAllowlistEnv('DAILY_REPORT_AI_COMPANY_ALLOWLIST'),
+  // Estimated spend, in USD, after which AI drafting pauses for every company
+  // until the next UTC month. Required with 'anthropic'.
+  DAILY_REPORT_AI_MONTHLY_BUDGET_USD: parseAiBudgetEnv('DAILY_REPORT_AI_MONTHLY_BUDGET_USD'),
+  // Receives the 50 / 80 / 100 % budget alerts (needs SMTP). Empty: log only.
+  DAILY_REPORT_AI_ALERT_EMAIL: parseAiEmailEnv('DAILY_REPORT_AI_ALERT_EMAIL'),
 };
 
 // The fake AI provider returns canned drafts; it must never serve real users.
@@ -328,6 +417,22 @@ if (env.isProduction) {
     publicRegistration: env.ALLOW_PUBLIC_REGISTRATION,
     siteScopeStrict:    env.SITE_SCOPE_STRICT,
     corsOrigin:         env.CORS_ORIGIN,
+  })) {
+    console.warn(`[WARN] ${warning}`);
+  }
+}
+
+// AI drafting settings: printed outside tests, whatever the environment, so a
+// development or production log shows why AI drafting is unavailable.
+if (!env.isTest) {
+  for (const warning of aiStartupWarnings({
+    provider:         env.DAILY_REPORT_AI_PROVIDER,
+    hasApiKey:        anthropicApiKeyConfigured(),
+    monthlyBudgetUsd: env.DAILY_REPORT_AI_MONTHLY_BUDGET_USD,
+    allowlistCount:   env.DAILY_REPORT_AI_COMPANY_ALLOWLIST.length,
+    alertEmail:       env.DAILY_REPORT_AI_ALERT_EMAIL,
+    smtpHost:         env.SMTP_HOST,
+    problems:         aiSettingProblems,
   })) {
     console.warn(`[WARN] ${warning}`);
   }

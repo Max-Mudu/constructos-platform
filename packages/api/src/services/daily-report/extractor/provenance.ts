@@ -1,4 +1,5 @@
 import type { DailyReportDraftV1 } from '../content.schema';
+import { withoutPlaceholders } from './pseudonymise';
 import type { UnsupportedNumber } from './types';
 
 /**
@@ -192,7 +193,8 @@ function isSupported(value: number, supported: Set<number>): boolean {
 
 /** Numbers in the draft that do not appear in rawInput, in draft order. */
 export function findUnsupportedNumbers(draft: DailyReportDraftV1, rawInput: string): UnsupportedNumber[] {
-  const text = rawInput ?? '';
+  // "[Worker 2]" is a placeholder for a name, not the number 2.
+  const text = withoutPlaceholders(rawInput ?? '');
   const supported = numbersInText(text);
   const durations = durationHoursInText(text);
   // For hoursLost a minute count is not an hour count: "45 minutes" never supports hoursLost 45.

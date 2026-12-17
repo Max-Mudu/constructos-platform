@@ -25,6 +25,7 @@ import {
   assignUserToProject, clearDatabase, createTestCompany, createTestDailyReport, createTestProject,
   createTestSite, createTestUser, TestUser,
 } from './helpers/fixtures';
+import { previewThenExtract } from './helpers/ai-extract';
 
 const INCIDENT = { type: 'first_aid', description: 'INCIDENTMARK-otter-4471 minor cut on hand' } as const;
 const OTHER = { type: 'near_miss', description: 'INCIDENTMARK-badger-2290 board slipped' } as const;
@@ -355,7 +356,7 @@ describe('disabled: daily report safety incidents', () => {
     const id = await newReport(ctx);
     expect((await patchReport(ctx, id, emptyContent(), 'Toolbox talk on working at height')).statusCode).toBe(200);
 
-    const res = await app.inject({ method: 'POST', url: `${ctx.reportsUrl}/${id}/extract`, headers: auth(ctx.sup), payload: {} });
+    const res = await previewThenExtract(app, `${ctx.reportsUrl}/${id}`, auth(ctx.sup));
     expect(res.statusCode).toBe(200);
     expect(res.json().report.aiDraft.draft.safety).toEqual({
       incidentsReported: true, incidents: [], toolboxTalk: 'Working at height', notes: 'Harness check',
@@ -402,7 +403,7 @@ describe('enabled: the same requests are accepted and stored', () => {
     const ctx = await setup('sdf-en-ai');
     const id = await newReport(ctx);
     expect((await patchReport(ctx, id, emptyContent(), 'Toolbox talk on working at height')).statusCode).toBe(200);
-    const res = await app.inject({ method: 'POST', url: `${ctx.reportsUrl}/${id}/extract`, headers: auth(ctx.sup), payload: {} });
+    const res = await previewThenExtract(app, `${ctx.reportsUrl}/${id}`, auth(ctx.sup));
     expect(res.statusCode).toBe(200);
     expect(res.json().report.aiDraft.draft.safety.incidents).toEqual([INCIDENT]);
   });

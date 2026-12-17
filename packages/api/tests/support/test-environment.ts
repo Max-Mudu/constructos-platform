@@ -22,7 +22,12 @@ export const SYNTHETIC_TEST_SETTINGS: Readonly<Record<string, string>> = {
 };
 
 /** Other variables that are removed so their defaults apply. */
-const CLEARED = ['DEV_PRINT_ACCOUNT_LINKS', 'DAILY_REPORT_AI_FAKE_DRAFT_FILE', 'ALLOW_LOCAL_STORAGE_IN_PRODUCTION'];
+const CLEARED = [
+  'DEV_PRINT_ACCOUNT_LINKS', 'DAILY_REPORT_AI_FAKE_DRAFT_FILE', 'ALLOW_LOCAL_STORAGE_IN_PRODUCTION',
+  'DAILY_REPORT_AI_MODEL', 'DAILY_REPORT_AI_TIMEOUT_MS',
+  'DAILY_REPORT_AI_DAILY_CAP_PER_COMPANY', 'DAILY_REPORT_AI_MONTHLY_CAP_PER_COMPANY',
+  'DAILY_REPORT_AI_COMPANY_ALLOWLIST', 'DAILY_REPORT_AI_MONTHLY_BUDGET_USD', 'DAILY_REPORT_AI_ALERT_EMAIL',
+];
 
 export function applyTestEnvironment(target: NodeJS.ProcessEnv): void {
   for (const name of Object.keys(target)) {

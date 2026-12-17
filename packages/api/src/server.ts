@@ -81,7 +81,8 @@ interface LoggableRequest {
  *    covers explicit `{ url: request.url }` log calls such as the JWT-failure
  *    warning in middleware/authenticate.ts.
  *  - redact censors credential-bearing fields if a future log call passes
- *    headers or a body (none of the serializers above log them today).
+ *    headers or a body (none of the serializers above log them today),
+ *    including an AI provider key under any of its usual names.
  */
 export const loggerOptions = {
   redact: {
@@ -91,6 +92,10 @@ export const loggerOptions = {
       'password', 'token', 'accessToken', 'refreshToken',
       'body.password', 'body.token', 'body.refreshToken',
       '*.password', '*.token', '*.accessToken', '*.refreshToken',
+      // AI provider credentials, also one level down (e.g. err.options.apiKey).
+      'apiKey', '*.apiKey', '*.*.apiKey', 'authToken', '*.authToken', '*.*.authToken',
+      'ANTHROPIC_API_KEY', '*.ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', '*.ANTHROPIC_AUTH_TOKEN',
+      'headers["x-api-key"]', '*.headers["x-api-key"]', '*.*.headers["x-api-key"]',
     ],
     censor: '[redacted]',
   },

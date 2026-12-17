@@ -19,6 +19,7 @@ import { ApiError, authApi } from '@/lib/api';
 import { COMPANY_SUSPENDED, COMPANY_SUSPENDED_MESSAGE, isCompanySuspended } from '@/lib/company-suspended';
 import { getAccessToken, useAuthStore } from '@/store/auth.store';
 import type {
+  AiPreview,
   DailyReport,
   DailyReportContentV1,
   DailyReportListQuery,
@@ -176,10 +177,22 @@ export const dailyReportApi = {
   ) =>
     call<{ report: DailyReport }>(reportPath(projectId, siteId, reportId), { method: 'PATCH', json: body }),
 
-  /** 5. POST /:reportId/extract — uses the saved rawInput; writes only ai* fields. */
-  extract: (projectId: string, siteId: string, reportId: string, signal?: AbortSignal) =>
+  /**
+   * 5a. POST /:reportId/extract/preview — the text AI drafting would send, from
+   * the saved rawInput, for the user to check. Nothing is sent or written.
+   */
+  previewExtract: (projectId: string, siteId: string, reportId: string, signal?: AbortSignal) =>
+    call<{ preview: AiPreview }>(`${reportPath(projectId, siteId, reportId)}/extract/preview`, {
+      method: 'POST', json: {}, signal,
+    }),
+
+  /**
+   * 5b. POST /:reportId/extract — sends the text the user checked (previewHash
+   * from 5a); writes only ai* fields. 409 AI_PREVIEW_CHANGED: check it again.
+   */
+  extract: (projectId: string, siteId: string, reportId: string, previewHash: string, signal?: AbortSignal) =>
     call<{ report: DailyReport }>(`${reportPath(projectId, siteId, reportId)}/extract`, {
-      method: 'POST', json: {}, timeoutMs: TIMEOUTS.extract, signal,
+      method: 'POST', json: { previewHash }, timeoutMs: TIMEOUTS.extract, signal,
     }),
 
   /** 7. PATCH /:reportId/photos/:photoId */
