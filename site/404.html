@@ -5,41 +5,69 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Page not found | ConstructOS</title>
   <meta name="description" content="This page does not exist.">
-  <meta name="color-scheme" content="light dark">
+  <meta name="robots" content="noindex">
+  <meta name="theme-color" content="#070d1a">
+  <meta name="color-scheme" content="light">
   <link rel="icon" href="/favicon.svg" type="image/svg+xml">
-  <link rel="stylesheet" href="/assets/site.css">
+  <link rel="stylesheet" href="/assets/site.css?v=2">
 </head>
 <body>
   <a class="skip" href="#main">Skip to content</a>
   <header class="site-header">
     <div class="wrap">
-      <a class="brand" href="/index.html"><svg viewBox="0 0 32 32" aria-hidden="true" focusable="false"><rect width="32" height="32" rx="7" fill="#e0a94a"/><path d="M7 24h18v2H7zM9 13h4v9H9zM14.5 9h4v13h-4zM20 15h4v7h-4z" fill="#121826"/></svg><span>ConstructOS</span></a>
-      <nav class="nav" aria-label="Main">
+      <a class="brand" href="/index.html"><svg class="brand-mark" viewBox="0 0 20 21" aria-hidden="true" focusable="false"><path fill="currentColor" d="M0 19h20v2H0zM2 9h4.5v10H2zM7.75 6h4.5v13h-4.5zM13.5 11H18v8h-4.5zM9 2h2v4H9zM3 0h17v2H3zM17.4 2h1.2v3h-1.2zM16.5 5h3v1.9h-3z"/></svg><span>ConstructOS</span></a>
+      <nav class="nav nav--primary" aria-label="Main">
         <ul>
-          <li><a href="/index.html">Home</a></li>
-          <li><a href="/features.html">Features</a></li>
-          <li><a href="/pricing.html">Pricing</a></li>
-          <li><a href="/onboarding.html">Onboarding</a></li>
-          <li><a href="/support.html">Support</a></li>
-          <li><a href="/contact.html">Request a demo</a></li>
-          <li><a class="signin" href="https://app.constructos.co.ke/login">Sign in</a></li>
+            <li><a href="/features.html">Features</a></li>
+            <li><a href="/index.html#mobile">Mobile apps</a></li>
+            <li><a href="/onboarding.html">Onboarding</a></li>
+            <li><a href="/pricing.html">Pricing</a></li>
+            <li><a href="/support.html">Support</a></li>
         </ul>
       </nav>
+      <div class="header-actions">
+        <a class="btn btn--ghost btn--sm" href="https://app.constructos.co.ke/login">Sign in</a>
+        <a class="btn btn--primary btn--sm" href="/contact.html">Request a demo</a>
+      </div>
+      <details class="menu">
+        <summary><svg class="i icon-open" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M4 7h16M4 12h16M4 17h16"/></svg><svg class="i icon-close" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M6 6l12 12M18 6L6 18"/></svg><span>Menu</span></summary>
+        <div class="menu-panel">
+          <nav aria-label="Main">
+            <ul>
+            <li><a href="/features.html">Features</a></li>
+            <li><a href="/index.html#mobile">Mobile apps</a></li>
+            <li><a href="/onboarding.html">Onboarding</a></li>
+            <li><a href="/pricing.html">Pricing</a></li>
+            <li><a href="/support.html">Support</a></li>
+            <li><a href="/contact.html">Contact</a></li>
+            </ul>
+          </nav>
+          <div class="actions">
+            <a class="btn btn--primary" href="/contact.html">Request a demo</a>
+            <a class="btn btn--ghost" href="https://app.constructos.co.ke/login">Sign in</a>
+          </div>
+        </div>
+      </details>
     </div>
   </header>
   <main id="main">
-<div class="page-head">
+    <section class="page-head" aria-labelledby="page-title">
       <div class="wrap">
-        <h1>Page not found</h1>
-        <p>This page does not exist.</p>
+        <p class="eyebrow">404</p>
+        <h1 id="page-title">Page not found</h1>
+        <p>This page does not exist. It may have moved, or the address may be mistyped.</p>
       </div>
-    </div>
-    <section aria-labelledby="go">
+    </section>
+
+    <section class="section" aria-labelledby="go-title">
       <div class="wrap">
-        <h2 id="go">Where to go</h2>
-        <ul>
+        <h2 id="go-title">Where to go</h2>
+        <ul class="links-list">
           <li><a href="/index.html">Home</a></li>
           <li><a href="/features.html">Features</a></li>
+          <li><a href="/index.html#mobile">Mobile apps</a></li>
+          <li><a href="/contact.html">Request a demo</a></li>
+          <li><a href="/support.html">Support</a></li>
           <li><a href="https://app.constructos.co.ke/login">Sign in to ConstructOS</a></li>
         </ul>
       </div>
@@ -47,16 +75,44 @@
   </main>
   <footer class="site-footer">
     <div class="wrap">
-      <p>ConstructOS. Construction site records for companies with several sites.</p>
-      <nav aria-label="Footer">
-        <ul>
-          <li><a href="/contact.html">Contact sales</a></li>
-          <li><a href="/support.html">Support</a></li>
-          <li><a href="/privacy.html">Privacy notice (draft)</a></li>
-          <li><a href="/terms.html">Terms of service (draft)</a></li>
-          <li><a href="https://app.constructos.co.ke/login">Sign in</a></li>
-        </ul>
-      </nav>
+      <div class="footer-top">
+        <div class="footer-brand">
+          <a class="brand" href="/index.html"><svg class="brand-mark" viewBox="0 0 20 21" aria-hidden="true" focusable="false"><path fill="currentColor" d="M0 19h20v2H0zM2 9h4.5v10H2zM7.75 6h4.5v13h-4.5zM13.5 11H18v8h-4.5zM9 2h2v4H9zM3 0h17v2H3zM17.4 2h1.2v3h-1.2zM16.5 5h3v1.9h-3z"/></svg><span>ConstructOS</span></a>
+          <p>Construction management for companies running several projects and sites: site records, costs and documents in one system, for the site and the office.</p>
+        </div>
+        <nav class="footer-nav" aria-label="Footer">
+          <div class="footer-col">
+            <h2>Product</h2>
+            <ul>
+              <li><a href="/features.html">Features</a></li>
+              <li><a href="/index.html#mobile">Mobile apps</a></li>
+              <li><a href="/onboarding.html">Onboarding</a></li>
+              <li><a href="/pricing.html">Pricing</a></li>
+            </ul>
+          </div>
+          <div class="footer-col">
+            <h2>Account</h2>
+            <ul>
+              <li><a href="https://app.constructos.co.ke/login">Sign in</a></li>
+              <li><a href="/privacy.html">Privacy notice (draft)</a></li>
+              <li><a href="/terms.html">Terms of service (draft)</a></li>
+            </ul>
+          </div>
+          <div class="footer-col footer-col--contact">
+            <h2>Contact</h2>
+            <ul>
+              <li><a href="/contact.html">Request a demo</a></li>
+              <li><a href="/support.html">Support</a></li>
+              <li><a href="mailto:sales@constructos.co.ke">sales@constructos.co.ke</a></li>
+              <li><a href="mailto:support@constructos.co.ke">support@constructos.co.ke</a></li>
+            </ul>
+          </div>
+        </nav>
+      </div>
+      <div class="footer-base">
+        <p>ConstructOS &middot; Construction Management</p>
+        <p>Product screens on this website show fictitious sample data.</p>
+      </div>
     </div>
   </footer>
 </body>

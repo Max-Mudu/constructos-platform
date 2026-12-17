@@ -4,171 +4,291 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Features | ConstructOS</title>
-  <meta name="description" content="Projects and sites, worker attendance, labour costs per currency, deliveries with partial acceptance, inventory, invoices, daily reports and drawings.">
-  <meta name="color-scheme" content="light dark">
+  <meta name="description" content="Projects and sites, attendance, labour cost, deliveries, site inventory, budgets, invoices, contractors, instructions, drawings, schedules and reports in ConstructOS.">
+  <link rel="canonical" href="https://constructos.co.ke/features">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="ConstructOS">
+  <meta property="og:title" content="Features | ConstructOS">
+  <meta property="og:description" content="Projects and sites, attendance, labour cost, deliveries, site inventory, budgets, invoices, contractors, instructions, drawings, schedules and reports in ConstructOS.">
+  <meta property="og:url" content="https://constructos.co.ke/features">
+  <meta property="og:image" content="https://constructos.co.ke/assets/img/og-image.jpg">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta property="og:image:alt" content="ConstructOS, Construction Management: the dashboard on a laptop and daily attendance on a phone">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="Features | ConstructOS">
+  <meta name="twitter:description" content="Projects and sites, attendance, labour cost, deliveries, site inventory, budgets, invoices, contractors, instructions, drawings, schedules and reports in ConstructOS.">
+  <meta name="twitter:image" content="https://constructos.co.ke/assets/img/og-image.jpg">
+  <meta name="twitter:image:alt" content="ConstructOS, Construction Management: the dashboard on a laptop and daily attendance on a phone">
+  <meta name="theme-color" content="#070d1a">
+  <meta name="color-scheme" content="light">
   <link rel="icon" href="favicon.svg" type="image/svg+xml">
-  <link rel="stylesheet" href="assets/site.css">
+  <link rel="stylesheet" href="assets/site.css?v=2">
 </head>
 <body>
   <a class="skip" href="#main">Skip to content</a>
   <header class="site-header">
     <div class="wrap">
-      <a class="brand" href="index.html"><svg viewBox="0 0 32 32" aria-hidden="true" focusable="false"><rect width="32" height="32" rx="7" fill="#e0a94a"/><path d="M7 24h18v2H7zM9 13h4v9H9zM14.5 9h4v13h-4zM20 15h4v7h-4z" fill="#121826"/></svg><span>ConstructOS</span></a>
-      <nav class="nav" aria-label="Main">
+      <a class="brand" href="index.html"><svg class="brand-mark" viewBox="0 0 20 21" aria-hidden="true" focusable="false"><path fill="currentColor" d="M0 19h20v2H0zM2 9h4.5v10H2zM7.75 6h4.5v13h-4.5zM13.5 11H18v8h-4.5zM9 2h2v4H9zM3 0h17v2H3zM17.4 2h1.2v3h-1.2zM16.5 5h3v1.9h-3z"/></svg><span>ConstructOS</span></a>
+      <nav class="nav nav--primary" aria-label="Main">
         <ul>
-          <li><a href="index.html">Home</a></li>
-          <li><a href="features.html" aria-current="page">Features</a></li>
-          <li><a href="pricing.html">Pricing</a></li>
-          <li><a href="onboarding.html">Onboarding</a></li>
-          <li><a href="support.html">Support</a></li>
-          <li><a href="contact.html">Request a demo</a></li>
-          <li><a class="signin" href="https://app.constructos.co.ke/login">Sign in</a></li>
+            <li><a href="features.html" aria-current="page">Features</a></li>
+            <li><a href="index.html#mobile">Mobile apps</a></li>
+            <li><a href="onboarding.html">Onboarding</a></li>
+            <li><a href="pricing.html">Pricing</a></li>
+            <li><a href="support.html">Support</a></li>
         </ul>
       </nav>
+      <div class="header-actions">
+        <a class="btn btn--ghost btn--sm" href="https://app.constructos.co.ke/login">Sign in</a>
+        <a class="btn btn--primary btn--sm" href="contact.html">Request a demo</a>
+      </div>
+      <details class="menu">
+        <summary><svg class="i icon-open" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M4 7h16M4 12h16M4 17h16"/></svg><svg class="i icon-close" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M6 6l12 12M18 6L6 18"/></svg><span>Menu</span></summary>
+        <div class="menu-panel">
+          <nav aria-label="Main">
+            <ul>
+            <li><a href="features.html" aria-current="page">Features</a></li>
+            <li><a href="index.html#mobile">Mobile apps</a></li>
+            <li><a href="onboarding.html">Onboarding</a></li>
+            <li><a href="pricing.html">Pricing</a></li>
+            <li><a href="support.html">Support</a></li>
+            <li><a href="contact.html">Contact</a></li>
+            </ul>
+          </nav>
+          <div class="actions">
+            <a class="btn btn--primary" href="contact.html">Request a demo</a>
+            <a class="btn btn--ghost" href="https://app.constructos.co.ke/login">Sign in</a>
+          </div>
+        </div>
+      </details>
     </div>
   </header>
   <main id="main">
-<div class="page-head">
+    <section class="page-head" aria-labelledby="page-title">
       <div class="wrap">
-        <h1>Features</h1>
-        <p>What ConstructOS does today, for the office on the web and for supervisors on site.</p>
+        <p class="eyebrow">Features</p>
+        <h1 id="page-title">Everything your sites record, in one system</h1>
+        <p>What ConstructOS does today, for the office on the web and for supervisors on site. Screens show fictitious sample data.</p>
+        <ul class="chips" aria-label="Jump to a feature">
+          <li><a href="#projects">Projects and sites</a></li><li><a href="#attendance">Attendance</a></li><li><a href="#labour">Labour cost</a></li><li><a href="#deliveries">Deliveries</a></li><li><a href="#inventory">Inventory</a></li><li><a href="#budgets">Budgets</a></li><li><a href="#invoices">Invoices</a></li><li><a href="#contractors">Contractors</a></li><li><a href="#instructions">Instructions</a></li><li><a href="#drawings">Drawings</a></li><li><a href="#schedules">Schedules</a></li><li><a href="#reports">Reports</a></li><li><a href="#access">Access</a></li><li><a href="#mobile">Mobile apps</a></li>
+        </ul>
+      </div>
+    </section>
+
+    <div class="section">
+      <div class="wrap">
+        <section class="feature-block" id="projects" aria-labelledby="projects-title">
+          <div class="feature-block__text">
+            <p class="eyebrow">Projects and sites</p>
+            <h2 id="projects-title">Organise every project and site</h2>
+            <p>Organise your company into projects, and each project into its sites. Attendance, labour, deliveries and stock are recorded against the site where they happened, so each site's records stay together.</p>
+            <ul class="checklist"><li>Assign workers to the sites they work on</li><li>Add team members to the projects they work on</li><li>Site supervisors record work only for the sites they are assigned to</li><li>Each company's records are kept separate from every other company's</li></ul>
+          </div>
+          <div class="feature-block__media"><div class="browser"><div class="browser__bar" aria-hidden="true"><span class="browser__dots"><i></i><i></i><i></i></span><span class="browser__url"><svg class="i" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><rect x="5" y="10.5" width="14" height="10.5" rx="2"/><path d="M8.5 10.5v-3a3.5 3.5 0 0 1 7 0v3"/></svg>app.constructos.co.ke</span><span class="browser__spacer"></span></div><picture><source type="image/webp" srcset="assets/img/screens/site-960.webp 960w, assets/img/screens/site-1600.webp 1600w" sizes="(min-width: 1220px) 700px, (min-width: 920px) 58vw, 92vw"><img src="assets/img/screens/site-960.jpg" width="960" height="600" alt="Site page: today's attendance summary, the contractor schedule's progress and the workers assigned to the site" loading="lazy" decoding="async"></picture></div></div>
+        </section>
+        <section class="feature-block" id="attendance" aria-labelledby="attendance-title">
+          <div class="feature-block__text">
+            <p class="eyebrow">Attendance</p>
+            <h2 id="attendance-title">Daily attendance for every worker</h2>
+            <p>Mark each worker present, late, half day, absent or excused, with check-in and check-out times. There is one record per worker, per site, per day.</p>
+            <ul class="checklist"><li>Worker records with trade and daily rate</li><li>Daily counts by attendance status</li><li>Workers who have left cannot be given attendance or hours</li><li>Only a company administrator can reactivate a worker</li></ul>
+          </div>
+          <div class="feature-block__media"><div class="browser"><div class="browser__bar" aria-hidden="true"><span class="browser__dots"><i></i><i></i><i></i></span><span class="browser__url"><svg class="i" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><rect x="5" y="10.5" width="14" height="10.5" rx="2"/><path d="M8.5 10.5v-3a3.5 3.5 0 0 1 7 0v3"/></svg>app.constructos.co.ke</span><span class="browser__spacer"></span></div><picture><source type="image/webp" srcset="assets/img/screens/attendance-960.webp 960w, assets/img/screens/attendance-1600.webp 1600w" sizes="(min-width: 1220px) 700px, (min-width: 920px) 58vw, 92vw"><img src="assets/img/screens/attendance-960.jpg" width="960" height="547" alt="Attendance for one site: counts of present, absent, late, half-day and excused workers, and each worker's trade, status, check-in time and who recorded it" loading="lazy" decoding="async"></picture></div></div>
+        </section>
+        <section class="feature-block" id="labour" aria-labelledby="labour-title">
+          <div class="feature-block__text">
+            <p class="eyebrow">Labour cost</p>
+            <h2 id="labour-title">Hours and labour cost per worker</h2>
+            <p>Record the hours each worker worked on each site. Cost is worked out from the worker's daily rate, the same way everywhere, and totals are kept per currency.</p>
+            <ul class="checklist"><li>Worker-days and total labour cost at a glance</li><li>Supervisors record hours without seeing wages</li><li>Each entry shows who logged it</li><li>Labour reports by date range, exported as CSV, Excel or PDF</li></ul>
+          </div>
+          <div class="feature-block__media"><div class="browser"><div class="browser__bar" aria-hidden="true"><span class="browser__dots"><i></i><i></i><i></i></span><span class="browser__url"><svg class="i" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><rect x="5" y="10.5" width="14" height="10.5" rx="2"/><path d="M8.5 10.5v-3a3.5 3.5 0 0 1 7 0v3"/></svg>app.constructos.co.ke</span><span class="browser__spacer"></span></div><picture><source type="image/webp" srcset="assets/img/screens/labour-960.webp 960w, assets/img/screens/labour-1600.webp 1600w" sizes="(min-width: 1220px) 700px, (min-width: 920px) 58vw, 92vw"><img src="assets/img/screens/labour-960.jpg" width="960" height="600" alt="Labour register: worker-days and total labour cost, then each worker's hours, daily rate, wage and who logged the entry" loading="lazy" decoding="async"></picture></div></div>
+        </section>
+        <section class="feature-block" id="deliveries" aria-labelledby="deliveries-title">
+          <div class="feature-block__text">
+            <p class="eyebrow">Deliveries</p>
+            <h2 id="deliveries-title">Record, inspect and accept each delivery</h2>
+            <p>Record each delivery as it arrives, with the quantity ordered and delivered, its inspection result, and whether you accept it, partly accept it or reject it.</p>
+            <ul class="checklist"><li>Only the accepted quantity enters stock, and only once</li><li>Inspection result and acceptance status on every delivery</li><li>Who received each delivery</li><li>Delivery reports for the office</li></ul>
+          </div>
+          <div class="feature-block__media"><div class="browser"><div class="browser__bar" aria-hidden="true"><span class="browser__dots"><i></i><i></i><i></i></span><span class="browser__url"><svg class="i" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><rect x="5" y="10.5" width="14" height="10.5" rx="2"/><path d="M8.5 10.5v-3a3.5 3.5 0 0 1 7 0v3"/></svg>app.constructos.co.ke</span><span class="browser__spacer"></span></div><picture><source type="image/webp" srcset="assets/img/screens/deliveries-960.webp 960w, assets/img/screens/deliveries-1600.webp 1600w" sizes="(min-width: 1220px) 700px, (min-width: 920px) 58vw, 92vw"><img src="assets/img/screens/deliveries-960.jpg" width="960" height="427" alt="Delivery records for a site: supplier, item, quantity ordered and delivered, inspection result, acceptance status and who received it" loading="lazy" decoding="async"></picture></div></div>
+        </section>
+        <section class="feature-block" id="inventory" aria-labelledby="inventory-title">
+          <div class="feature-block__text">
+            <p class="eyebrow">Site inventory</p>
+            <h2 id="inventory-title">Know what is on each site</h2>
+            <p>Stock is kept per site and per material. Record material used, correct stock with an adjustment that records why, and set a low-stock level for each material.</p>
+            <ul class="checklist"><li>Low-stock warnings when a material reaches its level</li><li>Usage, deliveries and adjustments kept as a history</li><li>Stock never goes below zero</li></ul>
+          </div>
+          <div class="feature-block__media"><div class="browser"><div class="browser__bar" aria-hidden="true"><span class="browser__dots"><i></i><i></i><i></i></span><span class="browser__url"><svg class="i" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><rect x="5" y="10.5" width="14" height="10.5" rx="2"/><path d="M8.5 10.5v-3a3.5 3.5 0 0 1 7 0v3"/></svg>app.constructos.co.ke</span><span class="browser__spacer"></span></div><picture><source type="image/webp" srcset="assets/img/screens/inventory-960.webp 960w, assets/img/screens/inventory-1600.webp 1600w" sizes="(min-width: 1220px) 700px, (min-width: 920px) 58vw, 92vw"><img src="assets/img/screens/inventory-960.jpg" width="960" height="427" alt="Site inventory: current quantity for each material, a low-stock warning, and actions to record usage, adjust stock and set a low-stock level" loading="lazy" decoding="async"></picture></div></div>
+        </section>
+        <section class="feature-block" id="budgets" aria-labelledby="budgets-title">
+          <div class="feature-block__text">
+            <p class="eyebrow">Budgets</p>
+            <h2 id="budgets-title">Budgets with committed and actual spend</h2>
+            <p>Set each project's budget by category and line item, then follow what is committed, what has been spent and what remains.</p>
+            <ul class="checklist"><li>Budgeted, committed, actual spend and remaining for each category</li><li>Variation orders recorded against the budget</li><li>Budgets approved and locked</li><li>Totals and utilisation shown per currency</li></ul>
+          </div>
+          <div class="feature-block__media"><div class="browser"><div class="browser__bar" aria-hidden="true"><span class="browser__dots"><i></i><i></i><i></i></span><span class="browser__url"><svg class="i" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><rect x="5" y="10.5" width="14" height="10.5" rx="2"/><path d="M8.5 10.5v-3a3.5 3.5 0 0 1 7 0v3"/></svg>app.constructos.co.ke</span><span class="browser__spacer"></span></div><picture><source type="image/webp" srcset="assets/img/screens/budget-960.webp 960w, assets/img/screens/budget-1600.webp 1600w" sizes="(min-width: 1220px) 700px, (min-width: 920px) 58vw, 92vw"><img src="assets/img/screens/budget-960.jpg" width="960" height="600" alt="Project budget: total budgeted, committed, actual spend and remaining, then the same figures for each budget category" loading="lazy" decoding="async"></picture></div></div>
+        </section>
+        <section class="feature-block" id="invoices" aria-labelledby="invoices-title">
+          <div class="feature-block__text">
+            <p class="eyebrow">Invoices and payments</p>
+            <h2 id="invoices-title">Invoices from approval to payment</h2>
+            <p>Record invoices from contractors, consultants and suppliers and follow each one through draft, submitted, approved, partly paid and paid, or overdue, in dispute and cancelled.</p>
+            <ul class="checklist"><li>Payments recorded against each invoice, never more than its total</li><li>An approval is refused if the invoice changed after the approver opened it</li><li>Amounts totalled per currency and never added across currencies</li><li>Invoices still owed shown apart from those in dispute</li></ul>
+          </div>
+          <div class="feature-block__media"><div class="media-stack"><div class="media-stack__back"><div class="browser"><div class="browser__bar" aria-hidden="true"><span class="browser__dots"><i></i><i></i><i></i></span><span class="browser__url"><svg class="i" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><rect x="5" y="10.5" width="14" height="10.5" rx="2"/><path d="M8.5 10.5v-3a3.5 3.5 0 0 1 7 0v3"/></svg>app.constructos.co.ke</span><span class="browser__spacer"></span></div><picture><source type="image/webp" srcset="assets/img/screens/invoices-960.webp 960w, assets/img/screens/invoices-1600.webp 1600w" sizes="(min-width: 1220px) 700px, (min-width: 920px) 58vw, 92vw"><img src="assets/img/screens/invoices-960.jpg" width="960" height="600" alt="Invoices: total value, paid, outstanding, in dispute and overdue, and a card for each invoice with its status and payment progress" loading="lazy" decoding="async"></picture></div></div><div class="media-stack__front"><div class="browser"><div class="browser__bar" aria-hidden="true"><span class="browser__dots"><i></i><i></i><i></i></span><span class="browser__url"><svg class="i" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><rect x="5" y="10.5" width="14" height="10.5" rx="2"/><path d="M8.5 10.5v-3a3.5 3.5 0 0 1 7 0v3"/></svg>app.constructos.co.ke</span><span class="browser__spacer"></span></div><picture><source type="image/webp" srcset="assets/img/screens/invoice-960.webp 960w, assets/img/screens/invoice-1600.webp 1600w" sizes="(min-width: 1220px) 480px, (min-width: 920px) 40vw, 86vw"><img src="assets/img/screens/invoice-960.jpg" width="960" height="600" alt="Invoice detail: total amount, amount paid and outstanding, payment progress, approval details and invoice information" loading="lazy" decoding="async"></picture></div></div></div></div>
+        </section>
+        <section class="feature-block" id="contractors" aria-labelledby="contractors-title">
+          <div class="feature-block__text">
+            <p class="eyebrow">Contractors</p>
+            <h2 id="contractors-title">The contractors on your projects</h2>
+            <p>Keep each contractor's details and trade in one register, assign them schedule tasks and record their invoices.</p>
+            <ul class="checklist"><li>Status and trade for each contractor</li><li>Schedule tasks assigned to contractors</li><li>Contractor invoices through approval and payment</li><li>A contractors report</li></ul>
+          </div>
+          <div class="feature-block__media"><div class="browser"><div class="browser__bar" aria-hidden="true"><span class="browser__dots"><i></i><i></i><i></i></span><span class="browser__url"><svg class="i" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><rect x="5" y="10.5" width="14" height="10.5" rx="2"/><path d="M8.5 10.5v-3a3.5 3.5 0 0 1 7 0v3"/></svg>app.constructos.co.ke</span><span class="browser__spacer"></span></div><picture><source type="image/webp" srcset="assets/img/screens/contractors-960.webp 960w, assets/img/screens/contractors-1600.webp 1600w" sizes="(min-width: 1220px) 700px, (min-width: 920px) 58vw, 92vw"><img src="assets/img/screens/contractors-960.jpg" width="960" height="427" alt="Contractors register: each contractor with its status and trade" loading="lazy" decoding="async"></picture></div></div>
+        </section>
+        <section class="feature-block" id="instructions" aria-labelledby="instructions-title">
+          <div class="feature-block__text">
+            <p class="eyebrow">Site instructions</p>
+            <h2 id="instructions-title">Instructions and recommendations, followed up</h2>
+            <p>Log instructions and recommendations with a category, a priority and a target action date, and follow each one until it is resolved.</p>
+            <ul class="checklist"><li>Status from open and acknowledged to in progress and resolved</li><li>The contractor's response and resolution notes</li><li>Link an instruction to a site or a drawing</li><li>A consultants report</li></ul>
+          </div>
+          <div class="feature-block__media"><div class="browser"><div class="browser__bar" aria-hidden="true"><span class="browser__dots"><i></i><i></i><i></i></span><span class="browser__url"><svg class="i" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><rect x="5" y="10.5" width="14" height="10.5" rx="2"/><path d="M8.5 10.5v-3a3.5 3.5 0 0 1 7 0v3"/></svg>app.constructos.co.ke</span><span class="browser__spacer"></span></div><picture><source type="image/webp" srcset="assets/img/screens/instructions-960.webp 960w, assets/img/screens/instructions-1600.webp 1600w" sizes="(min-width: 1220px) 700px, (min-width: 920px) 58vw, 92vw"><img src="assets/img/screens/instructions-960.jpg" width="960" height="427" alt="Consultant instructions: each instruction or recommendation with its status, priority, category, date and due date" loading="lazy" decoding="async"></picture></div></div>
+        </section>
+        <section class="feature-block" id="drawings" aria-labelledby="drawings-title">
+          <div class="feature-block__text">
+            <p class="eyebrow">Drawings</p>
+            <h2 id="drawings-title">A drawing register with every revision</h2>
+            <p>Upload drawing revisions and approve them for construction. Approving a revision supersedes the earlier ones, so the current revision is clear.</p>
+            <ul class="checklist"><li>Revision history with who approved each revision</li><li>Comments on each revision</li><li>Supervisors open the drawing PDFs for their site</li><li>Number and discipline for each drawing</li></ul>
+          </div>
+          <div class="feature-block__media"><div class="browser"><div class="browser__bar" aria-hidden="true"><span class="browser__dots"><i></i><i></i><i></i></span><span class="browser__url"><svg class="i" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><rect x="5" y="10.5" width="14" height="10.5" rx="2"/><path d="M8.5 10.5v-3a3.5 3.5 0 0 1 7 0v3"/></svg>app.constructos.co.ke</span><span class="browser__spacer"></span></div><picture><source type="image/webp" srcset="assets/img/screens/drawing-960.webp 960w, assets/img/screens/drawing-1600.webp 1600w" sizes="(min-width: 1220px) 700px, (min-width: 920px) 58vw, 92vw"><img src="assets/img/screens/drawing-960.jpg" width="960" height="547" alt="Drawing record with revision history: revision B is current and issued for construction, revision A is superseded" loading="lazy" decoding="async"></picture></div></div>
+        </section>
+        <section class="feature-block" id="schedules" aria-labelledby="schedules-title">
+          <div class="feature-block__text">
+            <p class="eyebrow">Schedules</p>
+            <h2 id="schedules-title">Schedules and task progress for each site</h2>
+            <p>Plan each site's work as tasks with planned and actual start and end dates, update progress as the work moves, and record why a task is delayed.</p>
+            <ul class="checklist"><li>Task status: not started, in progress, completed, delayed or blocked</li><li>Milestones for each task</li><li>Delayed and blocked tasks highlighted on the site and the dashboard</li></ul>
+          </div>
+          <div class="feature-block__media"><div class="browser"><div class="browser__bar" aria-hidden="true"><span class="browser__dots"><i></i><i></i><i></i></span><span class="browser__url"><svg class="i" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><rect x="5" y="10.5" width="14" height="10.5" rx="2"/><path d="M8.5 10.5v-3a3.5 3.5 0 0 1 7 0v3"/></svg>app.constructos.co.ke</span><span class="browser__spacer"></span></div><picture><source type="image/webp" srcset="assets/img/screens/schedule-960.webp 960w, assets/img/screens/schedule-1600.webp 1600w" sizes="(min-width: 1220px) 700px, (min-width: 920px) 58vw, 92vw"><img src="assets/img/screens/schedule-960.jpg" width="960" height="600" alt="Site schedule: total, completed and in-progress tasks, average progress, and a progress bar for each task, one of them marked delayed" loading="lazy" decoding="async"></picture></div></div>
+        </section>
+        <section class="feature-block" id="reports" aria-labelledby="reports-title">
+          <div class="feature-block__text">
+            <p class="eyebrow">Reports</p>
+            <h2 id="reports-title">Reports, exports and daily site reports</h2>
+            <p>Reports for labour, budget, invoices, deliveries, contractors, consultants and project health, with project and date filters where they apply, exported as CSV, Excel or PDF from the web app.</p>
+            <ul class="checklist"><li>Daily site reports written on the web and reviewed section by section</li><li>Finalise a daily report to PDF; reopening it keeps every earlier revision</li><li>A dashboard across every project and site</li></ul>
+          </div>
+          <div class="feature-block__media"><div class="browser"><div class="browser__bar" aria-hidden="true"><span class="browser__dots"><i></i><i></i><i></i></span><span class="browser__url"><svg class="i" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><rect x="5" y="10.5" width="14" height="10.5" rx="2"/><path d="M8.5 10.5v-3a3.5 3.5 0 0 1 7 0v3"/></svg>app.constructos.co.ke</span><span class="browser__spacer"></span></div><picture><source type="image/webp" srcset="assets/img/screens/reports-960.webp 960w, assets/img/screens/reports-1600.webp 1600w" sizes="(min-width: 1220px) 700px, (min-width: 920px) 58vw, 92vw"><img src="assets/img/screens/reports-960.jpg" width="960" height="600" alt="Reports and exports: report tabs, project and date filters, CSV, Excel and PDF export buttons, and a labour report" loading="lazy" decoding="async"></picture></div></div>
+        </section>
       </div>
     </div>
 
-    <section aria-labelledby="projects">
+    <section class="section section--alt" id="access" aria-labelledby="access-title">
       <div class="wrap">
-        <h2 id="projects">Projects and sites</h2>
-        <div class="grid">
-          <div class="card"><h3>Projects and sites</h3><p>Organise your company into projects, and each project into its sites. Records belong to the site where they happened.</p></div>
-          <div class="card"><h3>Supervisors on their own sites</h3><p>Supervisors record attendance, labour hours and deliveries only for the sites they are assigned to, and wages stay hidden from them.</p></div>
-          <div class="card"><h3>Your company only</h3><p>Each company's records are kept separate from every other company's.</p></div>
+        <div class="section-head">
+          <p class="eyebrow">Access</p>
+          <h2 id="access-title">Sign-in, roles and records</h2>
+          <p>Each person signs in with their own account and sees what their role and their sites allow.</p>
+        </div>
+        <ul class="cards" role="list">
+          <li class="card"><span class="icon-badge"><svg class="i" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M12 3l7.5 3v5.5c0 4.6-3.2 8.3-7.5 9.5-4.3-1.2-7.5-4.9-7.5-9.5V6z"/><path d="M9 12l2.2 2.2L15.5 10"/></svg></span><h3>Roles and site-level access</h3><p>Company admin, project manager, site supervisor, finance officer and more. Site supervisors record work only for the sites they are assigned to.</p></li>
+          <li class="card"><span class="icon-badge"><svg class="i" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="8" cy="15" r="4.25"/><path d="M11 12l9-9M16.5 6.5l2.75 2.75M14 9l2 2"/></svg></span><h3>Own password for everyone</h3><p>Each person chooses their own password through a one-time link. Administrators never see it.</p></li>
+          <li class="card"><span class="icon-badge"><svg class="i" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><rect x="5" y="10.5" width="14" height="10.5" rx="2"/><path d="M8.5 10.5v-3a3.5 3.5 0 0 1 7 0v3"/></svg></span><h3>Protected sign-in</h3><p>An account is temporarily locked after repeated failed sign-in attempts. Deactivating an account signs that person out everywhere.</p></li>
+          <li class="card"><span class="icon-badge"><svg class="i" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="10" cy="8" r="4"/><path d="M3 21a7 7 0 0 1 10.5-6.06"/><path d="M15.5 18.5l2 2 4-4"/></svg></span><h3>Who recorded what</h3><p>Attendance, hours, deliveries, stock movements and approvals show who recorded them.</p></li>
+          <li class="card"><span class="icon-badge"><svg class="i" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M3 3l18 18"/><path d="M10.6 6.1A9.9 9.9 0 0 1 12 6c5 0 8.5 4 9.5 6a13 13 0 0 1-2.9 3.7"/><path d="M6.6 7.6C4.6 8.9 3.2 10.7 2.5 12c1 2 4.5 6 9.5 6 1.5 0 2.8-.3 4-.9"/><path d="M9.9 9.9a3 3 0 0 0 4.2 4.2"/></svg></span><h3>Wages stay private</h3><p>Supervisors record attendance and hours without seeing wages.</p></li>
+          <li class="card"><span class="icon-badge"><svg class="i" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><ellipse cx="12" cy="6" rx="8" ry="3"/><path d="M4 6v12c0 1.66 3.58 3 8 3s8-1.34 8-3V6"/><path d="M4 12c0 1.66 3.58 3 8 3s8-1.34 8-3"/></svg></span><h3>Your company only</h3><p>Each company's records are kept separate from every other company's.</p></li>
+        </ul>
+      </div>
+    </section>
+
+    <section class="section section--dark mobile-band" id="mobile" aria-labelledby="mobile-title">
+      <div class="wrap">
+        <div class="split">
+          <div>
+            <p class="eyebrow">Mobile apps</p>
+            <h2 id="mobile-title">Android and iPhone apps for the site</h2>
+            <p class="lead">Supervisors record their sites' work from the phone. The apps are coming soon to Google Play and the App Store; until then, your team uses ConstructOS in a web browser.</p>
+            <ul class="checklist"><li>Attendance with check-in and check-out times</li><li>Labour hours for each worker</li><li>Delivery inspection and acceptance</li><li>Material usage and low-stock warnings</li><li>The site schedule</li></ul>
+            <div class="offline-note"><svg class="i" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M3 3l18 18"/><path d="M8.6 16.2a5 5 0 0 1 6.8 0"/><path d="M5.2 12.8a9.8 9.8 0 0 1 3.9-2.3"/><path d="M18.8 12.8a9.8 9.8 0 0 0-2.4-1.7"/><path d="M2 9.3a14.5 14.5 0 0 1 4.1-2.6"/><path d="M22 9.3a14.5 14.5 0 0 0-11.4-4.2"/><path d="M12 19.5h.01"/></svg><p><strong>Patchy signal on site?</strong> New attendance marks, check-ins and labour entries made in the app without a connection are kept on the phone and sent once the app is open and back online. Check-outs and changes need a connection.</p></div>
+            <div class="store-pills">
+            <span class="store-pill"><svg class="i" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><rect x="6.5" y="2.5" width="11" height="19" rx="2.5"/><path d="M11 18.5h2"/></svg><span><small>Android</small>Coming soon to Google Play</span></span>
+            <span class="store-pill"><svg class="i" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><rect x="6.5" y="2.5" width="11" height="19" rx="2.5"/><path d="M11 18.5h2"/></svg><span><small>iPhone</small>Coming soon to the App Store</span></span>
+          </div>
+          <!-- Store badges go here once the apps are published: the official Google Play and App Store
+               badge artwork from the stores' own badge pages, each linked to the app's store listing.
+               Then remove the hidden attribute and the "coming soon" pills above. -->
+          <div class="store-badges" hidden></div>
+          </div>
+          <div class="phones">
+            <div class="phone phone--android"><div class="phone__body"><div class="phone__screen"><picture><source type="image/webp" srcset="assets/img/mobile/android-inventory-360.webp 360w, assets/img/mobile/android-inventory-720.webp 720w" sizes="(min-width: 920px) 260px, 44vw"><img src="assets/img/mobile/android-inventory-540.jpg" width="540" height="960" alt="ConstructOS on Android: site inventory with a low-stock warning and the quantity and threshold for each material" loading="lazy" decoding="async"></picture></div></div></div>
+            <div class="phone phone--ios"><div class="phone__body"><div class="phone__screen"><picture><source type="image/webp" srcset="assets/img/mobile/iphone-attendance-360.webp 360w, assets/img/mobile/iphone-attendance-720.webp 720w" sizes="(min-width: 920px) 260px, 44vw"><img src="assets/img/mobile/iphone-attendance-540.jpg" width="540" height="1173" alt="ConstructOS on iPhone: daily attendance for a site with the attendance rate, present, late and absent counts, and the crew roster" loading="lazy" decoding="async"></picture></div></div></div>
+          </div>
         </div>
       </div>
     </section>
 
-    <section aria-labelledby="attendance">
+    <section class="section section--tight" aria-labelledby="cta-title">
       <div class="wrap">
-        <h2 id="attendance">Worker attendance</h2>
-        <div class="grid">
-          <div class="card"><h3>Daily attendance</h3><p>Mark each worker present, late, half day, absent or excused, with check-in and check-out times. One record per worker, per site, per day.</p></div>
-          <div class="card"><h3>Only active workers</h3><p>Workers who have left cannot be given attendance or hours. Only a company administrator can reactivate a worker.</p></div>
-        </div>
-      </div>
-    </section>
-
-    <section aria-labelledby="labour">
-      <div class="wrap">
-        <h2 id="labour">Labour hours and costs</h2>
-        <div class="grid">
-          <div class="card"><h3>Hours per worker per day</h3><p>Record the hours each worker worked on each site.</p></div>
-          <div class="card"><h3>Costs per currency</h3><p>Cost is worked out from the worker's daily rate, the same way everywhere, and totals are kept per currency.</p></div>
-          <div class="card"><h3>Wages stay private</h3><p>Supervisors record hours without seeing wages.</p></div>
-        </div>
-      </div>
-    </section>
-
-    <section aria-labelledby="deliveries">
-      <div class="wrap">
-        <h2 id="deliveries">Material deliveries</h2>
-        <div class="grid">
-          <div class="card"><h3>Record and inspect</h3><p>Record each delivery as it arrives and inspect it before it is accepted.</p></div>
-          <div class="card"><h3>Accept, partly accept or reject</h3><p>Accept the full delivery, accept part of it, or reject it. Only the accepted quantity enters stock, and only once.</p></div>
-        </div>
-      </div>
-    </section>
-
-    <section aria-labelledby="inventory">
-      <div class="wrap">
-        <h2 id="inventory">Site inventory</h2>
-        <div class="grid">
-          <div class="card"><h3>Usage against each material</h3><p>Record material used on site. Stock never goes below zero.</p></div>
-          <div class="card"><h3>Low-stock limits</h3><p>Set a low-stock limit for each material.</p></div>
-          <div class="card"><h3>Adjustments with a reason</h3><p>Correct stock with an adjustment that records why.</p></div>
-        </div>
-      </div>
-    </section>
-
-    <section aria-labelledby="finance">
-      <div class="wrap">
-        <h2 id="finance">Invoices and finance records</h2>
-        <div class="grid">
-          <div class="card"><h3>Invoices</h3><p>Record invoices from contractors, consultants and suppliers and follow each one through draft, submitted, approved, partly paid and paid, or overdue, in dispute and cancelled.</p></div>
-          <div class="card"><h3>Money per currency</h3><p>Amounts are totalled per currency and never added across currencies. Invoices still owed are shown apart from those in dispute.</p></div>
-          <div class="card"><h3>Budgets</h3><p>Keep project budgets with totals and utilisation shown per currency.</p></div>
-          <div class="card"><h3>Approvals match what was reviewed</h3><p>An approval is refused if the invoice changed after the approver opened it. Payments are checked one at a time, so the amount paid never exceeds the invoice total.</p></div>
-        </div>
-      </div>
-    </section>
-
-    <section aria-labelledby="daily-reports">
-      <div class="wrap">
-        <h2 id="daily-reports">Daily site reports</h2>
-        <div class="grid">
-          <div class="card"><h3>Write and review</h3><p>Write the day's report on the web and review it section by section.</p></div>
-          <div class="card"><h3>Finalise to PDF</h3><p>Finalise the report to a PDF. Reopening a report keeps every earlier revision.</p></div>
-        </div>
-      </div>
-    </section>
-
-    <section aria-labelledby="drawings">
-      <div class="wrap">
-        <h2 id="drawings">Drawings and documents</h2>
-        <div class="grid">
-          <div class="card"><h3>Drawings register</h3><p>Upload drawing revisions and approve them for construction. Older revisions are superseded automatically.</p></div>
-          <div class="card"><h3>Open drawings on site</h3><p>Supervisors open the drawing PDFs for their site.</p></div>
-        </div>
-      </div>
-    </section>
-
-    <section aria-labelledby="reports">
-      <div class="wrap">
-        <h2 id="reports">Reports and exports</h2>
-        <div class="grid">
-          <div class="card"><h3>Reports</h3><p>Labour, deliveries, budget, invoices, contractors, consultants, project health and the daily site report.</p></div>
-          <div class="card"><h3>Exports</h3><p>Export reports as CSV, Excel or PDF from the web app.</p></div>
-        </div>
-      </div>
-    </section>
-
-    <section aria-labelledby="security">
-      <div class="wrap">
-        <h2 id="security">Sign-in and records</h2>
-        <div class="grid">
-          <div class="card"><h3>Own password for everyone</h3><p>Each person chooses their own password through a one-time link. Administrators never see it.</p></div>
-          <div class="card"><h3>Protected sign-in</h3><p>An account is temporarily locked after repeated failed sign-in attempts. Deactivating an account signs that person out everywhere.</p></div>
-          <div class="card"><h3>Who recorded what</h3><p>ConstructOS records who created and changed each record.</p></div>
-        </div>
-      </div>
-    </section>
-    <section aria-labelledby="mobile">
-      <div class="wrap">
-        <h2 id="mobile">Android and iPhone apps <span class="tag">Coming soon</span></h2>
-        <p class="section-intro">The Android and iPhone apps for site supervisors are <strong>coming soon to Google Play and the App Store</strong>. Until they are published, your team uses ConstructOS in a web browser.</p>
-      </div>
-    </section>
-
-    <section aria-labelledby="next">
-      <div class="wrap">
-        <div class="cta">
-          <h2 id="next">Want to see it?</h2>
-          <p>We will walk you through ConstructOS with sample data.</p>
-          <div class="actions"><a class="btn btn-primary" href="contact.html">Request a demo</a></div>
+        <div class="cta-band">
+          <div class="cta-band__photo"><picture><source type="image/webp" srcset="assets/img/photos/site-hero-960.webp 960w, assets/img/photos/site-hero-1600.webp 1600w" sizes="(max-width: 700px) 320px, 100vw"><img src="assets/img/photos/site-hero-1600.jpg" width="1600" height="900" alt="" loading="lazy" decoding="async"></picture></div>
+          <p class="eyebrow">Request a demo</p>
+          <h2 id="cta-title">Want to see it with your own sites in mind?</h2>
+          <p>We walk you through ConstructOS with sample data and answer your questions about your projects and sites.</p>
+          <div class="actions">
+            <a class="btn btn--primary btn--lg" href="contact.html">Request a demo <svg class="i" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M5 12h14M13 6l6 6-6 6"/></svg></a>
+            <a class="btn btn--ghost btn--lg" href="https://app.constructos.co.ke/login">Sign in</a>
+          </div>
+          <p class="small">Prefer email? Write to <a href="mailto:sales@constructos.co.ke">sales@constructos.co.ke</a>.</p>
         </div>
       </div>
     </section>
   </main>
   <footer class="site-footer">
     <div class="wrap">
-      <p>ConstructOS. Construction site records for companies with several sites.</p>
-      <nav aria-label="Footer">
-        <ul>
-          <li><a href="contact.html">Contact sales</a></li>
-          <li><a href="support.html">Support</a></li>
-          <li><a href="privacy.html">Privacy notice (draft)</a></li>
-          <li><a href="terms.html">Terms of service (draft)</a></li>
-          <li><a href="https://app.constructos.co.ke/login">Sign in</a></li>
-        </ul>
-      </nav>
+      <div class="footer-top">
+        <div class="footer-brand">
+          <a class="brand" href="index.html"><svg class="brand-mark" viewBox="0 0 20 21" aria-hidden="true" focusable="false"><path fill="currentColor" d="M0 19h20v2H0zM2 9h4.5v10H2zM7.75 6h4.5v13h-4.5zM13.5 11H18v8h-4.5zM9 2h2v4H9zM3 0h17v2H3zM17.4 2h1.2v3h-1.2zM16.5 5h3v1.9h-3z"/></svg><span>ConstructOS</span></a>
+          <p>Construction management for companies running several projects and sites: site records, costs and documents in one system, for the site and the office.</p>
+        </div>
+        <nav class="footer-nav" aria-label="Footer">
+          <div class="footer-col">
+            <h2>Product</h2>
+            <ul>
+              <li><a href="features.html">Features</a></li>
+              <li><a href="index.html#mobile">Mobile apps</a></li>
+              <li><a href="onboarding.html">Onboarding</a></li>
+              <li><a href="pricing.html">Pricing</a></li>
+            </ul>
+          </div>
+          <div class="footer-col">
+            <h2>Account</h2>
+            <ul>
+              <li><a href="https://app.constructos.co.ke/login">Sign in</a></li>
+              <li><a href="privacy.html">Privacy notice (draft)</a></li>
+              <li><a href="terms.html">Terms of service (draft)</a></li>
+            </ul>
+          </div>
+          <div class="footer-col footer-col--contact">
+            <h2>Contact</h2>
+            <ul>
+              <li><a href="contact.html">Request a demo</a></li>
+              <li><a href="support.html">Support</a></li>
+              <li><a href="mailto:sales@constructos.co.ke">sales@constructos.co.ke</a></li>
+              <li><a href="mailto:support@constructos.co.ke">support@constructos.co.ke</a></li>
+            </ul>
+          </div>
+        </nav>
+      </div>
+      <div class="footer-base">
+        <p>ConstructOS &middot; Construction Management</p>
+        <p>Product screens on this website show fictitious sample data.</p>
+      </div>
     </div>
   </footer>
 </body>

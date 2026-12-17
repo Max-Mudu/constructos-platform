@@ -1,2 +1,4 @@
 User-agent: *
 Allow: /
+
+Sitemap: https://constructos.co.ke/sitemap.xml
