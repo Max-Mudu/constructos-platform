@@ -24,6 +24,8 @@
  * Numbers anywhere else are left as they are. The supervisor's saved notes
  * are never changed; only the copy sent to the provider is.
  */
+import { assertScanLength } from './limits';
+
 export const REDACTED_EMAIL = '[email removed]';
 export const REDACTED_PHONE = '[phone removed]';
 export const REDACTED_PIN = '[PIN removed]';
@@ -53,7 +55,12 @@ export interface RedactionResult {
 export const emptyRedactionCounts = (): RedactionCounts =>
   ({ email: 0, phone: 0, pin: 0, idNumber: 0, account: 0, paymentRef: 0 });
 
-const EMAIL = /[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}/g;
+// Each pattern below takes time in proportion to the length of the text
+// (limits.ts, ai-pattern-timing.test.ts).
+
+// The parts of an address have bounded lengths: up to 64 characters before
+// "@", labels of up to 63, at most 9 dots, and a last label of 2 to 24 letters.
+const EMAIL = /[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9-]{1,63}(?:\.[A-Za-z0-9-]{1,63}){0,8}\.[A-Za-z]{2,24}/g;
 
 // A separator inside a phone number: one space or hyphen.
 const S = '[ -]?';
@@ -67,8 +74,9 @@ const KENYA_INTL = [
   `(?:\\+|00)254${S}\\(?0?\\)?${S}\\d{3}${S}\\d{3}${S}\\d{3}`, // +254 712 345 678 · +254 (0)712 345 678 · 00254…
   `254${S}\\d{3}${S}\\d{3}${S}\\d{3}`,                         // 254712345678 · 254 712 345 678
 ].join('|');
-// Any other number written with a leading "+" and 8 to 15 digits.
-const OTHER_INTL = `\\+\\d{1,3}(?:${S}\\(?\\d{1,4}\\)?){2,6}`;
+// Any other number written with a leading "+" and 8 to 15 digits, one digit at
+// a time, each with an optional separator and brackets.
+const OTHER_INTL = `\\+\\d(?:${S}\\(?\\d\\)?){7,14}`;
 
 // Not inside a longer number or word, and not right after a decimal point.
 const PHONE = new RegExp(`(?<![\\w.+])(?:${KENYA_INTL}|${KENYA_LOCAL}|${OTHER_INTL})(?![\\w])`, 'g');
@@ -96,20 +104,28 @@ const ACCOUNT_AFTER_KEYWORD = new RegExp(
 
 const PAYMENT_CONTEXT = /\b(?:m-?pesa|payments?|paid|pay|paybill|till|lipa|malipo|transaction|receipt)\b/i;
 // Codes of 10 letters and digits with at least one digit and two letters ("QFT1ABC2DE").
-const PAYMENT_CODE = /(?<![\w-])(?=[A-Z0-9]*\d)(?=(?:[A-Z0-9]*[A-Z]){2})[A-Z0-9]{10}(?![\w-])/gi;
+const PAYMENT_CODE = /(?<![\w-])(?=[A-Z]{0,9}\d)(?=\d{0,8}[A-Z]\d{0,8}[A-Z])[A-Z0-9]{10}(?![\w-])/gi;
 // A code with at least one digit, written after "ref", "transaction", "receipt", "confirmation" or "code".
 const PAYMENT_AFTER_KEYWORD = new RegExp(
-  String.raw`(\b(?:ref|reference|transaction|trans|receipt|confirmation|code)\b${LINK})(?=[A-Z0-9]*\d)([A-Z0-9]{6,20})(?![\w-])`,
+  String.raw`(\b(?:ref|reference|transaction|trans|receipt|confirmation|code)\b${LINK})(?=[A-Z]{0,19}\d)([A-Z0-9]{6,20})(?![\w-])`,
   'gi',
 );
 
+/** Every pattern above, for the timing tests (ai-pattern-timing.test.ts). */
+export const REDACTION_PATTERNS: readonly RegExp[] = [
+  EMAIL, PHONE, KRA_PIN, ID_AFTER_KEYWORD, ID_AFTER_NO, ACCOUNT_AFTER_KEYWORD, PAYMENT_CONTEXT, PAYMENT_CODE,
+  PAYMENT_AFTER_KEYWORD,
+];
+
 const digitCount = (s: string) => s.replace(/\D/g, '').length;
 
+/** Throws NotesTooLongForAiError for a text longer than MAX_SCAN_CHARS. */
 export function redactForAi(text: string): RedactionResult {
   const counts = emptyRedactionCounts();
   let out = String(text ?? '');
+  assertScanLength(out);
   // E-mails first, so digits inside an address are never read as another number.
-  out = out.replace(EMAIL, () => { counts.email += 1; return REDACTED_EMAIL; });
+  if (out.includes('@')) out = out.replace(EMAIL, () => { counts.email += 1; return REDACTED_EMAIL; });
   // Account numbers before phone numbers: an account number may start with 0.
   out = out.replace(ACCOUNT_AFTER_KEYWORD, (match: string, lead: string, number: string) => {
     const digits = digitCount(number);

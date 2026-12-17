@@ -74,8 +74,10 @@ const TAG_NAMES = ['site_notes', 'report_context'] as const;
  * Matches the start of anything that could read as one of our delimiter tags,
  * opening or closing, tolerating whitespace, case and _/-/space separators:
  * "<site_notes", "</SITE_NOTES", "< / site-notes", "<report context".
+ * The white space after "/" is read only when there is a "/", so the time
+ * taken grows with the length of the text.
  */
-const DELIMITER_LIKE = /<(\s*\/?\s*)(site[\s_-]*notes|report[\s_-]*context)/gi;
+export const DELIMITER_LIKE = /<(\s*(?:\/\s*)?)(site[\s_-]*notes|report[\s_-]*context)/gi;
 
 /** U+200D ZERO WIDTH JOINER: breaks the tag without visibly changing the text. */
 const ZWJ = '‍';

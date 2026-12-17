@@ -41,6 +41,7 @@ import { ExtractionError, ExtractionErrorCode, ExtractionUsage, ReportExtractor 
 import {
   MinimisedForAi, extractionInputFrom, healthTermsBlockingAi, minimiseForAi, previewHashOf,
 } from './extractor/pre-send';
+import { MAX_NOTES_CHARS, NotesTooLongForAiError } from './extractor/limits';
 import { loadCompanyRecordsForAi } from './ai-records';
 import {
   AI_EXTRACTION_AUDIT_ENTITY, AI_EXTRACTION_RESULT_AUDIT_ENTITY, aiDraftingStatus, budgetReached, checkBudgetAlerts,
@@ -69,7 +70,7 @@ export interface DailyReportDeps {
 
 // ─── Limits ──────────────────────────────────────────────────────────────────
 
-export const MAX_RAW_INPUT_CHARS     = 20_000;
+export const MAX_RAW_INPUT_CHARS     = MAX_NOTES_CHARS;
 export const MAX_PHOTOS_PER_REPORT   = 30;
 export const MAX_PHOTO_BYTES         = 10 * 1024 * 1024;
 export const MAX_CAPTION_CHARS       = 300;
@@ -589,6 +590,9 @@ async function prepareAiRequest(
   assertDraft(report);
   await assertAiDraftingAvailable(actor.companyId);
   if (report.rawInput.trim() === '') throw validationError('Save some site notes before running extraction');
+  if (report.rawInput.length > MAX_NOTES_CHARS) {
+    throw validationError(`Notes longer than ${MAX_NOTES_CHARS} characters are not sent for AI drafting`);
+  }
 
   const [project, site, company, records] = await Promise.all([
     prisma.project.findUniqueOrThrow({ where: { id: projectId }, select: { name: true } }),
@@ -596,17 +600,24 @@ async function prepareAiRequest(
     prisma.company.findUniqueOrThrow({ where: { id: actor.companyId }, select: { timezone: true } }),
     loadCompanyRecordsForAi(actor.companyId),
   ]);
-  const minimised = minimiseForAi(
-    { rawInput: report.rawInput, reportDate: isoDate(report.reportDate), timezone: company.timezone },
-    records,
-  );
-
-  // A second line after the removals: notes about injuries or health are not
-  // sent, and the model is not asked for incidents. The project and site
-  // names are used here only, so "Lakeside Clinic" does not count; they are
-  // never sent.
+  let minimised: MinimisedForAi;
+  let terms: string[];
   const collectIncidents = sensitiveFieldsEnabled();
-  const terms = healthTermsBlockingAi(minimised.payload.notes, [project.name, site.name], collectIncidents);
+  try {
+    minimised = minimiseForAi(
+      { rawInput: report.rawInput, reportDate: isoDate(report.reportDate), timezone: company.timezone },
+      records,
+    );
+    // A second line after the removals: notes about injuries or health are not
+    // sent, and the model is not asked for incidents. The project and site
+    // names are used here only, so "Lakeside Clinic" does not count; they are
+    // never sent.
+    terms = healthTermsBlockingAi(minimised.payload.notes, [project.name, site.name], collectIncidents);
+  } catch (err) {
+    // Notes longer than the checks read are refused, never cut.
+    if (err instanceof NotesTooLongForAiError) throw validationError(err.message);
+    throw err;
+  }
   if (terms.length > 0) throw new DailyReportError(422, 'AI_SENSITIVE_NOTES', HEALTH_NOTES_MESSAGE, { terms });
 
   return { report, minimised, collectIncidents };

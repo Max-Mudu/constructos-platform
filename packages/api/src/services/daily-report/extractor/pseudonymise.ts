@@ -1,3 +1,4 @@
+import { assertScanLength } from './limits';
 import { REDACTED_ID, REDACTED_PHONE } from './redact';
 
 /**
@@ -22,6 +23,9 @@ import { REDACTED_ID, REDACTED_PHONE } from './redact';
  *
  * Names that are not in the company's records (a visitor, an inspector) are
  * not recognised here and are sent as written.
+ *
+ * The text is read in one pass of words: names are looked up in a map, never
+ * built into a pattern, so the work grows with the length of the text.
  */
 
 export type NameKind = 'worker' | 'person' | 'contractor' | 'supplier';
@@ -72,6 +76,7 @@ export const PLACEHOLDER = /\[\s*(Worker|Person|Contractor|Supplier)\s+(\d{1,4})
 const WORD = /[\p{L}\p{M}\p{N}]+(?:['’][\p{L}\p{M}\p{N}]+)*/gu;
 // What may stand between the words of one name: spaces, a hyphen, or "&" / "." with spaces.
 const NAME_GAP = /^(?:[ \t]+|[ \t]*[-&.][ \t]*)$/;
+const MAX_NAME_GAP = 16;
 const POSSESSIVE = /['’]s$/i;
 
 const HONORIFICS = new Set([
@@ -178,6 +183,7 @@ interface Token { start: number; end: number; raw: string }
  */
 export function pseudonymise(input: string, records: CompanyRecords): Pseudonymised {
   const counts: PseudonymCounts = { names: 0, idNumber: 0, phone: 0 };
+  assertScanLength(String(input ?? ''));
   let text = String(input ?? '').normalize('NFC')
     .replace(PLACEHOLDER, (_m, label: string, n: string) => `(${label} ${n})`);
 
@@ -192,23 +198,38 @@ export function pseudonymise(input: string, records: CompanyRecords): Pseudonymi
   const spans: Array<{ start: number; end: number; placeholder: string }> = [];
   if (keys.size > 0) {
     const tokens: Token[] = [...text.matchAll(WORD)].map((m) => ({ start: m.index!, end: m.index! + m[0].length, raw: m[0] }));
+    const tokenKeys = tokens.map((t) => keyWord(t.raw));
+    // The most words of a name that starts with each word; a word that starts no name is passed over at once.
+    const longestFrom = new Map<string, number>();
+    for (const key of keys.keys()) {
+      const words = key.split(' ');
+      longestFrom.set(words[0]!, Math.max(longestFrom.get(words[0]!) ?? 0, words.length));
+    }
     const joined = (from: number, n: number) => {
       for (let k = from; k < from + n - 1; k++) {
-        if (!NAME_GAP.test(text.slice(tokens[k]!.end, tokens[k + 1]!.start))) return false;
+        const gapStart = tokens[k]!.end;
+        const gapEnd = tokens[k + 1]!.start;
+        if (gapEnd - gapStart > MAX_NAME_GAP || !NAME_GAP.test(text.slice(gapStart, gapEnd))) return false;
       }
       return true;
     };
     let i = 0;
     while (i < tokens.length) {
       let matched = 0;
-      for (let n = Math.min(MAX_NAME_WORDS, tokens.length - i); n >= 1 && matched === 0; n--) {
+      const first = tokens[i]!;
+      // A one-word name may also be written with "'s" ("Baraka's").
+      const longest = Math.max(
+        longestFrom.get(tokenKeys[i]!) ?? 0,
+        POSSESSIVE.test(first.raw) && longestFrom.has(keyWord(first.raw.slice(0, -2))) ? 1 : 0,
+      );
+      for (let n = Math.min(longest, MAX_NAME_WORDS, tokens.length - i); n >= 1 && matched === 0; n--) {
         if (!joined(i, n)) continue;
         const last = tokens[i + n - 1]!;
         const lastForms = POSSESSIVE.test(last.raw)
           ? [{ word: last.raw, end: last.end }, { word: last.raw.slice(0, -2), end: last.end - 2 }]
           : [{ word: last.raw, end: last.end }];
         for (const form of lastForms) {
-          const key = [...tokens.slice(i, i + n - 1).map((t) => t.raw), form.word].map(keyWord).join(' ');
+          const key = [...tokenKeys.slice(i, i + n - 1), keyWord(form.word)].join(' ');
           const kinds = keys.get(key);
           if (!kinds) continue;
           const surface = text.slice(tokens[i]!.start, form.end);
@@ -257,6 +278,9 @@ export function pseudonymise(input: string, records: CompanyRecords): Pseudonymi
     restore: <T>(value: T): T => (surfaceOf.size === 0 ? value : restoreValue(value) as T),
   };
 }
+
+/** The patterns that read the notes, for the timing tests (ai-pattern-timing.test.ts). */
+export const PSEUDONYMISE_PATTERNS: readonly RegExp[] = [PLACEHOLDER, WORD, NUMBER_RUN];
 
 /** The text without placeholders: their digits are not numbers the supervisor wrote. */
 export function withoutPlaceholders(text: string): string {

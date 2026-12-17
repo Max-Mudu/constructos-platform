@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { findHealthTerms } from './health-terms';
+import { MAX_NOTES_CHARS, assertScanLength } from './limits';
 import { neutraliseDelimiters } from './prompt';
 import { CompanyRecords, NO_RECORDS, pseudonymise } from './pseudonymise';
 import { redactForAi } from './redact';
@@ -55,7 +56,12 @@ export function pickProviderFields(source: Readonly<Record<string, unknown>>): P
   return Object.freeze(payload);
 }
 
+/**
+ * The notes as sent and what was taken out. Throws NotesTooLongForAiError for
+ * notes longer than MAX_NOTES_CHARS: they are refused, never cut.
+ */
 export function minimiseForAi(report: ReportForAi, records: CompanyRecords = NO_RECORDS): MinimisedForAi {
+  assertScanLength(String(report.rawInput ?? ''), MAX_NOTES_CHARS);
   const redacted = redactForAi(report.rawInput);
   const named = pseudonymise(redacted.text, records);
   // Exactly the text the request carries in its notes block (prompt.ts applies the same, idempotently).

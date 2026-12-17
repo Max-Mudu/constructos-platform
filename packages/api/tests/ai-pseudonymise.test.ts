@@ -5,6 +5,7 @@
  * network. Every name and number is invented.
  */
 import { DailyReportDraftV1 } from '../src/services/daily-report/content.schema';
+import { MAX_NOTES_CHARS, NotesTooLongForAiError } from '../src/services/daily-report/extractor/limits';
 import { buildUserMessage } from '../src/services/daily-report/extractor/prompt';
 import { findUnsupportedNumbers } from '../src/services/daily-report/extractor/provenance';
 import { CompanyRecords, NO_RECORDS, pseudonymise } from '../src/services/daily-report/extractor/pseudonymise';
@@ -176,6 +177,13 @@ describe('the provider request: an explicit list of fields', () => {
     expect(previewHashOf('r1', pickProviderFields({ ...payload, notes: 'n ' }))).not.toBe(hash);
     expect(previewHashOf('r1', pickProviderFields({ ...payload, reportDate: '2026-12-15' }))).not.toBe(hash);
     expect(previewHashOf('r1', pickProviderFields({ ...payload, timezone: 'UTC' }))).not.toBe(hash);
+  });
+
+  it('notes longer than the maximum are refused, not cut', () => {
+    const at = 'a'.repeat(MAX_NOTES_CHARS);
+    expect(minimiseForAi({ rawInput: at, reportDate: '2026-12-14', timezone: 'UTC' }).payload.notes).toBe(at);
+    expect(() => minimiseForAi({ rawInput: `${at}a`, reportDate: '2026-12-14', timezone: 'UTC' }))
+      .toThrow(NotesTooLongForAiError);
   });
 });
 

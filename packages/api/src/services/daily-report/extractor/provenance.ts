@@ -108,7 +108,8 @@ export function numbersInText(text: string): Set<number> {
 
 const HOUR_UNITS = new Set(['hour', 'hours', 'hr', 'hrs', 'h']);
 const MINUTE_UNITS = new Set(['minute', 'minutes', 'min', 'mins']);
-const DIGIT_DURATION = /(\d+(?:\.\d+)?)\s*(hours?|hrs?|h|minutes?|mins?)\b/gi;
+// A number is read from its first digit only, so the time taken grows with the length of the text.
+export const DIGIT_DURATION = /(?<!\d)(\d+(?:\.\d+)?)\s*(hours?|hrs?|h|minutes?|mins?)\b/gi;
 
 /**
  * A number phrase starting at words[i]: "forty five" → 45, "2" → 2,
@@ -135,7 +136,7 @@ function numberPhraseAt(words: string[], i: number): { value: number; length: nu
 
 /** Minute phrases ("45 minutes", "forty-five mins"), removed before reading plain numbers for hoursLost. */
 const NUMBER_WORD = `(?:${[...Object.keys(TENS), ...Object.keys(ONES)].join('|')})`;
-const MINUTE_PHRASE = new RegExp(`(?:\\d+(?:\\.\\d+)?|${NUMBER_WORD}(?:[\\s-]+${NUMBER_WORD})?)\\s*(?:minutes?|mins?)\\b`, 'gi');
+export const MINUTE_PHRASE = new RegExp(`(?:(?<!\\d)\\d+(?:\\.\\d+)?|${NUMBER_WORD}(?:[\\s-]+${NUMBER_WORD})?)\\s*(?:minutes?|mins?)\\b`, 'gi');
 
 /** Durations stated in the notes, in hours (for hoursLost only; see the header). */
 export function durationHoursInText(text: string): Set<number> {

@@ -1,3 +1,5 @@
+import { assertScanLength } from './limits';
+
 /**
  * Clear mentions of injuries or health in site notes, in English and Swahili
  * (including common Sheng spellings). While SENSITIVE_DATA_FIELDS is disabled
@@ -11,22 +13,26 @@
  * hurt", "hakuna majeraha") and a few place names ("Homa Bay", "Hospital Road")
  * are not counted. A word that is part of the project or site name (for
  * example "Clinic" in "Lakeside Clinic") is ignored.
+ *
+ * The text is checked with every run of white space made one space, so the
+ * patterns use single spaces, and every repeat in them is bounded: checking
+ * takes time in proportion to the length of the text (limits.ts).
  */
-const EN: RegExp[] = [
+const EN: readonly RegExp[] = [
   /\binjur(?:y|ies|ed|e|es|ing)\b/gi,
   /\bwounded\b/gi,
   /\bhurt\b/gi,
   /\bhospital(?:s|i[sz]ed|i[sz]ation)?\b/gi,
   /\bclinic(?:s)?\b/gi,
   /\bambulance\b/gi,
-  /\bfirst[\s-]aid\b/gi,
+  /\bfirst[ -]aid\b/gi,
   /\bmedical\b/gi,
   /\bmedic(?:s)?\b/gi,
   /\bdoctor(?:s)?\b/gi,
   /\bnurse(?:s)?\b/gi,
   /\bsick(?:ness)?\b/gi,
   /\billness\b/gi,
-  /\b(?:fell|feeling|felt|is|was|were|are|got)\s+ill\b/gi,
+  /\b(?:fell|feeling|felt|is|was|were|are|got) ill\b/gi,
   /\bfever\b/gi,
   /\bmalaria\b/gi,
   /\btyphoid\b/gi,
@@ -43,58 +49,66 @@ const EN: RegExp[] = [
   /\bfatal(?:ity|ities)?\b/gi,
   /\bdied\b/gi,
   /\bdeath\b/gi,
-  /\bpassed\s+away\b/gi,
-  /\b(?:broke|broken|fractured?|sprained?|dislocated?|cut|hurt|injured|burnt|burned|crushed)\s+(?:his|her|their|my|a|the|one)?\s*(?:arm|leg|hand|finger|foot|feet|wrist|ankle|knee|back|head|eye|rib|shoulder|toe|neck)s?\b/gi,
+  /\bpassed away\b/gi,
+  /\b(?:broke|broken|fractured?|sprained?|dislocated?|cut|hurt|injured|burnt|burned|crushed) (?:(?:his|her|their|my|a|the|one) ?)?(?:arm|leg|hand|finger|foot|feet|wrist|ankle|knee|back|head|eye|rib|shoulder|toe|neck)s?\b/gi,
 ];
 
-const SW: RegExp[] = [
-  /\b\w*jeruhi\w*\b/gi,                       // kujeruhiwa, alijeruhiwa, majeruhi
-  /\b\w*jeraha\b/gi,                          // jeraha, majeraha
+// Up to 24 letters before or after a Swahili stem: a prefix such as "wali" or
+// "aliye", a suffix such as "wa" or "ni".
+const SW: readonly RegExp[] = [
+  /\b\w{0,24}jeruhi\w{0,24}/gi,               // kujeruhiwa, alijeruhiwa, majeruhi
+  /\b\w{0,24}jeraha\b/gi,                     // jeraha, majeraha
   /\bhospitali(?:ni)?\b/gi,
   /\bzahanati(?:ni)?\b/gi,
   /\bkliniki(?:ni)?\b/gi,
   /\bhosi\b/gi,                               // Sheng: hospital
-  /\b\w*gonjwa\b/gi,                          // mgonjwa, wagonjwa, ugonjwa, magonjwa
+  /\b\w{0,24}gonjwa\b/gi,                     // mgonjwa, wagonjwa, ugonjwa, magonjwa
   /\b(?:ana|ali|ame|wana|wali|wame|ku|nili|nime|tuli|tume|hu)ugua\b/gi,
   /\b(?:ana|ali|ame|wana|wali|wame|ku|nili|nime|tuli|tume|ata|wata|hu)umi(?:a|wa|zwa)\b/gi, // aliumia, ameumia, kuumia
   /\b(?:ana|ali|ame|wana|wali|wame|ku)umwa\b/gi, // anaumwa: is sick
   /\bhoma\b/gi,
   /\bdamu\b/gi,
-  /\b\w*daktari\b/gi,
-  /\b\w*uguzi\b/gi,                           // muuguzi, wauguzi
-  /\bhuduma\s+ya\s+kwanza\b/gi,
-  /\b\w*jamzito\b/gi,
+  /\b\w{0,24}daktari\b/gi,
+  /\b\w{0,24}uguzi\b/gi,                      // muuguzi, wauguzi
+  /\bhuduma ya kwanza\b/gi,
+  /\b\w{0,24}jamzito\b/gi,
   /\bujauzito\b/gi,
-  /\b\w*fariki\b/gi,
+  /\b\w{0,24}fariki\b/gi,
   /\b(?:kifo|vifo)\b/gi,
   /\b(?:ali|ame|wali|wame|ku)zimia\b/gi,
-  /\b\w*vunjika\s+(?:mguu|mkono|kidole|mbavu)\b/gi,
+  /\b\w{0,24}vunjika (?:mguu|mkono|kidole|mbavu)\b/gi,
 ];
 
-/** "No one was hurt" and the like: removed before matching. */
-const NEGATED: RegExp[] = [
-  /\b(?:no|zero|nil|without|not\s+any|never\s+any)\s+(?:(?:accidents?|incidents?|reported|serious|major|minor|lost[\s-]time)\s+(?:or|and|\/)?\s*)*(?:injur(?:y|ies)|illness(?:es)?|sickness)\b/gi,
-  /\b(?:no\s*one|nobody|none|no\s+worker|no\s+workers)\s+(?:was|were|got|has\s+been|have\s+been|is)?\s*(?:injured|hurt|sick)\b/gi,
-  /\bhakuna\s+(?:aliye|walio)?(?:umia|jeruhiwa|ugua)\b/gi,
-  /\bhakuna\s+(?:majeraha|jeraha|majeruhi|mgonjwa|wagonjwa|ajali\s+wala\s+majeraha)\b/gi,
+/** "No one was hurt" and the like: removed before matching. Up to four words between "no" and "injuries". */
+const NEGATED: readonly RegExp[] = [
+  /\b(?:no|zero|nil|without|not any|never any) (?:(?:accidents?|incidents?|reported|serious|major|minor|lost[ -]time) (?:(?:or|and|\/) ?)?){0,4}(?:injur(?:y|ies)|illness(?:es)?|sickness)\b/gi,
+  /\b(?:no ?one|nobody|none|no workers?) (?:(?:was|were|got|has been|have been|is) ?)?(?:injured|hurt|sick)\b/gi,
+  /\bhakuna (?:aliye|walio)?(?:umia|jeruhiwa|ugua)\b/gi,
+  /\bhakuna (?:majeraha|jeraha|majeruhi|mgonjwa|wagonjwa|ajali wala majeraha)\b/gi,
 ];
 
 /** Place names that contain a listed word: removed before matching. */
-const PLACES: RegExp[] = [
-  /\bhoma\s+bay\b/gi,
-  /\bhospital\s+(?:road|rd|street|st|hill|way|avenue|ave|junction|stage)\b/gi,
-  /\bbarabara\s+ya\s+hospitali\b/gi,
+const PLACES: readonly RegExp[] = [
+  /\bhoma bay\b/gi,
+  /\bhospital (?:road|rd|street|st|hill|way|avenue|ave|junction|stage)\b/gi,
+  /\bbarabara ya hospitali\b/gi,
 ];
+
+/** Every pattern above, for the timing tests (ai-pattern-timing.test.ts). */
+export const HEALTH_PATTERNS: readonly RegExp[] = [...EN, ...SW, ...NEGATED, ...PLACES];
 
 const MAX_TERMS = 5;
 
 /**
  * The health or injury words found in `text` (lower case, at most five, in
  * order of appearance). `ignore` holds names whose words are not counted, such
- * as the project and site names.
+ * as the project and site names. Throws NotesTooLongForAiError for a text
+ * longer than MAX_SCAN_CHARS.
  */
 export function findHealthTerms(text: string, ignore: readonly string[] = []): string[] {
-  let scan = String(text ?? '');
+  const source = String(text ?? '');
+  assertScanLength(source);
+  let scan = source.replace(/\s+/g, ' ');
   // Same-length replacement keeps positions, so overlapping matches compare correctly.
   for (const re of [...NEGATED, ...PLACES]) scan = scan.replace(re, (m) => ' '.repeat(m.length));
   // Whole words of the names: "Clinic" in "Lakeside Clinic" is ignored, "hurt" in "Hurtwood" is not.
@@ -104,7 +118,7 @@ export function findHealthTerms(text: string, ignore: readonly string[] = []): s
   for (const re of [...EN, ...SW]) {
     re.lastIndex = 0;
     for (const m of scan.matchAll(re)) {
-      const term = m[0].toLowerCase().replace(/\s+/g, ' ').trim();
+      const term = m[0].toLowerCase().trim();
       if (!term || term.split(' ').every((word) => ignoredWords.has(word))) continue;
       const start = m.index ?? 0;
       found.push({ start, end: start + m[0].length, term });

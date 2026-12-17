@@ -18,6 +18,7 @@ export { findUnsupportedNumbers } from './provenance';
 export { DAILY_REPORT_DRAFT_JSON_SCHEMA, DAILY_REPORT_DRAFT_JSON_SCHEMA_NO_INCIDENTS } from './draft-json-schema';
 export { redactForAi } from './redact';
 export { findHealthTerms } from './health-terms';
+export { MAX_NOTES_CHARS, NotesTooLongForAiError } from './limits';
 export { pseudonymise } from './pseudonymise';
 export type { CompanyRecords } from './pseudonymise';
 export {
