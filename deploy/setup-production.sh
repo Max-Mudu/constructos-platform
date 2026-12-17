@@ -16,7 +16,8 @@
 #      new generated passwords (deploy/db/create-app-role.sql,
 #      ops/backup/sql/backup-role.sql), always with certificate verification
 #   3. writes /etc/constructos/api.env, migrate.env and stack.env from the examples
-#      in deploy/ (root:deploy, 640) and the database CA certificate
+#      in deploy/ (root:deploy, 640) and the database CA certificate. With --force,
+#      the AI drafting lines of the earlier api.env (deploy/ai/) are kept as they were
 #   4. sets up the backups: account, /etc/constructos-backup, the scripts in
 #      /opt/constructos/ops/backup and the systemd units (installed, not started)
 #   5. makes the GitHub deploy key: the public half may only run deploy/remote.sh,
@@ -290,6 +291,49 @@ require_values() {
   done
 }
 
+# AI drafting settings, made with deploy/ai/ (docs/AI-ACTIVATION.md).
+AI_SETTING_KEYS=(DAILY_REPORT_AI_PROVIDER DAILY_REPORT_AI_MODEL DAILY_REPORT_AI_TIMEOUT_MS DAILY_REPORT_AI_COMPANY_ALLOWLIST
+                 DAILY_REPORT_AI_MONTHLY_BUDGET_USD DAILY_REPORT_AI_DAILY_CAP_PER_COMPANY DAILY_REPORT_AI_MONTHLY_CAP_PER_COMPANY
+                 DAILY_REPORT_AI_ALERT_EMAIL ANTHROPIC_API_KEY)
+
+# keep_ai_settings <earlier api.env> <new api.env>: the AI drafting lines of the
+# earlier file replace those of the new one (a line of the template keeps its
+# place; the others are added at the end), so --force neither switches AI
+# drafting off nor loses its key. Values are not shown.
+keep_ai_settings() {
+  local old="$1" new="$2" line name key
+  local -A old_values=() written=()
+  local -a kept=()
+  [ -f "$old" ] || return 0
+  while IFS= read -r line || [ -n "$line" ]; do
+    line="${line%$'\r'}"
+    [[ "$line" =~ ^([A-Za-z_][A-Za-z0-9_]*)=(.*)$ ]] || continue
+    name="${BASH_REMATCH[1]}"
+    for key in "${AI_SETTING_KEYS[@]}"; do
+      if [ "$name" = "$key" ]; then old_values[$key]="${BASH_REMATCH[2]}"; fi
+    done
+  done < "$old"
+  [ "${#old_values[@]}" -gt 0 ] || return 0
+  {
+    while IFS= read -r line || [ -n "$line" ]; do
+      if [[ "$line" =~ ^([A-Za-z_][A-Za-z0-9_]*)= ]] && [ -n "${old_values[${BASH_REMATCH[1]}]+set}" ]; then
+        name="${BASH_REMATCH[1]}"
+        if [ -z "${written[$name]+set}" ]; then printf '%s=%s\n' "$name" "${old_values[$name]}"; written[$name]=1; fi
+        continue
+      fi
+      printf '%s\n' "$line"
+    done < "$new"
+    for key in "${AI_SETTING_KEYS[@]}"; do
+      if [ -n "${old_values[$key]+set}" ] && [ -z "${written[$key]+set}" ]; then printf '%s=%s\n' "$key" "${old_values[$key]}"; fi
+    done
+  } > "$new.ai"
+  mv -f "$new.ai" "$new"
+  for key in "${AI_SETTING_KEYS[@]}"; do
+    if [ -n "${old_values[$key]+set}" ]; then kept+=("$key"); fi
+  done
+  ok "kept from the earlier api.env: ${kept[*]}"
+}
+
 existing_settings() {
   local f
   for f in "${SETTINGS_FILES[@]}"; do if [ -e "$f" ]; then printf '%s\n' "$f"; fi; done
@@ -553,6 +597,7 @@ write_settings() {
   [ "${ENV_VALUES[JWT_SECRET]}" != "${ENV_VALUES[JWT_REFRESH_SECRET]}" ] || die "the two JWT secrets are equal"
   render_env "$REPO/deploy/.env.production.example" "$PRIVATE/api.env"
   require_values "$PRIVATE/api.env" "${!ENV_VALUES[@]}"
+  keep_ai_settings "$CONFIG_DIR/api.env" "$PRIVATE/api.env"
   ENV_VALUES=([MIGRATION_DATABASE_URL]="postgresql://$DB_ADMIN:$(urlencode "$DB_ADMIN_PASSWORD")@$DB_HOST:$DB_PORT/$DB_NAME?$url_tls")
   render_env "$REPO/deploy/migrate.env.example" "$PRIVATE/migrate.env"
   ENV_VALUES=([APP_DOMAIN]="app.$DOMAIN" [API_DOMAIN]="api.$DOMAIN" [SITE_DOMAIN]="$DOMAIN" [ACME_EMAIL]="$ACME_EMAIL"

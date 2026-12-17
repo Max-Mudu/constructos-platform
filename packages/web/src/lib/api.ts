@@ -343,7 +343,12 @@ export const payPeriodLockApi = {
 
 export const companyApi = {
   // sensitiveDataFields: the data-minimisation setting (lib/sensitive-fields.ts).
-  get: () => request<{ company: import('./types').Company; sensitiveDataFields?: 'disabled' | 'enabled' }>('/companies/me'),
+  // aiDrafting: whether AI drafting of daily reports is offered (lib/ai-drafting.ts).
+  get: () => request<{
+    company: import('./types').Company;
+    sensitiveDataFields?: 'disabled' | 'enabled';
+    aiDrafting?: import('./ai-drafting').AiDraftingStatus;
+  }>('/companies/me'),
 
   update: (data: Partial<{ name: string; country: string; currency: string; timezone: string }>) =>
     request<{ company: import('./types').Company }>('/companies/me', {

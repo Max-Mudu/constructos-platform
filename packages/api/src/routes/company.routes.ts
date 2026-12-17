@@ -13,6 +13,7 @@ import {
 import { AppError } from '../utils/errors';
 import { BY_ADDRESS } from '../utils/rate-limit';
 import { sensitiveDataFields } from '../utils/sensitive-fields';
+import { aiDraftingStatus } from '../services/daily-report/ai-drafting';
 
 // companyId, canViewFinance, password and isActive are intentionally absent:
 // Zod strips unknown keys, so a client cannot supply them. The company comes
@@ -69,15 +70,19 @@ const updateCompanySchema = z.object({
 });
 
 export async function companyRoutes(fastify: FastifyInstance): Promise<void> {
-  // GET /api/v1/companies/me — any authenticated user sees their company, and
-  // the data-minimisation setting the web forms follow (utils/sensitive-fields.ts)
+  // GET /api/v1/companies/me — any authenticated user sees their company, the
+  // data-minimisation setting the web forms follow (utils/sensitive-fields.ts)
+  // and whether AI drafting is available to the company, with a reason code
+  // only (services/daily-report/ai-drafting.ts)
   fastify.get(
     '/me',
     { preHandler: [authenticate] },
     async (request, reply) => {
       try {
         const company = await companyService.getCompany(request.user.companyId);
-        return reply.send({ company, sensitiveDataFields: sensitiveDataFields() });
+        return reply.send({
+          company, sensitiveDataFields: sensitiveDataFields(), aiDrafting: await aiDraftingStatus(request.user.companyId),
+        });
       } catch (err) {
         if (err instanceof AppError) {
           return reply.status(err.statusCode).send({ error: err.message, code: err.code });
@@ -107,7 +112,9 @@ export async function companyRoutes(fastify: FastifyInstance): Promise<void> {
           parsed.data,
           request.user,
         );
-        return reply.send({ company, sensitiveDataFields: sensitiveDataFields() });
+        return reply.send({
+          company, sensitiveDataFields: sensitiveDataFields(), aiDrafting: await aiDraftingStatus(request.user.companyId),
+        });
       } catch (err) {
         if (err instanceof AppError) {
           return reply.status(err.statusCode).send({ error: err.message, code: err.code });

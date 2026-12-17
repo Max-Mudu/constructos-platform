@@ -203,6 +203,30 @@ export interface AiDraft {
   unsupportedNumbers: UnsupportedNumber[];
 }
 
+/** What was taken out of the notes before sending them for AI drafting. */
+export interface AiRemovedCounts {
+  /** Names from records the user may read, replaced with placeholders such as [Worker 1]. */
+  names: number;
+  email: number;
+  phone: number;
+  pin: number;
+  idNumber: number;
+  account: number;
+  paymentRef: number;
+}
+
+/** POST /:reportId/extract/preview: exactly what AI drafting would send. */
+export interface AiPreview {
+  /** The notes as they would be sent. */
+  notes: string;
+  /** YYYY-MM-DD */
+  reportDate: string;
+  timezone: string;
+  removed: AiRemovedCounts;
+  /** Sent back with POST /:reportId/extract to confirm this text. */
+  previewHash: string;
+}
+
 export interface DailyReport extends DailyReportSummary {
   project: { id: string; name: string };
   site: { id: string; name: string };

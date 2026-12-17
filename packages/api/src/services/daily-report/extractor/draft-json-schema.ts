@@ -102,3 +102,20 @@ export const DAILY_REPORT_DRAFT_JSON_SCHEMA: JsonSchema = object({
   })),
   remarks: text('Other relevant site remarks. No money, wages, rates or costs.'),
 });
+
+/**
+ * The same schema without safety.incidents, sent while SENSITIVE_DATA_FIELDS is
+ * disabled so the model is not asked for incidents at all. DailyReportDraftV1
+ * fills the missing list with [] when the answer is parsed.
+ */
+export const DAILY_REPORT_DRAFT_JSON_SCHEMA_NO_INCIDENTS: JsonSchema = (() => {
+  const copy = structuredClone(DAILY_REPORT_DRAFT_JSON_SCHEMA) as {
+    properties: { safety: { properties: Record<string, { description?: string }>; required: string[] } };
+  };
+  const safety = copy.properties.safety;
+  delete safety.properties['incidents'];
+  safety.required = safety.required.filter((key) => key !== 'incidents');
+  safety.properties['incidentsReported']!.description =
+    'true if the notes say an incident happened; false if they say there were none; otherwise null.';
+  return copy as unknown as JsonSchema;
+})();

@@ -16,7 +16,7 @@ import {
 } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { dailyReportApi, missingFromError } from '@/lib/daily-report-api';
-import type { DailyReport, DailyReportPhoto, SectionKey } from '@/lib/daily-report-types';
+import type { AiPreview, DailyReport, DailyReportPhoto, SectionKey } from '@/lib/daily-report-types';
 import { deepEqual, sanitizeContent, sanitizeSection } from './content';
 import { clearNotesBackup, readNotesBackup, writeNotesBackup } from './notes-backup';
 import { dailyKeys } from './paths';
@@ -32,6 +32,18 @@ export type NotesStatus = 'saved' | 'pending' | 'saving' | 'error' | 'conflict';
 export type ActionResult =
   | { ok: true }
   | { ok: false; error: ErrorView; conflict?: boolean; missing?: SectionKey[] };
+
+export type PreviewResult =
+  | { ok: true; preview: AiPreview }
+  | { ok: false; error: ErrorView };
+
+const NOTES_NOT_SAVED: ErrorView = {
+  code: 'NOTES_NOT_SAVED',
+  title: 'Notes not saved yet',
+  message: 'Your notes have not been saved, so the AI cannot read them yet. Check your connection and try again.',
+  retryable: true,
+  ai: true,
+};
 
 interface ReportContextValue {
   projectId: string;
@@ -54,7 +66,10 @@ interface ReportContextValue {
   /** Number of queued/in-flight writes. */
   pendingWrites: number;
   extracting: boolean;
-  extract: () => Promise<ActionResult>;
+  /** The text AI drafting would send, for the user to check. Nothing is sent. */
+  previewExtract: () => Promise<PreviewResult>;
+  /** Sends the checked text (its previewHash); refused with AI_PREVIEW_CHANGED if it changed since. */
+  extract: (previewHash: string) => Promise<ActionResult>;
   review: (action: ReviewAction) => Promise<ActionResult>;
   finalise: () => Promise<ActionResult>;
   reopen: (reason: string) => Promise<ActionResult>;
@@ -317,27 +332,28 @@ export function ReportProvider({
     }
   }, [saveNotesNow]);
 
-  // ── AI extraction ─────────────────────────────────────────────────────────
+  // ── AI extraction: check the text to send, then send it ──────────────────
 
-  const extract = useCallback(async (): Promise<ActionResult> => {
-    const saved = await flushNotes();
-    if (!saved) {
-      return {
-        ok: false,
-        error: {
-          code: 'NOTES_NOT_SAVED',
-          title: 'Notes not saved yet',
-          message: 'Your notes have not been saved, so the AI cannot read them yet. Check your connection and try again.',
-          retryable: true,
-          ai: true,
-        },
-      };
+  const previewExtract = useCallback(async (): Promise<PreviewResult> => {
+    // The API prepares the text from the saved notes.
+    if (!(await flushNotes())) return { ok: false, error: NOTES_NOT_SAVED };
+    try {
+      const { preview } = await dailyReportApi.previewExtract(projectId, siteId, reportId);
+      return { ok: true, preview };
+    } catch (err) {
+      return { ok: false, error: describeError(err, 'extract') };
     }
+  }, [flushNotes, projectId, siteId, reportId]);
+
+  const extract = useCallback(async (previewHash: string): Promise<ActionResult> => {
+    // Notes typed since the check are saved first; the API then refuses the old text.
+    const saved = await flushNotes();
+    if (!saved) return { ok: false, error: NOTES_NOT_SAVED };
     setExtracting(true);
     try {
       return await enqueue(async () => {
         try {
-          const { report: r } = await dailyReportApi.extract(projectId, siteId, reportId);
+          const { report: r } = await dailyReportApi.extract(projectId, siteId, reportId, previewHash);
           apply(r);
           return { ok: true } as const;
         } catch (err) {
@@ -508,12 +524,12 @@ export function ReportProvider({
   const value = useMemo<ReportContextValue>(() => ({
     projectId, siteId, reportId, report, loading, loadError, reload,
     notes, notesStatus, notesError, notesConflict, setNotes, flushNotes, resolveNotesConflict,
-    pendingWrites, extracting, extract, review, finalise, reopen,
+    pendingWrites, extracting, previewExtract, extract, review, finalise, reopen,
     addPhoto, replacePhoto, removePhoto, refreshPhotos,
   }), [
     projectId, siteId, reportId, report, loading, loadError, reload,
     notes, notesStatus, notesError, notesConflict, setNotes, flushNotes, resolveNotesConflict,
-    pendingWrites, extracting, extract, review, finalise, reopen,
+    pendingWrites, extracting, previewExtract, extract, review, finalise, reopen,
     addPhoto, replacePhoto, removePhoto, refreshPhotos,
   ]);
 

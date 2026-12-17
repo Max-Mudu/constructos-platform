@@ -23,6 +23,7 @@ import {
   assignUserToProject, buildMultipartFile, clearDatabase, createTestCompany,
   createTestProject, createTestSite, createTestUser, TestUser,
 } from './helpers/fixtures';
+import { previewThenExtract } from './helpers/ai-extract';
 
 // Sample output for manual review (outside the repo).
 const SAMPLE_DIR = process.env['DAILY_REPORT_SAMPLE_DIR'];
@@ -142,7 +143,7 @@ describe('Daily Site Report — complete journey', () => {
     report = res.json().report;
 
     // 3. AI draft — written only to aiDraft, never to content
-    res = await app.inject({ method: 'POST', url: `${w.base}/${report.id}/extract`, headers: auth(w.supervisor), payload: {} });
+    res = await previewThenExtract(app, `${w.base}/${report.id}`, auth(w.supervisor));
     expect(res.statusCode).toBe(200);
     report = res.json().report;
     expect(report.extractionStatus).toBe('succeeded');
@@ -288,7 +289,7 @@ describe('Daily Site Report — complete journey', () => {
         payload: { rawInput: NOTES, expectedUpdatedAt: report.updatedAt } });
       report = res.json().report;
 
-      res = await manualApp.inject({ method: 'POST', url: `${w.base}/${report.id}/extract`, headers: auth(w.supervisor), payload: {} });
+      res = await previewThenExtract(manualApp, `${w.base}/${report.id}`, auth(w.supervisor));
       expect(res.statusCode).toBe(503);
       expect(res.json().code).toBe('AI_UNAVAILABLE');
 

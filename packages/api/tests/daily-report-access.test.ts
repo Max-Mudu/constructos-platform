@@ -14,6 +14,7 @@ import {
   assignUserToProject, buildMultipartFile, clearDatabase, createTestCompany, createTestDailyReport,
   createTestProject, createTestSite, createTestUser, TEST_JPEG_BYTES, TestUser,
 } from './helpers/fixtures';
+import { currentPreviewHash } from './helpers/ai-extract';
 
 const storage = new MemoryStorageDriver();
 const renderPdf: RenderDailyReportPdf = async () => Buffer.from('%PDF-1.4 access-test');
@@ -120,7 +121,12 @@ async function callAll(user: TestUser, projectId: string, siteId: string, seed: 
     ['create',      async () => ({ method: 'POST',   url, headers: h, payload: { reportDate: '2026-04-10' } })],
     ['get',         async () => ({ method: 'GET',    url: `${url}/${seed.draftId}`, headers: h })],
     ['patch',       async () => ({ method: 'PATCH',  url: `${url}/${seed.draftId}`, headers: h, payload: { rawInput: 'edit', expectedUpdatedAt: await ts(seed.draftId) } })],
-    ['extract',     async () => ({ method: 'POST',   url: `${url}/${seed.draftId}/extract`, headers: h, payload: {} })],
+    ['preview',     async () => ({ method: 'POST',   url: `${url}/${seed.draftId}/extract/preview`, headers: h, payload: {} })],
+    // With the hash of the current preview when this user may see one; a hash that matches nothing otherwise.
+    ['extract',     async () => ({
+      method: 'POST', url: `${url}/${seed.draftId}/extract`, headers: h,
+      payload: { previewHash: await currentPreviewHash(app, `${url}/${seed.draftId}`, h) },
+    })],
     ['photoUpload', async () => {
       const mp = buildMultipartFile('x.jpg', 'image/jpeg', TEST_JPEG_BYTES);
       return { method: 'POST', url: `${url}/${seed.draftId}/photos`, headers: { ...h, ...mp.headers }, payload: mp.body };
@@ -136,7 +142,7 @@ async function callAll(user: TestUser, projectId: string, siteId: string, seed: 
   return out;
 }
 
-const ALL_ROUTES = ['list', 'create', 'get', 'patch', 'extract', 'photoUpload', 'photoPatch', 'photoDelete', 'finalise', 'reopen', 'pdf'];
+const ALL_ROUTES = ['list', 'create', 'get', 'patch', 'preview', 'extract', 'photoUpload', 'photoPatch', 'photoDelete', 'finalise', 'reopen', 'pdf'];
 const every = (status: number) => Object.fromEntries(ALL_ROUTES.map((r) => [r, status]));
 
 describe('role × route matrix', () => {
@@ -190,13 +196,13 @@ describe('role × route matrix', () => {
     const sup = await callAll(ctx.users.site_supervisor, ctx.project.id, ctx.siteA.id, ctx.a);
     // Sequential calls mutate state: the photo is deleted before finalise; finalise is last for the draft.
     expect(sup).toEqual({
-      list: 200, create: 201, get: 200, patch: 200, extract: 200, photoUpload: 201, photoPatch: 200,
+      list: 200, create: 201, get: 200, patch: 200, preview: 200, extract: 200, photoUpload: 201, photoPatch: 200,
       photoDelete: 204, finalise: 200, reopen: 403, pdf: 200,
     });
     const pmSeed = ctx.b;
     const pm = await callAll(ctx.users.project_manager, ctx.project.id, ctx.siteB.id, pmSeed);
     expect(pm).toEqual({
-      list: 200, create: 201, get: 200, patch: 200, extract: 200, photoUpload: 201, photoPatch: 200,
+      list: 200, create: 201, get: 200, patch: 200, preview: 200, extract: 200, photoUpload: 201, photoPatch: 200,
       photoDelete: 204, finalise: 200, reopen: 200, pdf: 200,
     });
     const final = await app.inject({ method: 'GET', url: `${base(ctx.project.id, ctx.siteB.id)}/${pmSeed.draftId}`, headers: auth(ctx.users.company_admin) });

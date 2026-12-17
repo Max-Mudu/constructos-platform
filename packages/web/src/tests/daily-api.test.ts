@@ -98,14 +98,19 @@ describe('dailyReportApi', () => {
     expect(missingFromError(e)).toEqual(['weather', 'remarks']);
   });
 
-  it('extract and reopen hit their routes with the contract bodies', async () => {
-    responses.push(json(200, { report: {} }), json(200, { report: {} }));
-    await dailyReportApi.extract('p1', 's1', 'r1');
+  it('extract preview, extract and reopen hit their routes with the contract bodies', async () => {
+    const preview = { notes: 'x', reportDate: '2026-12-14', timezone: 'Africa/Nairobi', removed: {}, previewHash: 'a'.repeat(64) };
+    responses.push(json(200, { preview }), json(200, { report: {} }), json(200, { report: {} }));
+    await expect(dailyReportApi.previewExtract('p1', 's1', 'r1')).resolves.toEqual({ preview });
+    await dailyReportApi.extract('p1', 's1', 'r1', 'a'.repeat(64));
     await dailyReportApi.reopen('p1', 's1', 'r1', 'Wrong count', 'U');
-    expect(calls[0].url).toBe(`${BASE}/r1/extract`);
+    expect(calls[0].url).toBe(`${BASE}/r1/extract/preview`);
+    expect(calls[0].init.method).toBe('POST');
     expect(JSON.parse(String(calls[0].init.body))).toEqual({});
-    expect(calls[1].url).toBe(`${BASE}/r1/reopen`);
-    expect(JSON.parse(String(calls[1].init.body))).toEqual({ reason: 'Wrong count', expectedUpdatedAt: 'U' });
+    expect(calls[1].url).toBe(`${BASE}/r1/extract`);
+    expect(JSON.parse(String(calls[1].init.body))).toEqual({ previewHash: 'a'.repeat(64) });
+    expect(calls[2].url).toBe(`${BASE}/r1/reopen`);
+    expect(JSON.parse(String(calls[2].init.body))).toEqual({ reason: 'Wrong count', expectedUpdatedAt: 'U' });
   });
 
   it('photo caption PATCH and DELETE (204)', async () => {

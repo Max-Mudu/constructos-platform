@@ -91,3 +91,41 @@ export function productionStartupWarnings(input: StartupWarningsInput): string[]
   }
   return warnings;
 }
+
+export interface AiStartupInput {
+  provider:         string;
+  hasApiKey:        boolean;
+  monthlyBudgetUsd: number | null;
+  allowlistCount:   number;
+  alertEmail:       string;
+  smtpHost:         string;
+  /** Malformed AI settings found while parsing (messages name variables only). */
+  problems:         readonly string[];
+}
+
+/**
+ * Why AI drafting is unavailable or unobserved, for the start-up log. Checked
+ * in every environment except tests. Names variables, never their values.
+ */
+export function aiStartupWarnings(input: AiStartupInput): string[] {
+  const warnings = [...input.problems];
+  if (input.provider !== 'anthropic') return warnings;
+  if (!input.hasApiKey) {
+    warnings.push('DAILY_REPORT_AI_PROVIDER is anthropic but ANTHROPIC_API_KEY is not set: AI drafting is unavailable.');
+  }
+  if (input.monthlyBudgetUsd === null) {
+    warnings.push(
+      'DAILY_REPORT_AI_PROVIDER is anthropic but DAILY_REPORT_AI_MONTHLY_BUDGET_USD is not set: ' +
+      'AI drafting is unavailable until a monthly budget is set.',
+    );
+  }
+  if (input.allowlistCount === 0) {
+    warnings.push('DAILY_REPORT_AI_COMPANY_ALLOWLIST is empty: AI drafting is not offered to any company.');
+  }
+  if (!input.alertEmail.trim()) {
+    warnings.push('DAILY_REPORT_AI_ALERT_EMAIL is not set: AI budget alerts are written to the log only.');
+  } else if (!input.smtpHost.trim()) {
+    warnings.push('SMTP_HOST is not set: AI budget alerts cannot be e-mailed and are written to the log only.');
+  }
+  return warnings;
+}

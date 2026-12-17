@@ -8,6 +8,12 @@ export interface EmailService {
    * configured. Rejects (with a link-free error) when SMTP delivery fails.
    */
   sendAccountSetupEmail(to: string, setupLink: string): Promise<boolean>;
+  /**
+   * An operator alert about AI drafting (budget used, provider paused). Plain
+   * text built by the API from figures only. Resolves true when handed to
+   * SMTP, false when SMTP is not configured; rejects with a code-only error.
+   */
+  sendAiAlertEmail(to: string, subject: string, text: string): Promise<boolean>;
 }
 
 /**
@@ -71,7 +77,8 @@ interface OutgoingEmail {
   /** Human label used in logs — never includes the link or recipient. */
   kind:    string;
   to:      string;
-  link:    string;
+  /** The one-time credential link, if the email carries one. */
+  link?:   string;
   subject: string;
   text:    string;
   html:    string;
@@ -103,7 +110,7 @@ async function deliver(email: OutgoingEmail): Promise<boolean> {
       );
     } else if (env.isCI) {
       console.log(`[email-dev] ${email.kind} email not sent (SMTP not configured; link not printed in CI)`);
-    } else if (env.DEV_PRINT_ACCOUNT_LINKS) {
+    } else if (env.DEV_PRINT_ACCOUNT_LINKS && email.link) {
       console.log(`[email-dev] ${email.kind} for ${email.to} → ${email.link}`);
     } else {
       console.log(
@@ -162,4 +169,17 @@ async function sendAccountSetupEmail(to: string, setupLink: string): Promise<boo
   });
 }
 
-export const emailService: EmailService = { sendPasswordResetEmail, sendAccountSetupEmail };
+const escapeHtml = (value: string): string =>
+  value.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+
+async function sendAiAlertEmail(to: string, subject: string, text: string): Promise<boolean> {
+  return deliver({
+    kind:    'AI drafting alert',
+    to,
+    subject,
+    text,
+    html:    wrapHtml(text.split(/\n\n/).map((p) => `<p>${escapeHtml(p)}</p>`).join('')),
+  });
+}
+
+export const emailService: EmailService = { sendPasswordResetEmail, sendAccountSetupEmail, sendAiAlertEmail };
