@@ -284,12 +284,12 @@ pass "a second run without --force refuses and changes nothing"
 AI_KEY="sk-ant-api03-$(openssl rand -hex 48)"
 AI_COMPANY=0f8fad5b-d9cb-469f-a165-70867728950e
 printf 'ANTHROPIC_API_KEY=%s\n' "$AI_KEY" | sudo tee -a "$API" > /dev/null
-sudo "$SOURCE/deploy/ai/ai-switch.sh" on --budget-usd 20 --companies "$AI_COMPANY" --alert-email "ops@$DOMAIN" > out-ai 2>&1 \
+root "$SOURCE/deploy/ai/ai-switch.sh" on --budget-usd 20 --companies "$AI_COMPANY" --alert-email "ops@$DOMAIN" > out-ai 2>&1 \
   || { cat out-ai; bad "ai-switch.sh on, as root on the set-up server"; }
 equals "ai-switch.sh on leaves api.env at 640 root:deploy" "$(mode "$API")" "640 root:deploy"
 equals "ai-switch.sh on: provider" "$(value "$API" DAILY_REPORT_AI_PROVIDER)" anthropic
 no_secrets out-ai "$AI_KEY"
-sudo "$SOURCE/deploy/ai/ai-switch.sh" status > out-ai 2>&1 || { cat out-ai; bad "ai-switch.sh status"; }
+root "$SOURCE/deploy/ai/ai-switch.sh" status > out-ai 2>&1 || { cat out-ai; bad "ai-switch.sh status"; }
 grep -q 'ANTHROPIC_API_KEY *set (never shown)' out-ai || { cat out-ai; bad "ai-switch.sh status: the key"; }
 no_secrets out-ai "$AI_KEY"
 
@@ -335,7 +335,7 @@ equals "--force keeps the AI monthly budget" "$(value "$API" DAILY_REPORT_AI_MON
 equals "--force keeps the AI company allowlist" "$(value "$API" DAILY_REPORT_AI_COMPANY_ALLOWLIST)" "$AI_COMPANY"
 equals "--force keeps the AI alert address" "$(value "$API" DAILY_REPORT_AI_ALERT_EMAIL)" "ops@$DOMAIN"
 same "--force keeps the API key" "$(value "$API" ANTHROPIC_API_KEY)" "$AI_KEY"
-sudo "$SOURCE/deploy/ai/ai-switch.sh" off > out-ai 2>&1 || { cat out-ai; bad "ai-switch.sh off"; }
+root "$SOURCE/deploy/ai/ai-switch.sh" off > out-ai 2>&1 || { cat out-ai; bad "ai-switch.sh off"; }
 equals "ai-switch.sh off" "$(value "$API" DAILY_REPORT_AI_PROVIDER)" disabled
 equals "ai-switch.sh off leaves api.env at 640 root:deploy" "$(mode "$API")" "640 root:deploy"
 
