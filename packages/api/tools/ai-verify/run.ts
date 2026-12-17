@@ -32,6 +32,7 @@ import { mkdirSync, writeFileSync } from 'fs';
 import path from 'path';
 import {
   AnthropicMessagesClient, AnthropicReportExtractor, DEFAULT_EXTRACTION_MODEL, requestPromptChars,
+  supportsServerSideFallback,
 } from '../../src/services/daily-report/extractor/anthropic';
 import {
   RemovedCounts, extractionInputFrom, healthTermsBlockingAi, minimiseForAi,
@@ -197,6 +198,8 @@ export async function runAiVerify(argv: string[], io: VerifyIo, deps: VerifyDeps
     // The SDK's own chain when no client is injected: `ant auth login` or ANTHROPIC_API_KEY.
     ...(deps.client ? { client: deps.client } : { credentials: 'sdk-default' as const }),
     model: args.model,
+    // Refusal fallback only for models that support it (never claude-haiku-5-5).
+    serverSideFallback: supportsServerSideFallback(args.model),
     // One request per fixture, so the spend check before it holds.
     maxRetries: 0,
     // Metadata only (codes, status, request id, class names), as the API logs it.

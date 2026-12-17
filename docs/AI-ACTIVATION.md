@@ -211,6 +211,15 @@ up to date with the model in use. Change the model with
 `ai-switch.sh on ... --model claude-haiku-5-5` only after a verification run
 with it.
 
+Server-side refusal fallback is asked for only with the models listed in
+`SERVER_SIDE_FALLBACK_MODELS` (`extractor/anthropic.ts`), now only
+`claude-sonnet-5-5`: a request it declines in the `cyber` or `frontier_llm`
+category is retried on Claude Sonnet 5 in the same call. Haiku 5.5 has no
+server-side fallback, so its requests carry neither the `fallbacks` parameter
+nor the beta header. A declined request that is not retried, or is declined
+again, gives no draft (`AI_NO_DRAFT`); the notes are kept and the user fills
+in the report.
+
 ## 9. Verification run (Owner decides; billed)
 
 `packages/api/tools/ai-verify` sends 26 fictitious Kenyan site notes (24 of

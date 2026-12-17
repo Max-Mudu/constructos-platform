@@ -1,6 +1,6 @@
 import { readFileSync } from 'fs';
 import { env } from '../../../utils/env';
-import { AnthropicReportExtractor } from './anthropic';
+import { AnthropicReportExtractor, supportsServerSideFallback } from './anthropic';
 import { FakeReportExtractor, FakeDraftInput } from './fake';
 import { ExtractionError, ExtractionResult, ReportExtractor } from './types';
 
@@ -37,7 +37,8 @@ export class DisabledReportExtractor implements ReportExtractor {
  * The extractor for the configured provider (env.DAILY_REPORT_AI_PROVIDER):
  *  - 'disabled'  → DisabledReportExtractor (throws AI_DISABLED)
  *  - 'fake'      → FakeReportExtractor (deterministic, no network)
- *  - 'anthropic' → AnthropicReportExtractor with the env model and timeout,
+ *  - 'anthropic' → AnthropicReportExtractor with the env model and timeout
+ *    (refusal fallback only for a model on SERVER_SIDE_FALLBACK_MODELS),
  *    authenticated with ANTHROPIC_API_KEY only. Without a key it fails every
  *    call with AI_UNAVAILABLE and never creates a client (ai-drafting.ts
  *    reports AI drafting as not configured before that).
@@ -54,6 +55,8 @@ export function getReportExtractor(): ReportExtractor {
         credentials: apiKey ? { apiKey } : null,
         model: env.DAILY_REPORT_AI_MODEL,
         timeoutMs: env.DAILY_REPORT_AI_TIMEOUT_MS,
+        // Refusal fallback only for models that support it (never claude-haiku-5-5).
+        serverSideFallback: supportsServerSideFallback(env.DAILY_REPORT_AI_MODEL),
       });
     }
     case 'fake':

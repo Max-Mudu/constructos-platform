@@ -20,7 +20,12 @@ import {
   DEFAULT_EXTRACTION_MODEL,
   ExtractorLogger,
   SERVER_SIDE_FALLBACK_BETA,
+  SERVER_SIDE_FALLBACK_MODELS,
+  requestPromptChars,
+  supportsServerSideFallback,
 } from '../src/services/daily-report/extractor/anthropic';
+import { roundUsd, upperBoundCostAnyModelUsd, upperBoundCostUsd } from '../src/services/daily-report/extractor/cost';
+import { getReportExtractor } from '../src/services/daily-report/extractor';
 import {
   DAILY_REPORT_DRAFT_JSON_SCHEMA, DAILY_REPORT_DRAFT_JSON_SCHEMA_NO_INCIDENTS,
 } from '../src/services/daily-report/extractor/draft-json-schema';
@@ -173,6 +178,76 @@ describe('AnthropicReportExtractor request shape', () => {
     expect(content.split('<site_notes>')).toHaveLength(2);
     expect(content.split('<report_context>')).toHaveLength(2);
     expect(content.split('</report_context>')).toHaveLength(2);
+  });
+});
+
+describe('server-side fallback only on models that support it', () => {
+  const INPUT = { rawInput: NOTES, context: CONTEXT };
+  /** maxCostUsd worked out here: each of the 2 attempts (maxRetries 1) at the model's prices, with or without a fallback re-run. */
+  const ceiling = (extractor: AnthropicReportExtractor, model: string, withFallback: boolean) => {
+    const chars = requestPromptChars(extractor.buildRequest(NOTES, CONTEXT));
+    const perAttempt = upperBoundCostUsd(model, chars, 16_000, 'us')
+      + (withFallback ? upperBoundCostAnyModelUsd(chars, 16_000, 'us') : 0);
+    return roundUsd(perAttempt * 2);
+  };
+
+  it('the list holds only claude-sonnet-5-5: not claude-haiku-5-5, nor any id not written exactly so', () => {
+    expect(SERVER_SIDE_FALLBACK_MODELS).toEqual(['claude-sonnet-5-5']);
+    expect(supportsServerSideFallback('claude-sonnet-5-5')).toBe(true);
+    for (const model of ['claude-haiku-5-5', 'claude-unknown-9', 'claude-sonnet-5-5-20990101', 'Claude-Sonnet-5-5', '']) {
+      expect([model, supportsServerSideFallback(model)]).toEqual([model, false]);
+    }
+  });
+
+  it('claude-haiku-5-5: no fallbacks and no beta header in the request, and no fallback term in the cost ceiling', async () => {
+    const { extractor, create } = make(response({ model: 'claude-haiku-5-5' }), { model: 'claude-haiku-5-5' });
+    await run(extractor);
+    const body = create.mock.calls[0]![0] as AnyResponse;
+    expect(body['model']).toBe('claude-haiku-5-5');
+    expect(body).not.toHaveProperty('fallbacks');
+    expect(body).not.toHaveProperty('betas');
+    expect(extractor.maxCostUsd(INPUT)).toBe(ceiling(extractor, 'claude-haiku-5-5', false));
+    // Control: asked for explicitly, the fallback term is there.
+    const forced = make(response(), { model: 'claude-haiku-5-5', serverSideFallback: true }).extractor;
+    expect(forced.maxCostUsd(INPUT)).toBe(ceiling(forced, 'claude-haiku-5-5', true));
+    expect(forced.maxCostUsd(INPUT)).toBeGreaterThan(extractor.maxCostUsd(INPUT));
+  });
+
+  it('claude-sonnet-5-5: fallbacks "default" and the beta header in the request, and the fallback term in the cost ceiling', async () => {
+    const { extractor, create } = make(response(), { model: 'claude-sonnet-5-5' });
+    await run(extractor);
+    const body = create.mock.calls[0]![0] as AnyResponse;
+    expect(body['betas']).toEqual([SERVER_SIDE_FALLBACK_BETA]);
+    expect(body['fallbacks']).toBe('default');
+    expect(extractor.maxCostUsd(INPUT)).toBe(ceiling(extractor, 'claude-sonnet-5-5', true));
+  });
+
+  it('an unknown model id: neither fallbacks nor the beta header, and no fallback term in the cost ceiling', async () => {
+    const { extractor, create } = make(response({ model: 'claude-unknown-9' }), { model: 'claude-unknown-9' });
+    await run(extractor);
+    const body = create.mock.calls[0]![0] as AnyResponse;
+    expect(body['model']).toBe('claude-unknown-9');
+    expect(body).not.toHaveProperty('fallbacks');
+    expect(body).not.toHaveProperty('betas');
+    expect(extractor.maxCostUsd(INPUT)).toBe(ceiling(extractor, 'claude-unknown-9', false));
+  });
+
+  it('the server follows DAILY_REPORT_AI_MODEL: claude-haiku-5-5 without fallback, claude-sonnet-5-5 with it', () => {
+    const saved = { provider: env.DAILY_REPORT_AI_PROVIDER, model: env.DAILY_REPORT_AI_MODEL };
+    try {
+      env.DAILY_REPORT_AI_PROVIDER = 'anthropic';
+      env.DAILY_REPORT_AI_MODEL = 'claude-haiku-5-5';
+      const haiku = (getReportExtractor() as AnthropicReportExtractor).buildRequest(NOTES, CONTEXT);
+      expect(haiku.model).toBe('claude-haiku-5-5');
+      expect(haiku).not.toHaveProperty('fallbacks');
+      expect(haiku).not.toHaveProperty('betas');
+      env.DAILY_REPORT_AI_MODEL = 'claude-sonnet-5-5';
+      const sonnet = (getReportExtractor() as AnthropicReportExtractor).buildRequest(NOTES, CONTEXT);
+      expect(sonnet).toMatchObject({ model: 'claude-sonnet-5-5', betas: [SERVER_SIDE_FALLBACK_BETA], fallbacks: 'default' });
+    } finally {
+      env.DAILY_REPORT_AI_PROVIDER = saved.provider;
+      env.DAILY_REPORT_AI_MODEL = saved.model;
+    }
   });
 });
 

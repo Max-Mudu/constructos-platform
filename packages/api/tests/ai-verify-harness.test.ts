@@ -271,6 +271,29 @@ describe('a run against a stub client', () => {
   });
 });
 
+describe('server-side fallback follows the model', () => {
+  it('--model claude-haiku-5-5 sends neither fallbacks nor the beta header; the default model sends both', async () => {
+    const sent: Record<string, Record<string, unknown>> = {};
+    // Each run writes its own report: a time stamp of its own.
+    const runs: Array<[string, string[], string]> = [
+      ['haiku', ['--model', 'claude-haiku-5-5'], '2026-12-17T10:00:00Z'],
+      ['default', [], '2026-12-17T10:01:00Z'],
+    ];
+    for (const [label, extra, at] of runs) {
+      const { client, bodies } = stub();
+      const { io } = capture();
+      const argv = ['--max-spend-usd', '5', '--out', outDir, '--only', 'en-concrete-pour', ...extra];
+      expect(await runAiVerify(argv, io, { client, now: () => new Date(at) })).not.toBe(2);
+      expect(bodies).toHaveLength(1);
+      sent[label] = bodies[0] as unknown as Record<string, unknown>;
+    }
+    expect(sent['haiku']!['model']).toBe('claude-haiku-5-5');
+    expect(sent['haiku']).not.toHaveProperty('fallbacks');
+    expect(sent['haiku']).not.toHaveProperty('betas');
+    expect(sent['default']).toMatchObject({ model: 'claude-sonnet-5-5', betas: ['server-side-fallback-2026-07-01'], fallbacks: 'default' });
+  });
+});
+
 describe('needs no database and no API settings', () => {
   it('runs with the database client and the API settings unavailable', async () => {
     let result: number | undefined;

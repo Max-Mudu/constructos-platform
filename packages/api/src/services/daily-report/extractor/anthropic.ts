@@ -91,8 +91,10 @@ export interface AnthropicReportExtractorOptions {
    * Server-side refusal fallback (`fallbacks: "default"`, beta header
    * server-side-fallback-2026-07-01). On a policy decline the API re-runs the
    * request on the server-defined fallback model within the same call, and
-   * `response.model` reports the model that actually answered. Default true.
-   * Set false to send neither the header nor the parameter.
+   * `response.model` reports the model that actually answered. Default:
+   * supportsServerSideFallback(model), so only a model on
+   * SERVER_SIDE_FALLBACK_MODELS asks for it. False sends neither the header
+   * nor the parameter.
    */
   serverSideFallback?: boolean;
   logger?: ExtractorLogger;
@@ -101,6 +103,22 @@ export interface AnthropicReportExtractorOptions {
 export const DEFAULT_EXTRACTION_MODEL = 'claude-sonnet-5-5';
 export const DEFAULT_EXTRACTION_TIMEOUT_MS = 45_000;
 export const SERVER_SIDE_FALLBACK_BETA = 'server-side-fallback-2026-07-01';
+
+/**
+ * The models whose requests ask for server-side refusal fallback: only those
+ * the Claude API model migration guide documents as supporting it.
+ *  - claude-sonnet-5-5: "configure fallback; only `cyber` and `frontier_llm`
+ *    declines are retried by server-side fallback".
+ * Not claude-haiku-5-5: "There is no server-side fallback for Claude Haiku 5.5
+ * - don't add the `fallbacks` parameter to its requests". Any model id not
+ * listed here, exactly as written, is sent without fallback.
+ */
+export const SERVER_SIDE_FALLBACK_MODELS: readonly string[] = Object.freeze(['claude-sonnet-5-5']);
+
+/** True only for a model id on SERVER_SIDE_FALLBACK_MODELS (exact match). */
+export function supportsServerSideFallback(model: string): boolean {
+  return SERVER_SIDE_FALLBACK_MODELS.includes(model);
+}
 export const DEFAULT_MAX_TOKENS = 16_000;
 /** Below the web client's 90 s request timeout (packages/web/src/lib/daily-report-api.ts). */
 export const DEFAULT_EXTRACT_DEADLINE_MS = 80_000;
@@ -157,7 +175,7 @@ export class AnthropicReportExtractor implements ReportExtractor {
     this.maxRetries = options.maxRetries ?? 1;
     this.maxTokens = options.maxTokens ?? DEFAULT_MAX_TOKENS;
     this.effort = options.effort === undefined ? 'low' : options.effort;
-    this.serverSideFallback = options.serverSideFallback ?? true;
+    this.serverSideFallback = options.serverSideFallback ?? supportsServerSideFallback(this.model);
     this.log = options.logger ?? defaultLogger;
   }
 
@@ -351,9 +369,9 @@ export class AnthropicReportExtractor implements ReportExtractor {
   /**
    * The most one extract() call can cost, for staying under a spend limit
    * (tools/ai-verify): every SDK attempt with the whole prompt uncached and
-   * max_tokens of output at the model's prices, plus, with server-side
-   * fallback, a re-run of each attempt on a fallback model at the highest
-   * listed prices, all at the US-only inference rate.
+   * max_tokens of output at the model's prices, plus, only when the request
+   * asks for server-side fallback, a re-run of each attempt on a fallback
+   * model at the highest listed prices, all at the US-only inference rate.
    */
   maxCostUsd(input: ExtractionInput): number {
     const request = this.buildRequest(input.rawInput, input.context, input.collectIncidents ?? true);
