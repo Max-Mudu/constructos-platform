@@ -151,7 +151,7 @@ describe('per-company caps', () => {
     expect(await reservationCount(ctx.company.id)).toBe(3);
   });
 
-  it('UTC boundaries: an attempt 1 ms before the UTC day or month does not count, one at its first instant does', async () => {
+  it('UTC boundaries: an attempt 1 ms before the UTC day or month does not count', async () => {
     const ctx = await setup('ail-utc');
     env.DAILY_REPORT_AI_DAILY_CAP_PER_COMPANY = 1;
     env.DAILY_REPORT_AI_MONTHLY_CAP_PER_COMPANY = 2;
@@ -164,13 +164,18 @@ describe('per-company caps', () => {
     // On the 1st of a month the "before today" row is also last month's.
     expect(first.statusCode).toBe(200);
     expect(await reservationCount(ctx.company.id)).toBe(before + 1);
+  });
 
-    // The first instant of today counts: the daily cap (1) is now reached.
-    await prisma.auditLog.deleteMany({ where: { companyId: ctx.company.id, entityType: 'daily_report_ai_extraction', createdAt: { gte: startOfUtcDay() } } });
+  // Attempts are kept in audit_logs, which the application role may only add
+  // to (deploy/db/grants.sql), so each boundary is set up in its own company.
+  it('UTC boundaries: an attempt at the first instant of the UTC day counts toward the daily cap', async () => {
+    const ctx = await setup('ail-utc-d');
+    env.DAILY_REPORT_AI_DAILY_CAP_PER_COMPANY = 1;
+    env.DAILY_REPORT_AI_MONTHLY_CAP_PER_COMPANY = 100;
     await reservations(ctx.company.id, 1, startOfUtcDay());
-    const second = await extract(ctx);
-    expect(second.statusCode).toBe(429);
-    expect(second.json().code).toBe('AI_CAP_REACHED');
+    const res = await extract(ctx);
+    expect(res.statusCode).toBe(429);
+    expect(res.json().code).toBe('AI_CAP_REACHED');
   });
 
   it('the first instant of the UTC month counts toward the monthly cap', async () => {
