@@ -14,6 +14,15 @@ import { isFirstLaunchOfInstall } from '../src/utils/localData';
 import { SSEProvider } from '../src/providers/SSEProvider';
 import { OfflineSyncRunner } from '../src/components/OfflineSyncRunner';
 
+/**
+ * Background of every screen of the root stack: the splash screen's navy
+ * (app.json, expo-splash-screen backgroundColor), which the screens also use.
+ * While the session is restored at start-up the first screen is still empty;
+ * without this, React Navigation paints it in its default light grey, a light
+ * frame between the splash and Home.
+ */
+const SCREEN_BACKGROUND = '#0f172a';
+
 // Display notifications while the app is in the foreground.
 // Must be called before any navigator renders; module-level placement guarantees that.
 Notifications.setNotificationHandler({
@@ -146,7 +155,7 @@ export default function RootLayout() {
             <NotificationDeepLink />
             <OfflineSyncRunner />
             <StatusBar style="light" />
-            <Stack screenOptions={{ headerShown: false }} />
+            <Stack screenOptions={{ headerShown: false, contentStyle: { backgroundColor: SCREEN_BACKGROUND } }} />
           </AuthGuard>
         </SSEProvider>
       </SafeAreaProvider>

@@ -22,7 +22,7 @@ import { OfflineSyncPanel } from '../../src/components/OfflineSyncPanel';
 import { FieldNotice } from '../../src/components/FieldNotice';
 import { HEALTH_NOTICE } from '../../src/constants/privacyNotices';
 import { AttendanceRecord, AttendanceStatus, Project, JobSite } from '../../src/types';
-import { useAppBarInset, useModalTopInset } from '../../src/hooks/useAppBarInset';
+import { useAppBarInset, useModalBottomInset, useModalTopInset } from '../../src/hooks/useAppBarInset';
 
 // ─── Status config ────────────────────────────────────────────────────────────
 
@@ -312,6 +312,7 @@ function MarkAttendanceModal({
   onSaved:   () => void;
 }) {
   const modalInset = useModalTopInset();
+  const modalBottomInset = useModalBottomInset();
   const [workers,        setWorkers]        = useState<WorkerOption[]>([]);
   const [workerId,       setWorkerId]       = useState('');
   const [workerSearch,   setWorkerSearch]   = useState('');
@@ -419,7 +420,7 @@ function MarkAttendanceModal({
         </View>
 
         <ScrollView
-          contentContainerStyle={M.content}
+          contentContainerStyle={[M.content, { paddingBottom: M.content.paddingBottom + modalBottomInset.paddingBottom }]}
           keyboardShouldPersistTaps="handled"
           showsVerticalScrollIndicator={false}
         >

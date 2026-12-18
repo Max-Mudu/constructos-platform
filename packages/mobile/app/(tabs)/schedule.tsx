@@ -10,7 +10,7 @@ import { schedulesApi } from '../../src/api/schedules';
 import { contractorsApi } from '../../src/api/contractors';
 import { addDays, businessToday, formatDayMonth, weekdayOf, weekOf } from '../../src/utils/businessDate';
 import { Project, JobSite, ScheduleTask, ScheduleTaskStatus, Contractor, ScheduleActivity } from '../../src/types';
-import { useAppBarInset, useModalTopInset } from '../../src/hooks/useAppBarInset';
+import { useAppBarInset, useModalBottomInset, useModalTopInset } from '../../src/hooks/useAppBarInset';
 import { FieldNotice } from '../../src/components/FieldNotice';
 import { HEALTH_NOTICE } from '../../src/constants/privacyNotices';
 
@@ -172,6 +172,7 @@ function UpdateTaskModal({
   onUpdated: () => void;
 }) {
   const modalInset = useModalTopInset();
+  const modalBottomInset = useModalBottomInset();
   const [status,          setStatus]          = useState<ScheduleTaskStatus>('not_started');
   const [progressText,    setProgressText]    = useState('');
   const [actualStartDate, setActualStartDate] = useState('');
@@ -265,7 +266,7 @@ function UpdateTaskModal({
           </TouchableOpacity>
         </View>
 
-        <ScrollView contentContainerStyle={UM.content} keyboardShouldPersistTaps="handled" showsVerticalScrollIndicator={false}>
+        <ScrollView contentContainerStyle={[UM.content, { paddingBottom: UM.content.paddingBottom + modalBottomInset.paddingBottom }]} keyboardShouldPersistTaps="handled" showsVerticalScrollIndicator={false}>
           {/* Status */}
           <Text style={UM.sectionLabel}>Task Status</Text>
           <View style={UM.statusGrid}>
@@ -471,6 +472,7 @@ function CreateTaskModal({
   defaultSiteId?:    string | null;
 }) {
   const modalInset = useModalTopInset();
+  const modalBottomInset = useModalBottomInset();
   const hasDefaultContext = !!(defProjId && defSiteId);
   const [siteId,       setSiteId]       = useState(defSiteId ?? '');
   const [contractorId, setContractorId] = useState('');
@@ -525,7 +527,7 @@ function CreateTaskModal({
           </TouchableOpacity>
         </View>
 
-        <ScrollView contentContainerStyle={UM.content} keyboardShouldPersistTaps="handled" showsVerticalScrollIndicator={false}>
+        <ScrollView contentContainerStyle={[UM.content, { paddingBottom: UM.content.paddingBottom + modalBottomInset.paddingBottom }]} keyboardShouldPersistTaps="handled" showsVerticalScrollIndicator={false}>
           {!hasDefaultContext && (
             <>
               <Text style={UM.fieldLabel}>Site *</Text>
