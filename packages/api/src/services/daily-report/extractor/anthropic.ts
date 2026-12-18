@@ -105,6 +105,16 @@ export const DEFAULT_EXTRACTION_TIMEOUT_MS = 45_000;
 export const SERVER_SIDE_FALLBACK_BETA = 'server-side-fallback-2026-07-01';
 
 /**
+ * Owner decision AI-a: inference for AI drafting runs only in the United
+ * States. Sent as `inference_geo` on every request, so a key whose workspace
+ * does not allow "us" gets a 400 and nothing is processed. An answer whose
+ * `usage.inference_geo` is anything else, or missing, is not used (AI_ERROR).
+ * A constant, not a setting: changing it takes a reviewed code change.
+ * https://platform.claude.com/docs/en/manage-claude/data-residency
+ */
+export const REQUIRED_INFERENCE_GEO = 'us';
+
+/**
  * The models whose requests ask for server-side refusal fallback: only those
  * the Claude API model migration guide documents as supporting it.
  *  - claude-sonnet-5-5: "configure fallback; only `cyber` and `frontier_llm`
@@ -184,6 +194,8 @@ export class AnthropicReportExtractor implements ReportExtractor {
     return {
       model: this.model,
       max_tokens: this.maxTokens,
+      // AI-a: US-only inference, whatever the workspace's default geo.
+      inference_geo: REQUIRED_INFERENCE_GEO,
       // Stable, versioned system prompt; the breakpoint caches it when it is
       // long enough for the model's minimum cacheable prefix.
       system: [{
@@ -300,6 +312,15 @@ export class AnthropicReportExtractor implements ReportExtractor {
     const stopReason = response.stop_reason ?? null;
     const usage = this.usageOf(response, latencyMs, requestId, stopReason);
 
+    // AI-a: an answer that does not report US inference is not used, whatever
+    // it holds. Checked first. Its tokens were billed, so the usage is passed on.
+    if (usage.inferenceGeo !== REQUIRED_INFERENCE_GEO) {
+      this.log('inference geo not us', {
+        code: 'AI_ERROR', stopReason, requestId, model: response.model ?? null, inferenceGeo: usage.inferenceGeo ?? null,
+      });
+      throw new ExtractionError('AI_ERROR', usage);
+    }
+
     const fail = (reason: string, extra: Record<string, string | number | null> = {}): never => {
       this.log('no draft', { code: 'AI_NO_DRAFT', reason, stopReason, requestId, model: response.model ?? null, ...extra });
       // A response arrived, so its tokens were billed: pass the usage on.
@@ -381,9 +402,9 @@ export class AnthropicReportExtractor implements ReportExtractor {
     return roundUsd(perAttempt * (this.maxRetries + 1));
   }
 
-  /** Every SDK attempt (1 + maxRetries) at its most: prompt uncached plus max_tokens of output. */
+  /** Every SDK attempt (1 + maxRetries) at its most: prompt uncached plus max_tokens of output, at the US-only rate. */
   private upperBoundUsage(request: MessageCreateParamsNonStreaming, latencyMs: number): ExtractionUsage {
-    const perAttempt = upperBoundCostUsd(this.model, requestPromptChars(request), this.maxTokens);
+    const perAttempt = upperBoundCostUsd(this.model, requestPromptChars(request), this.maxTokens, REQUIRED_INFERENCE_GEO);
     return {
       inputTokens: 0,
       outputTokens: 0,

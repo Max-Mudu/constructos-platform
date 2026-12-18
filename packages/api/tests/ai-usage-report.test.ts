@@ -83,6 +83,25 @@ async function seed() {
 }
 
 describe('ai-usage-report', () => {
+  it('shows where each answered attempt ran (AI-a allows "us" only)', async () => {
+    const c = await company('usage-geo');
+    const row = (createdAt: string, changesAfter: Prisma.InputJsonObject) => ({
+      companyId: c.id, action: 'create' as const, entityType: 'daily_report_ai_extraction_result', changesAfter, createdAt: at(createdAt),
+    });
+    await prisma.auditLog.createMany({
+      data: [
+        row('2026-12-05T08:00:00Z', { status: 'succeeded', inferenceGeo: 'us', estimatedCostUsd: 0.01, costBasis: 'reported' }),
+        row('2026-12-05T09:00:00Z', { status: 'failed', errorCode: 'AI_ERROR', inferenceGeo: 'global', estimatedCostUsd: 0.01, costBasis: 'reported' }),
+        // No answer came back: no geography.
+        row('2026-12-05T10:00:00Z', { status: 'failed', errorCode: 'AI_UNAVAILABLE', estimatedCostUsd: 0.3, costBasis: 'upper_bound' }),
+        row('2026-12-05T11:00:00Z', { status: 'failed', errorCode: 'AI_BUSY', estimatedCostUsd: 0 }),
+      ],
+    });
+    const { out, io } = capture();
+    expect(await runAiUsageReport(['--month', '2026-12'], io)).toBe(0);
+    expect(out).toContain('Inference geography of answered attempts: global 1, us 1. 1 not reported as "us": AI-a allows "us" only.');
+  });
+
   it('prints per-company and total attempts, outcomes, tokens and estimated cost for the UTC month', async () => {
     const { a, b } = await seed();
     env.DAILY_REPORT_AI_MONTHLY_BUDGET_USD = 0.75;

@@ -458,7 +458,7 @@ describe('getReportExtractor', () => {
       id: 'msg_test', type: 'message', role: 'assistant', model: 'claude-sonnet-5-5',
       content: [{ type: 'text', text: JSON.stringify(KENYAN_DRAFT) }],
       stop_reason: 'end_turn', stop_details: null,
-      usage: { input_tokens: 10, output_tokens: 20, cache_read_input_tokens: null, cache_creation_input_tokens: null },
+      usage: { input_tokens: 10, output_tokens: 20, cache_read_input_tokens: null, cache_creation_input_tokens: null, inference_geo: 'us' },
       _request_id: 'req_mock',
     };
 

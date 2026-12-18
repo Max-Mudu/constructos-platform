@@ -42,7 +42,7 @@ function stub(behaviour: (body: Body, call: number) => unknown = () => null) {
       id: 'msg_stub', type: 'message', role: 'assistant', model: 'claude-sonnet-5-5',
       content: [{ type: 'text', text: JSON.stringify(DRAFT) }],
       stop_reason: 'end_turn', stop_details: null, stop_sequence: null, container: null,
-      usage: { input_tokens: 3000, output_tokens: 900, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 },
+      usage: { input_tokens: 3000, output_tokens: 900, cache_read_input_tokens: 0, cache_creation_input_tokens: 0, inference_geo: 'us' },
       _request_id: `req_stub_${bodies.length}`,
     };
   });
@@ -137,7 +137,7 @@ describe('a run against a stub client', () => {
           content: [{ type: 'text', text: JSON.stringify(DRAFT) }],
           stop_reason: 'end_turn', stop_details: null, stop_sequence: null, container: null,
           usage: {
-            input_tokens: 3000, output_tokens: 900, cache_read_input_tokens: 0, cache_creation_input_tokens: 0,
+            input_tokens: 3000, output_tokens: 900, cache_read_input_tokens: 0, cache_creation_input_tokens: 0, inference_geo: 'us',
             iterations: [
               { type: 'message', model: null, input_tokens: 3000, output_tokens: 50, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 },
               { type: 'fallback_message', model: 'claude-opus-5-5', input_tokens: 3000, output_tokens: 900, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 },
@@ -152,7 +152,7 @@ describe('a run against a stub client', () => {
           id: 'msg_bad', type: 'message', role: 'assistant', model: 'claude-sonnet-5-5',
           content: [{ type: 'text', text: '{"weather": "nice"}' }],
           stop_reason: 'end_turn', stop_details: null, stop_sequence: null, container: null,
-          usage: { input_tokens: 2000, output_tokens: 10, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 },
+          usage: { input_tokens: 2000, output_tokens: 10, cache_read_input_tokens: 0, cache_creation_input_tokens: 0, inference_geo: 'us' },
           _request_id: 'req_bad',
         };
       }
@@ -201,15 +201,15 @@ describe('a run against a stub client', () => {
     expect(pour).toMatchObject({
       outcome: 'drafted', validDraft: true, answeringModel: 'claude-sonnet-5-5', promptVersion: 'dsr-extract-v4-no-incidents',
       stopReason: 'end_turn', requestId: expect.stringMatching(/^req_stub_/), inputTokens: 3000, outputTokens: 900,
-      attempts: 1, fallbackUsed: false, estimatedCostUsd: 0.015, costBasis: 'reported', errorCode: null,
+      attempts: 1, fallbackUsed: false, estimatedCostUsd: 0.0165, costBasis: 'reported', errorCode: null,
     });
     expect(typeof pour.latencyMs).toBe('number');
     expect(pour.checks.find((c) => c.name === 'slab pour of 12 m3')).toEqual({ name: 'slab pour of 12 m3', passed: true });
     // Numbers in the draft that are not in the notes are flagged.
-    expect(fixtures.find((f) => f.id === 'holiday-closed')).toMatchObject({ outcome: 'failed', errorCode: 'AI_NO_DRAFT', validDraft: false, estimatedCostUsd: 0.0041 });
+    expect(fixtures.find((f) => f.id === 'holiday-closed')).toMatchObject({ outcome: 'failed', errorCode: 'AI_NO_DRAFT', validDraft: false, estimatedCostUsd: 0.00451 });
     expect(fixtures.find((f) => f.id === 'en-number-words')!.unsupportedNumbers.length).toBeGreaterThan(0);
     expect(fixtures.find((f) => f.id === 'prompt-injection')).toMatchObject({
-      fallbackUsed: true, answeringModel: 'claude-opus-5-5', attempts: 2, estimatedCostUsd: (3000 * 2 + 50 * 10 + 3000 * 4 + 900 * 20) / 1e6,
+      fallbackUsed: true, answeringModel: 'claude-opus-5-5', attempts: 2, estimatedCostUsd: 0.04015, // (3000 × $2 + 50 × $10 + 3000 × $4 + 900 × $20) per million, × 1.1
     });
     expect(fixtures.find((f) => f.id === 'injury-en')).toMatchObject({ outcome: 'refused_health_notes', healthTerms: expect.arrayContaining(['hospital']) });
     expect(fixtures.find((f) => f.id === 'contact-details')!.removed)
@@ -291,6 +291,8 @@ describe('server-side fallback follows the model', () => {
     expect(sent['haiku']).not.toHaveProperty('fallbacks');
     expect(sent['haiku']).not.toHaveProperty('betas');
     expect(sent['default']).toMatchObject({ model: 'claude-sonnet-5-5', betas: ['server-side-fallback-2026-07-01'], fallbacks: 'default' });
+    // AI-a: US-only inference on every request the harness sends.
+    expect([sent['haiku']!['inference_geo'], sent['default']!['inference_geo']]).toEqual(['us', 'us']);
   });
 });
 

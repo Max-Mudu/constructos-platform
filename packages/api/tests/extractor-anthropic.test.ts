@@ -19,6 +19,7 @@ import {
   AnthropicReportExtractor,
   DEFAULT_EXTRACTION_MODEL,
   ExtractorLogger,
+  REQUIRED_INFERENCE_GEO,
   SERVER_SIDE_FALLBACK_BETA,
   SERVER_SIDE_FALLBACK_MODELS,
   requestPromptChars,
@@ -69,7 +70,7 @@ function response(overrides: AnyResponse = {}): AnyResponse {
     stop_details: null,
     stop_sequence: null,
     container: null,
-    usage: { input_tokens: 1500, output_tokens: 600, cache_read_input_tokens: 1200, cache_creation_input_tokens: 0 },
+    usage: { input_tokens: 1500, output_tokens: 600, cache_read_input_tokens: 1200, cache_creation_input_tokens: 0, inference_geo: 'us' },
     _request_id: 'req_test_1',
     ...overrides,
   };
@@ -106,6 +107,7 @@ describe('AnthropicReportExtractor request shape', () => {
 
     expect(body['model']).toBe('claude-sonnet-5-5');
     expect(body['max_tokens']).toBe(16_000);
+    expect(body['inference_geo']).toBe('us');
     expect(body['system']).toEqual([{ type: 'text', text: SYSTEM_PROMPT, cache_control: { type: 'ephemeral' } }]);
     expect(body['output_config'].format.type).toBe('json_schema');
     expect(body['output_config'].format.schema).toBe(DAILY_REPORT_DRAFT_JSON_SCHEMA);
@@ -275,8 +277,8 @@ describe('AnthropicReportExtractor success', () => {
   it('records the estimated cost of the response (no iterations: the answering model)', async () => {
     const { extractor } = make(response());
     const result = await run(extractor);
-    // Sonnet 5.5: 1500 input × $2 + 600 output × $10 + 1200 cache reads × $0.10, per million tokens.
-    expect(result.usage.estimatedCostUsd).toBeCloseTo(0.00912, 6);
+    // Sonnet 5.5: 1500 input × $2 + 600 output × $10 + 1200 cache reads × $0.10, per million tokens, × 1.1 (US-only).
+    expect(result.usage.estimatedCostUsd).toBeCloseTo(0.010032, 6);
     expect(result.usage.costBasis).toBe('reported');
     expect(result.usage.fallbackUsed).toBe(false);
     expect(result.usage.attempts).toEqual([expect.objectContaining({ type: 'response', model: 'claude-sonnet-5-5', priceKnown: true })]);
@@ -292,7 +294,7 @@ describe('AnthropicReportExtractor success', () => {
       ],
       // Top-level usage describes only the answering attempt.
       usage: {
-        input_tokens: 2000, output_tokens: 800, cache_read_input_tokens: 0, cache_creation_input_tokens: 0,
+        input_tokens: 2000, output_tokens: 800, cache_read_input_tokens: 0, cache_creation_input_tokens: 0, inference_geo: 'us',
         iterations: [
           { type: 'message', model: null, input_tokens: 2000, output_tokens: 300, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 },
           { type: 'fallback_message', model: 'claude-opus-5-5', input_tokens: 2000, output_tokens: 800, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 },
@@ -304,8 +306,8 @@ describe('AnthropicReportExtractor success', () => {
     expect(result.usage.attempts!.map((a) => [a.type, a.model])).toEqual([
       ['message', 'claude-sonnet-5-5'], ['fallback_message', 'claude-opus-5-5'],
     ]);
-    // Sonnet 5.5 declined: 2000 × $2 + 300 × $10 = $0.007; Opus 5.5 answered: 2000 × $4 + 800 × $20 = $0.024.
-    expect(result.usage.estimatedCostUsd).toBeCloseTo(0.031, 6);
+    // Sonnet 5.5 declined: 2000 × $2 + 300 × $10 = $0.007; Opus 5.5 answered: 2000 × $4 + 800 × $20 = $0.024; × 1.1 (US-only).
+    expect(result.usage.estimatedCostUsd).toBeCloseTo(0.0341, 6);
     // Top-level counts are still those of the answering attempt.
     expect(result.usage).toMatchObject({ inputTokens: 2000, outputTokens: 800 });
   });
@@ -333,7 +335,7 @@ describe('AnthropicReportExtractor success', () => {
 
   it('defaults missing cache usage to 0 and missing request id to null', async () => {
     const { extractor } = make(response({
-      usage: { input_tokens: 5, output_tokens: 7, cache_read_input_tokens: null, cache_creation_input_tokens: null },
+      usage: { input_tokens: 5, output_tokens: 7, cache_read_input_tokens: null, cache_creation_input_tokens: null, inference_geo: 'us' },
       _request_id: undefined,
     }));
     const result = await run(extractor);
@@ -636,5 +638,79 @@ describe('AnthropicReportExtractor overall deadline', () => {
     // Had the deadline timer not been cleared, it would abort this signal.
     await new Promise((r) => setTimeout(r, 300));
     expect(signal.aborted).toBe(false);
+  });
+});
+
+describe('AI-a: US-only inference', () => {
+  it('asks for US-only inference on every request, whatever the model or the fallback setting', () => {
+    expect(REQUIRED_INFERENCE_GEO).toBe('us');
+    for (const model of ['claude-sonnet-5-5', 'claude-haiku-5-5', 'claude-opus-5-5', 'claude-unknown-9']) {
+      for (const serverSideFallback of [true, false]) {
+        const body = make(response(), { model, serverSideFallback }).extractor.buildRequest(NOTES, CONTEXT);
+        expect([model, serverSideFallback, body.inference_geo]).toEqual([model, serverSideFallback, 'us']);
+      }
+    }
+    expect(make(response()).extractor.buildRequest(NOTES, CONTEXT, false).inference_geo).toBe('us');
+  });
+
+  it("the server's extractor asks for it too", () => {
+    const saved = env.DAILY_REPORT_AI_PROVIDER;
+    try {
+      env.DAILY_REPORT_AI_PROVIDER = 'anthropic';
+      expect((getReportExtractor() as AnthropicReportExtractor).buildRequest(NOTES, CONTEXT).inference_geo).toBe('us');
+    } finally {
+      env.DAILY_REPORT_AI_PROVIDER = saved;
+    }
+  });
+
+  it.each([
+    ['global', 'global'],
+    ['an unknown value', 'eu'],
+    ['null', null],
+    ['missing', undefined],
+  ])('an answer whose inference geography is %s is not used: AI_ERROR with its usage, logged without text', async (_name, geo) => {
+    const usage: AnyResponse = { input_tokens: 1500, output_tokens: 600, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 };
+    if (geo !== undefined) usage['inference_geo'] = geo;
+    const { extractor, logs } = make(response({
+      usage, content: [{ type: 'text', text: JSON.stringify({ ...DRAFT, remarks: OUTPUT_MARKER }) }],
+    }));
+    const err = await run(extractor).then(() => null, (e: unknown) => e) as ExtractionError;
+    expect(err).toBeInstanceOf(ExtractionError);
+    expect(err).toMatchObject({ code: 'AI_ERROR', message: 'AI_ERROR' });
+    // The tokens were billed, so the attempt is counted (at the standard rate: it did not run as "us").
+    expect(err.usage).toMatchObject({ inputTokens: 1500, outputTokens: 600, costBasis: 'reported', inferenceGeo: geo ?? null });
+    expect(err.usage!.estimatedCostUsd).toBeCloseTo(0.009, 6);
+    expect(logs).toEqual([['inference geo not us', expect.objectContaining({
+      code: 'AI_ERROR', requestId: 'req_test_1', inferenceGeo: geo ?? null,
+    })]]);
+    const text = JSON.stringify(logs);
+    for (const absent of [NOTES_MARKER, OUTPUT_MARKER, 'fundis']) expect(text).not.toContain(absent);
+  });
+
+  it('checks the geography first: a refusal that ran outside the United States is AI_ERROR, not AI_NO_DRAFT', async () => {
+    const { extractor, logs } = make(response({
+      stop_reason: 'refusal',
+      stop_details: { type: 'refusal', category: 'cyber', explanation: OUTPUT_MARKER },
+      usage: { input_tokens: 10, output_tokens: 0, cache_read_input_tokens: 0, cache_creation_input_tokens: 0, inference_geo: 'global' },
+    }));
+    await expect(run(extractor)).rejects.toMatchObject({ code: 'AI_ERROR' });
+    expect(logs.map(([event]) => event)).toEqual(['inference geo not us']);
+    expect(JSON.stringify(logs)).not.toContain(OUTPUT_MARKER);
+  });
+
+  it('a US answer is used, and costed at the US-only rate', async () => {
+    const result = await run(make(response()).extractor);
+    expect(result.usage.inferenceGeo).toBe('us');
+    expect(result.usage.estimatedCostUsd).toBeCloseTo(0.010032, 6);
+  });
+
+  it('a timeout is counted at its most at the US-only rate', async () => {
+    const { extractor } = make(() => { throw new APIConnectionTimeoutError({ message: 'x' }); });
+    const err = await run(extractor).then(() => null, (e: unknown) => e) as ExtractionError;
+    expect(err.code).toBe('AI_UNAVAILABLE');
+    const chars = requestPromptChars(extractor.buildRequest(NOTES, CONTEXT));
+    // Two attempts (maxRetries 1), each the whole prompt uncached plus 16,000 output tokens, × 1.1.
+    expect(err.usage!.estimatedCostUsd).toBe(roundUsd(upperBoundCostUsd('claude-sonnet-5-5', chars, 16_000, 'us') * 2));
+    expect(err.usage!.estimatedCostUsd).toBeGreaterThan(roundUsd(upperBoundCostUsd('claude-sonnet-5-5', chars, 16_000) * 2));
   });
 });
