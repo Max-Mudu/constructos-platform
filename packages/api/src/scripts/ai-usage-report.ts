@@ -95,6 +95,8 @@ export async function runAiUsageReport(argv: string[], io: CliIo, now: Date = ne
 
   const perCompany = new Map<string, CompanyUsage>();
   const failures = new Map<string, number>();
+  // AI-a: where each answered attempt ran.
+  const geos = new Map<string, number>();
   for (const row of rows) {
     const key = row.companyId ?? '(none)';
     const u = perCompany.get(key) ?? emptyUsage();
@@ -118,6 +120,11 @@ export async function runAiUsageReport(argv: string[], io: CliIo, now: Date = ne
     if (obj(changes['usage'])['fallbackUsed'] === true) u.fallbackUsed += 1;
     if (changes['costBasis'] === 'upper_bound') u.upperBound += 1;
     u.costUsd += num(changes['estimatedCostUsd']);
+    // Only a row with an answer has a geography (not a timeout or a refusal before sending).
+    if (changes['costBasis'] === 'reported') {
+      const geo = typeof changes['inferenceGeo'] === 'string' ? changes['inferenceGeo'].slice(0, 20) : 'not reported';
+      geos.set(geo, (geos.get(geo) ?? 0) + 1);
+    }
   }
 
   const companyIds = [...perCompany.keys()].filter((id) => id !== '(none)');
@@ -141,6 +148,11 @@ export async function runAiUsageReport(argv: string[], io: CliIo, now: Date = ne
 
   if (failures.size > 0) {
     io.out(`Failures by code: ${[...failures.entries()].sort().map(([c, n]) => `${c} ${n}`).join(', ')}`);
+  }
+  if (geos.size > 0) {
+    const notUs = [...geos.entries()].reduce((n, [geo, count]) => (geo === 'us' ? n : n + count), 0);
+    io.out(`Inference geography of answered attempts: ${[...geos.entries()].sort().map(([g, n]) => `${g} ${n}`).join(', ')}.`
+      + (notUs > 0 ? ` ${notUs} not reported as "us": AI-a allows "us" only.` : ''));
   }
 
   const budget = env.DAILY_REPORT_AI_MONTHLY_BUDGET_USD;

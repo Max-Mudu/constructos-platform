@@ -103,10 +103,14 @@ be billed:
    The in-app budget pauses AI drafting first; the Console limit is the hard
    stop. When the provider reports a spend limit, the app pauses AI drafting
    for 15 minutes at a time and sends one alert per day.
-3. Optional, **US-only inference**: in the workspace's settings, set the
-   allowed inference geos to `us` and the default inference geo to `us`. It
+3. Required, **US-only inference**: on the Console's Data residency page
+   (platform.claude.com/data-controls/residency), select this workspace and
+   set Inference geo **Allowed** to `us` only and **Default** to `us`, then
+   Save and Confirm. The workspace geo is `us`, set when the workspace is
+   created. The app also sends `inference_geo: "us"` on every request and
+   does not use an answer that reports any other geography (AI_ERROR). It
    costs 1.1 times the standard price; the app's cost estimate applies the
-   1.1 when the provider reports US inference.
+   1.1.
 4. Create an **API key in that workspace**. Copy it once, straight into
    `set-key.sh` (section 4), and do not keep it anywhere else.
 
