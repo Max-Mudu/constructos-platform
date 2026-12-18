@@ -10,10 +10,14 @@
 
 | What | Where |
 |------|-------|
-| API logs | Railway → API service → Deployments → current → Logs |
-| Web logs | Railway → Web service → Deployments → current → Logs |
-| Live log tail | `railway logs --tail` (Railway CLI) |
-| Database access | Read-only SQL session (see "Data access rule" below) |
+| Hosting | One server running `deploy/compose.yml`: the API, the web app and the Caddy proxy. A managed PostgreSQL database, a private Cloudflare R2 bucket, and encrypted backups in separate storage (VPS-DEPLOYMENT.md, "What runs where"; §13) |
+| Addresses | Web app `https://app.constructos.co.ke`, which also sends `/api/v1`, `/uploads` and `/health` straight to the API. API for the phone apps `https://api.constructos.co.ke`; its host, `api.constructos.co.ke`, is the `<api-url>` below. Public website `https://constructos.co.ke` |
+| API logs | `docker logs --since 1h constructos-api`, on the server as `deploy` (§3) |
+| Web logs | Container `constructos-web`; the deploy docs give no command for its log (§3) |
+| Proxy logs | `docker logs --since 1h constructos-caddy` (§3) |
+| Live log tail | None in the deploy docs: run a `docker logs --since` command again (§3) |
+| Releases and containers | `./deploy/deploy.sh status` (§3) |
+| Database access | Read-only SQL session (see "Data access rule" below). The deploy docs do not say which connection or role to use for it: ask the developer |
 | API health | `curl https://<api-url>/health` |
 | Activity log | GET `/api/v1/activity` (company_admin token) |
 | Audit log table | `audit_logs`, in a read-only session |
@@ -28,7 +32,7 @@ BEGIN TRANSACTION READ ONLY;
 ROLLBACK;
 ```
 
-Correct data in the app, with an account whose role allows it, so that the rules and the audit log apply. If the app cannot make the correction, record the case and ask the developer for a reviewed migration or code change. Take a backup first (DEPLOYMENT.md, "Backups and restore").
+Correct data in the app, with an account whose role allows it, so that the rules and the audit log apply. If the app cannot make the correction, record the case and ask the developer for a reviewed migration or code change. Take a backup first (BACKUP-RESTORE.md §5, step 8, shows how to run one by hand).
 
 ---
 
@@ -37,7 +41,7 @@ Correct data in the app, with an account whose role allows it, so that the rules
 When a user reports a problem, run through this checklist in order:
 
 1. **Get specifics** — exact page/screen, exact action, exact error message shown, time of incident, which account (email), which project/site they were working in.
-2. **Check Railway logs** — filter by the reported time. Look for lines with `error`, `Error`, `500`, `Unhandled`.
+2. **Check the API log** (§3) — choose a `--since` window that covers the reported time; the containers run in UTC. Look for lines with `error`, `Error`, `500`, `Unhandled`.
 3. **Check activity log** — `GET /api/v1/activity` shows recent mutations per company. Cross-reference with the reported time.
 4. **Check audit log** — query `audit_logs` read-only, filtered by `userId` or timestamp.
 5. **Reproduce** — use the same role and the same project/site context.
@@ -55,7 +59,7 @@ When a user reports a problem, run through this checklist in order:
 |---------|-------|-----|
 | "Invalid email or password" | Wrong email/password | Confirm the email in Settings → Team. The user resets their own password (see §6). |
 | "Invalid email or password" but both are right | User account `isActive = false` | A company admin reactivates them in Settings → Team |
-| Login form submits but nothing happens | API unreachable from browser | Check `NEXT_PUBLIC_API_URL`, check `/health`, check CORS |
+| Login form submits but nothing happens | API unreachable from browser | Check `/health` on the web app's host (the browser reaches the API there, through Caddy), then the proxy log (§3) |
 | Mobile "Network Error" on login | Wrong `EXPO_PUBLIC_API_URL` in build | Rebuild EAS with correct env var |
 | Token refresh loop on web (redirected to login repeatedly) | Expired refresh token or token revoked | User should log out fully and log back in |
 
@@ -64,7 +68,7 @@ When a user reports a problem, run through this checklist in order:
 1. Confirm the user's `defaultProjectId` and `defaultSiteId` are set — `GET /api/v1/auth/me` returns them.
 2. If both are null: create the project and site in the web app if they are missing, then the user picks them in Settings → Default workspace.
 3. If project/site exist but stats are zero: the data truly is empty — this is expected for a new account.
-4. If the dashboard returns a 500: check Railway logs immediately and look for a Prisma query error.
+4. If the dashboard returns a 500: check the API log (§3) immediately and look for a Prisma query error.
 
 ### 2c. "I submitted something and it disappeared"
 
@@ -75,43 +79,51 @@ When a user reports a problem, run through this checklist in order:
 ### 2d. "App is completely down"
 
 1. `curl https://<api-url>/health`
-   - Returns 200 → API is up, problem is elsewhere (web app, CORS, mobile config).
-   - Returns 503 → Database unreachable. Check Railway → PostgreSQL service status.
-   - Connection refused / DNS error → API service is down. Check Railway deploy status and logs.
-2. Web shows blank / 500: check `NEXT_PUBLIC_API_URL` in Railway Web service variables.
+   - Returns 200 → API is up, problem is elsewhere (web app, proxy, mobile config).
+   - Returns 503 → Database unreachable. Check the managed PostgreSQL database in its provider's console, and the API log (§3).
+   - Any other answer, connection refused or DNS error → the API container, the proxy or the server is down. On the server, `./deploy/deploy.sh status` shows the containers; read the API and proxy logs (§3). For a DNS error, check the records (VPS-DEPLOYMENT.md, "Domain").
+2. Web shows blank / 500: check the `constructos-web` container in `./deploy/deploy.sh status`. Its `NEXT_PUBLIC_API_URL` is built in from `APP_DOMAIN` in `/etc/constructos/stack.env` (`deploy/compose.yml`); `packages/web/.env.production` is not used on the server (VPS-DEPLOYMENT.md, "Domain").
 3. Mobile shows error on launch: if a new EAS build was pushed, check `EXPO_PUBLIC_API_URL` in that build's env.
+4. A short outage around 00:30 UTC (03:30 in Nairobi) can be the server restarting after security updates; the containers start again by themselves (VPS-DEPLOYMENT.md, "Server set-up (once)").
 
 ---
 
-## 3. Railway Log Investigation
+## 3. Log Investigation
 
 ### Viewing logs
 
-```
-# CLI (requires Railway CLI + login)
-railway logs --tail
+On the server, run `docker` and `./deploy/deploy.sh` as `deploy`; `deploy.sh` runs from `/opt/constructos/repo` (VPS-DEPLOYMENT.md, "Routine operation" and "Deploying").
 
-# Browser
-Railway dashboard → Service → Deployments → click active deploy → Logs tab
-```
+| Log | Command or place |
+|-----|------------------|
+| API | `docker logs --since 1h constructos-api` |
+| Proxy (Caddy; addresses without query strings or headers) | `docker logs --since 1h constructos-caddy` |
+| Web app | Container `constructos-web` (`deploy/compose.yml`). The deploy docs give no command for its log. |
+| Deploys and rollbacks | `./deploy/deploy.sh status`: the releases, the last events and the containers |
+| Deploys started from GitHub | `/opt/constructos/github-deploy.log` on the server; the workflow run shows only whether it succeeded |
+| Backups | `journalctl -u 'constructos-backup-*'` (BACKUP-RESTORE.md §6) |
+
+The containers run in UTC, and their logs are rotated (`deploy/compose.yml`), so read them soon after a report. The deploy docs give no command that follows a log live: run a `docker logs --since` command again.
 
 ### Key log patterns
 
 | Log line | Meaning | Action |
 |----------|---------|--------|
 | `API server running on port XXXX` | Clean startup | None |
-| `Migrations applied` | Prisma ran migrations on deploy | None |
-| `Missing required environment variable: X` | Env var not set | Add in Railway Variables |
-| `must be at least 32 characters` | JWT secret too short | Regenerate (see DEPLOYMENT.md) |
+| `check-schema: all N migrations are present in the API's database` | Deploy output: the database has every migration of the release (the API never migrates when it starts) | None |
+| `Missing required environment variable: X` | Env var not set | Add it to `/etc/constructos/api.env` as root, then deploy the current commit again (VPS-DEPLOYMENT.md, "Settings files (once)") |
+| `must be at least 32 characters` | JWT secret too short | Regenerate (VPS-DEPLOYMENT.md, "Settings files (once)"), then deploy the current commit again |
 | `[WARN] CORS_ORIGIN contains "localhost"` | CORS misconfigured | Set `CORS_ORIGIN` to production web URL |
 | `Unhandled server error` | Unexpected runtime exception | Read the full stack trace below it |
 | `P2002` (Prisma) | Unique constraint violation | Duplicate record attempted |
 | `P2025` (Prisma) | Record not found | Client sent an ID that doesn't exist |
 | `P2003` (Prisma) | Foreign key constraint | Tried to delete a parent record with children |
 
+The API reads `/etc/constructos/api.env` only when its container is created, so a `docker restart` keeps the old settings: after a change, deploy the current commit again (AI-ACTIVATION.md §4).
+
 ### Correlating a web error to logs
 
-When a user reports a web error, the `error.tsx` boundary shows a **digest** code (e.g. `123456789`). Search Railway Web logs for that digest to find the server-side error.
+When a user reports a web error, the `error.tsx` boundary shows a **digest** code (e.g. `123456789`). Search the web app's log (container `constructos-web`, see "Viewing logs") for that digest to find the server-side error.
 
 ---
 
@@ -119,12 +131,14 @@ When a user reports a web error, the `error.tsx` boundary shows a **digest** cod
 
 ### "Network Error" on every request
 
-1. Confirm `EXPO_PUBLIC_API_URL` in the EAS build points to the Railway API service URL, not localhost.
+1. Confirm `EXPO_PUBLIC_API_URL` in the EAS build points to the API host (`api.constructos.co.ke`), not localhost.
 2. On a physical device: `http://10.0.2.2:3001` is Android emulator only — it will not work on real hardware.
-3. The correct production value is `https://<your-api>.up.railway.app/api/v1`.
+3. The correct production value is `https://api.constructos.co.ke/api/v1` (`packages/mobile/eas.json`, production profile). A preview build takes it from the EAS `preview` environment instead (VPS-DEPLOYMENT.md, "Domain").
 4. If the env var was wrong: rebuild the EAS binary with the corrected value. Distributing a new build is required — env vars are baked at build time.
 
 ### "Push notifications not appearing"
+
+Push notifications are off in the store builds: the app registers for push only when its build sets `EXPO_PUBLIC_PUSH_ENABLED=true`, and no profile in `packages/mobile/eas.json` sets it (packages/mobile/docs/DEPLOYMENT.md, "Environment Variables"). Notifications inside the app still work. That is expected. The steps below apply only to a build with push on.
 
 1. Confirm the user granted notification permission. On iOS, permission can only be requested once — if denied, they must re-enable in iOS Settings → Notifications → [App name].
 2. On Android, notifications are enabled by default (Android 12 and below). Android 13+ requires explicit permission.
@@ -148,8 +162,8 @@ Offline sync happens automatically when connectivity resumes. If it did not:
 ### Browser console errors
 
 1. Open DevTools → Console tab.
-2. A red `Failed to fetch` or `net::ERR_*` error means the web app cannot reach the API. Check `NEXT_PUBLIC_API_URL` and `/health`.
-3. A `CORS` error means `CORS_ORIGIN` on the API does not match the web app URL exactly (protocol + domain, no trailing slash).
+2. A red `Failed to fetch` or `net::ERR_*` error means the web app cannot reach the API. Check `/health` on the web app's host and the proxy log (§3).
+3. A `CORS` error is not expected here: the web app calls the API on its own host, so the browser makes no cross-origin API request (VPS-DEPLOYMENT.md, "What runs where"), and `deploy.sh` accepts no `CORS_ORIGIN` other than `https://<APP_DOMAIN>`. Note the page and the request that failed, and ask the developer.
 4. A `401 Unauthorized` means the user's session expired. They should log out and log in again.
 5. A `403 Forbidden` means the user's role does not have access to that resource — not a bug.
 
@@ -158,9 +172,9 @@ Offline sync happens automatically when connectivity resumes. If it did not:
 Live updates are off in production for the pilot (`SSE_ENABLED` unset), so the sidebar shows "disconnected" and pages show new data when they are opened or refreshed. That is expected. The steps below apply only where live updates are on.
 
 The web app connects to `GET /api/v1/events` for real-time updates. If a user says dashboard/notifications aren't updating live:
-1. Check Railway API logs for SSE connection errors.
+1. Check the API log (§3) for SSE connection errors.
 2. The SSE client retries up to 10 times after failure, then stops. A page refresh re-initiates the connection.
-3. If the API is behind a Railway proxy that buffers responses, SSE may not work. Railway supports streaming — this should not be an issue, but a Railway redeploy resets all SSE connections.
+3. Caddy does not buffer streamed responses (VPS-DEPLOYMENT.md, "What runs where"). A deploy, a rollback or an API restart closes every open stream, and `deploy/Caddyfile` notes that an HTTP/1.1 stream is reconnected when the proxy's 10-minute `read_body` timeout runs out.
 
 ---
 
@@ -261,7 +275,7 @@ To correct: a user whose role allows it edits the entry on the Labour page. If t
 Reports are generated synchronously on the API. Large date ranges or many records may cause slow responses (up to 15 seconds before timeout).
 
 If a report fails:
-1. Check Railway API logs for an error during the report request.
+1. Check the API log (§3) for an error during the report request.
 2. Try a shorter date range.
 3. If the API returns a 500: look for a Prisma aggregation error in logs — it likely means a query hit a data edge case. Record the exact report parameters (type, date range, project/site) and report.
 
@@ -269,41 +283,41 @@ If a report fails:
 
 ## 12. Migration / Deploy Failure Procedure
 
-Railway runs `prisma migrate deploy` before starting the server. If a migration fails, the deploy is halted and the previous version keeps running.
+Every deploy runs `deploy/deploy.sh` on the server, from the server's shell or through the manual GitHub workflow "Deploy production (manual)", which runs the same script with the same checks (VPS-DEPLOYMENT.md, "Deploying from GitHub (optional, later)"). When migrations are pending, `deploy.sh` applies them (`prisma migrate deploy` with `MIGRATION_DATABASE_URL`) after the backup gate and before the new release starts; the API never migrates when it starts (VPS-DEPLOYMENT.md, "Deploying"). If a migration fails, the deploy is halted and the previous release keeps running.
 
 ### Steps when a deploy fails due to migration
 
-1. Railway dashboard → Service → Deployments — the failed deploy shows a red status.
-2. Click the failed deploy → Logs tab. The migration error will appear near the top (before "server running").
+1. The deploy output ends with a `STOPPED:` line saying that a migration failed and that the previous release is still running. A deploy started from GitHub shows only that the run failed: its output is in `/opt/constructos/github-deploy.log` on the server.
+2. The migration error is printed after the `Applying migrations to` line. Keep the output; do not edit the database by hand and do not deploy again (VPS-DEPLOYMENT.md, "When a migration fails").
 3. Common causes:
-   - **SQL syntax error in migration file** — fix the migration file and redeploy.
+   - **SQL syntax error in migration file** — fix it with a corrected migration through a pull request (step 4 if the migration is recorded as failed).
    - **Constraint violation** — existing data violates the new constraint. Inspect the data read-only, then add a reviewed data migration that runs before the constraint.
-   - **Column already exists / does not exist** — migration was already partially applied. Run `npx prisma migrate status` and read the migration's row in `_prisma_migrations` (read-only).
-4. If the migration must be skipped: never edit `_prisma_migrations`. With a fresh backup and the developer's review, use `npx prisma migrate resolve` (`--applied` or `--rolled-back`) for that one migration.
-5. Railway will automatically keep the last successful deploy running during a failed deploy — users are not affected.
+   - **Column already exists / does not exist** — migration was already partially applied. Run `./deploy/deploy.sh preflight --commit <full commit id on main>`, which changes nothing that is running and prints the state of the migrations, and read the migration's row in `_prisma_migrations` (read-only).
+4. If the migration must be skipped: never edit `_prisma_migrations`. Resolving it (`prisma migrate resolve`) or restoring the backup is the owner's decision, with the backup at hand (VPS-DEPLOYMENT.md, "When a migration fails"). The deploy tools have no step that runs `prisma migrate resolve`, and the docs do not say how to run it on this server.
+5. A failed migration stops the deploy before the new release starts, so the previous release keeps running. If the new release starts but fails its health check, `deploy.sh` starts the previous release again by itself; migrations that were applied stay applied (VPS-DEPLOYMENT.md, "Deploying").
 
 ---
 
 ## 13. Database Backup / Restore
 
-Follow DEPLOYMENT.md, "Backups and restore", for taking an encrypted off-platform copy and for restoring. Always restore into a **new** database first; never restore over the live one.
+The database and the stored files are backed up every 6 hours, encrypted, to separate backup storage (BACKUP-RESTORE.md §1). To restore, follow BACKUP-RESTORE.md §7, "Restore", and for a real recovery its "Real recovery" steps. Always restore into a **new** database first; never restore over the live one. If a database is restored from the provider's own backups instead, set `cos_app`'s password again afterwards (VPS-DEPLOYMENT.md, "Database roles").
 
 ### Recommended pilot cadence
 
-Follow the schedule in DEPLOYMENT.md, and take a manual backup before every deploy that adds a migration.
+Follow the schedule and the restore tests in BACKUP-RESTORE.md §1 and §9, and take a manual backup right before every deploy that adds a migration (BACKUP-RESTORE.md §5, step 8, shows how to run one by hand): `deploy.sh` asks where that backup is before it migrates (VPS-DEPLOYMENT.md, "Deploying").
 
 ---
 
 ## 14. Rollback Procedure
 
-See also: DEPLOYMENT.md, "Rollback"
+See also: VPS-DEPLOYMENT.md, "Rollback"
 
-### Code rollback (Railway)
+### Code rollback
 
-1. Railway dashboard → Service → Deployments.
-2. Find the last successful deployment (green).
-3. Click it → "Redeploy".
-4. A redeploy starts the old code only (`node dist/server.js`); it never applies or reverts migrations, so the old code must work with the current schema (migrations only add).
+1. On the server, as `deploy`, in `/opt/constructos/repo`: `./deploy/deploy.sh status` lists the releases still on the server (the last three are kept).
+2. `./deploy/deploy.sh rollback` returns to the previous release; `./deploy/deploy.sh rollback --to <commit id>` to another one listed by `status`. The manual GitHub workflow has the same `rollback` action (VPS-DEPLOYMENT.md, "Deploying from GitHub (optional, later)").
+3. A release that is no longer on the server cannot be rolled back to: deploy that commit of `main` instead.
+4. A rollback starts the earlier images only. It never applies or reverts migrations, so the old code must work with the current schema (migrations only add), and it does not change `api.env` (AI-ACTIVATION.md §7).
 
 ### Data rollback
 
@@ -319,9 +333,9 @@ Prisma does not generate automatic down-migrations. If a migration introduced a 
 
 Uploaded files live in the private bucket (`STORAGE_DRIVER=s3`) and must survive a redeploy. If a file that used to open is missing:
 
-1. Check `STORAGE_DRIVER` and the `S3_*` variables on the API service, and the API log for storage errors.
+1. Check the `S3_*` settings in `/etc/constructos/api.env` (`deploy.sh` accepts no `STORAGE_DRIVER` other than `s3`: the container disk is read-only), and the API log (§3) for storage errors.
 2. Check whether the object exists in the bucket (read-only). The key is the part of the file URL after `/uploads/`.
-3. If it is gone, restore it from the bucket backup (STORAGE-R2.md §7), and treat it as data loss (§21).
+3. If it is gone, restore it from the file backups into a new, empty bucket or directory (BACKUP-RESTORE.md §7, step 5), and treat it as data loss (§21). The docs do not describe copying a single file back into the live bucket: ask the developer.
 
 ---
 
@@ -345,24 +359,24 @@ Complete this before handing off to pilot users:
 
 **Infrastructure**
 - [ ] `GET https://<api-url>/health` returns `{"status":"ok"}`
-- [ ] Web app loads at the Railway URL and redirects to `/login`
+- [ ] Web app loads at `https://app.constructos.co.ke` and redirects to `/login`
 - [ ] EAS mobile build is distributed (TestFlight / internal track)
-- [ ] All Railway environment variables verified (JWT secrets ≥ 32 chars, `CORS_ORIGIN` correct, `NODE_ENV=production`)
+- [ ] Server settings files verified (VPS-DEPLOYMENT.md, "Settings files (once)"): JWT secrets ≥ 32 chars, `CORS_ORIGIN` correct; `NODE_ENV=production` is fixed in `deploy/compose.yml`
 
 **Admin setup**
-- [ ] Company and first admin created with the operator command (DEPLOYMENT.md)
+- [ ] Company and first admin created with the operator command (DEPLOYMENT.md, "First company and administrator", run through `docker exec constructos-api` as in VPS-DEPLOYMENT.md, "Deploying")
 - [ ] Admin can log in to web app and reach `/dashboard`
 - [ ] Admin can log in to mobile app
 - [ ] At least one project and one site created
 - [ ] Admin has added the pilot users, and each completed their setup email
 
 **Communication to users**
-- [ ] File storage redeploy test passed (DEPLOYMENT.md, "File storage")
+- [ ] File storage redeploy test passed (DEPLOYMENT.md, "File storage"; here the redeploy is a deploy of the running commit, VPS-DEPLOYMENT.md, "Deploying")
 - [ ] Offline scope communicated (supervisor attendance recording and labour entry creation only)
 - [ ] Reporting channel established (how users report issues to you)
 
 **Operator readiness**
-- [ ] Railway CLI installed and logged in (`railway login`)
+- [ ] You can sign in to the server as `deploy` (VPS-DEPLOYMENT.md, "Server set-up (once)")
 - [ ] Read-only SQL session tested
 - [ ] Smoke test completed (see §18)
 - [ ] Manual database backup taken
@@ -405,7 +419,7 @@ GET /api/v1/notifications/count → 200, { count: N }
 ```
 
 ### 4. Web app
-- [ ] Load the Railway web URL → redirects to `/login`
+- [ ] Load `https://app.constructos.co.ke` → redirects to `/login`
 - [ ] Login with the admin account → reaches `/dashboard`
 - [ ] Dashboard card values load (no spinner stuck forever)
 - [ ] Open Notification bell → "All caught up!" or a list
@@ -432,7 +446,7 @@ These are the error messages users will see and what they mean:
 | `"CONFLICT"` | Duplicate submission | "This record already exists. Refresh the page and try again." |
 | `"VALIDATION_ERROR"` | Form data failed validation | The specific field errors are shown in the UI. |
 | Network error / no response | Can't reach server | "Check your internet connection. If the issue persists, contact support." |
-| 503 from `/health` | Database down | Internal only — check Railway PostgreSQL service. |
+| 503 from `/health` | Database down | Internal only — check the managed PostgreSQL database (§2d). |
 
 ---
 
@@ -444,10 +458,10 @@ These are the error messages users will see and what they mean:
 | Wrong data in a record | Correct it in the app; otherwise ask the developer ("Data access rule") |
 | File/photo missing after redeploy | Not expected — check storage settings (§15) |
 | Offline action didn't sync | Ask the user to tap Sync now on Labour or Attendance, or to restart the app; do not let them log out with "Delete them" or uninstall (§4) |
-| Deploy failed, old version still running | Fix migration or code issue, redeploy |
-| Database unreachable (503) | Check Railway PostgreSQL service; Railway support if service is down |
-| All data lost / catastrophic failure | Restore from backup (§13); Railway support if database itself is gone |
-| Railway service down | Railway status page: status.railway.app |
+| Deploy failed, old version still running | Keep the output; fix the migration or code through a pull request, then deploy the fixed commit (§12) |
+| Database unreachable (503) | Check the managed PostgreSQL database (§2d); the database provider's support if the service is down |
+| All data lost / catastrophic failure | Restore from backup (§13); the database provider's support if the database itself is gone |
+| A provider is down (server, database, file storage, backups, email) | That provider's status page and support (the docs do not list the status pages) |
 
 ---
 
@@ -507,7 +521,7 @@ For each piece of feedback from a pilot user, record:
 | Bug | Something that should work doesn't | Log as incident; fix if Critical/High |
 | Confusion | User didn't understand a flow or label | Note for future UX improvement; explain workaround now |
 | Missing feature | User expected something that doesn't exist | Log for backlog; do not build during pilot |
-| Performance | Something felt slow | Note which screen and approx. time; check Railway logs |
+| Performance | Something felt slow | Note which screen and approx. time; check the API log (§3) |
 | Positive | Something worked well | Note it — these anchor what to protect in future changes |
 
 ### Recommended capture tool
