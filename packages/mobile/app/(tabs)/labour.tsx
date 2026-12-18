@@ -19,7 +19,7 @@ import {
 } from 'react-native';
 import { useAuthStore } from '../../src/store/auth.store';
 import { businessToday, periodUpToToday } from '../../src/utils/businessDate';
-import { useModalTopInset } from '../../src/hooks/useAppBarInset';
+import { useModalBottomInset, useModalTopInset } from '../../src/hooks/useAppBarInset';
 import { labourApi, LabourListResponse } from '../../src/api/labour';
 import { attendanceApi } from '../../src/api/attendance';
 import { workersApi } from '../../src/api/workers';
@@ -119,6 +119,7 @@ function CreateLabourModal({
   defaultSiteId?:    string | null;
 }) {
   const modalInset = useModalTopInset();
+  const modalBottomInset = useModalBottomInset();
   const hasDefaultContext = !!(defProjId && defSiteId);
   // Mirrors the API's canViewFinancialData. Without it the server derives the
   // rate from the worker's daily wage, so the form neither asks for nor sends one.
@@ -239,7 +240,7 @@ function CreateLabourModal({
           </TouchableOpacity>
         </View>
 
-        <ScrollView contentContainerStyle={{ padding: 20 }} keyboardShouldPersistTaps="handled">
+        <ScrollView contentContainerStyle={{ padding: 20, paddingBottom: 20 + modalBottomInset.paddingBottom }} keyboardShouldPersistTaps="handled">
           {!hasDefaultContext && (
             <>
               <Text style={styles.fieldLabel}>Project *</Text>

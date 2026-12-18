@@ -12,7 +12,7 @@ import { authApi } from '../../src/api/auth';
 import { notificationsApi } from '../../src/api/notifications';
 import { Project, JobSite } from '../../src/types';
 import { projectsApi } from '../../src/api/projects';
-import { useAppBarInset } from '../../src/hooks/useAppBarInset';
+import { useAppBarInset, useModalBottomInset } from '../../src/hooks/useAppBarInset';
 import { privacyPolicyUrl } from '../../src/utils/siteLinks';
 
 // Build value (eas.json build.production.env); a production build has it.
@@ -34,6 +34,9 @@ const ROLE_LABEL: Record<string, string> = {
 
 export default function ProfileScreen() {
   const appBarInset = useAppBarInset();
+  // The project and site pickers are sheets on the bottom edge: keeps their
+  // last row above the Android navigation bar.
+  const modalBottomInset = useModalBottomInset();
   const router = useRouter();
   const { user, clearAuth, setUser } = useAuthStore();
   const [loggingOut, setLoggingOut] = useState(false);
@@ -434,7 +437,7 @@ export default function ProfileScreen() {
         onRequestClose={() => setShowProjPicker(false)}
       >
         <View style={M.backdrop}>
-          <View style={M.sheet}>
+          <View style={[M.sheet, modalBottomInset]}>
             <View style={M.header}>
               <Text style={M.title}>Select Project</Text>
               <TouchableOpacity accessibilityRole="button" accessibilityLabel="Close project picker" onPress={() => setShowProjPicker(false)} style={M.closeBtn} activeOpacity={0.7}>
@@ -476,7 +479,7 @@ export default function ProfileScreen() {
         onRequestClose={() => setShowSitePicker(false)}
       >
         <View style={M.backdrop}>
-          <View style={M.sheet}>
+          <View style={[M.sheet, modalBottomInset]}>
             <View style={M.header}>
               <Text style={M.title}>Select Site</Text>
               <TouchableOpacity accessibilityRole="button" accessibilityLabel="Close site picker" onPress={() => setShowSitePicker(false)} style={M.closeBtn} activeOpacity={0.7}>

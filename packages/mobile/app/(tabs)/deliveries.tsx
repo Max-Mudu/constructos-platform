@@ -13,7 +13,7 @@ import * as Device from 'expo-device';
 import { cameraCanOpen } from '../../src/utils/camera';
 import { businessToday } from '../../src/utils/businessDate';
 import { acceptanceStatusLabel, deliveryConditionLabel } from '../../src/utils/deliveryStatus';
-import { useModalTopInset } from '../../src/hooks/useAppBarInset';
+import { useModalBottomInset, useModalTopInset } from '../../src/hooks/useAppBarInset';
 import { apiClient } from '../../src/api/client';
 import { getAccessToken } from '../../src/auth/secureStorage';
 import { deliveriesApi } from '../../src/api/deliveries';
@@ -349,6 +349,7 @@ function CreateDeliveryModal({
   defaultSiteId?:    string | null;
 }) {
   const modalInset = useModalTopInset();
+  const modalBottomInset = useModalBottomInset();
   const user = useAuthStore((s) => s.user)!;
   const hasDefaultContext = !!(defProjId && defSiteId);
   const [projects,     setProjects]     = useState<Project[]>([]);
@@ -463,7 +464,7 @@ function CreateDeliveryModal({
           <Text style={styles.modalTitle}>New Delivery</Text>
           <TouchableOpacity accessibilityRole="button" accessibilityLabel="Close" onPress={onClose}><Text style={styles.modalClose}>✕</Text></TouchableOpacity>
         </View>
-        <ScrollView contentContainerStyle={{ padding: 20 }} keyboardShouldPersistTaps="handled">
+        <ScrollView contentContainerStyle={{ padding: 20, paddingBottom: 20 + modalBottomInset.paddingBottom }} keyboardShouldPersistTaps="handled">
           {!hasDefaultContext && (
             <>
               <Text style={styles.fieldLabel}>Project *</Text>
