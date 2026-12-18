@@ -9,7 +9,7 @@ import {
   Modal, TextInput, KeyboardAvoidingView, Platform,
 } from 'react-native';
 import { useAuthStore } from '../../src/store/auth.store';
-import { useModalTopInset } from '../../src/hooks/useAppBarInset';
+import { useModalBottomInset, useModalTopInset } from '../../src/hooks/useAppBarInset';
 import { inventoryApi } from '../../src/api/inventory';
 import { projectsApi } from '../../src/api/projects';
 import { Screen } from '../../src/components/Screen';
@@ -165,6 +165,7 @@ function RecordUsageModal({
   onSaved:   () => void;
 }) {
   const modalInset = useModalTopInset();
+  const modalBottomInset = useModalBottomInset();
   const [qty,         setQty]         = useState('');
   const [usageReason, setUsageReason] = useState('');
   const [workArea,    setWorkArea]    = useState('');
@@ -224,7 +225,7 @@ function RecordUsageModal({
             </TouchableOpacity>
           </View>
 
-          <ScrollView contentContainerStyle={UM.content} keyboardShouldPersistTaps="handled">
+          <ScrollView contentContainerStyle={[UM.content, { paddingBottom: UM.content.paddingBottom + modalBottomInset.paddingBottom }]} keyboardShouldPersistTaps="handled">
 
             {/* Available stock */}
             <View style={UM.stockInfo}>
@@ -329,6 +330,7 @@ function SetThresholdModal({
   onSaved:   () => void;
 }) {
   const modalInset = useModalTopInset();
+  const modalBottomInset = useModalBottomInset();
   const existing = item.lowStockThreshold !== null ? String(toNumber(item.lowStockThreshold)) : '';
   const [input,    setInput]    = useState(existing);
   const [saving,   setSaving]   = useState(false);
@@ -393,7 +395,7 @@ function SetThresholdModal({
             </TouchableOpacity>
           </View>
 
-          <ScrollView contentContainerStyle={UM.content} keyboardShouldPersistTaps="handled">
+          <ScrollView contentContainerStyle={[UM.content, { paddingBottom: UM.content.paddingBottom + modalBottomInset.paddingBottom }]} keyboardShouldPersistTaps="handled">
 
             {/* Info row */}
             <View style={ST.infoRow}>
