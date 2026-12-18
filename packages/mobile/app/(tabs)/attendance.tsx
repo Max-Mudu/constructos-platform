@@ -651,9 +651,14 @@ function SupervisorAttendance({
     }
   }
 
+  // Every load of the list (first load, pull to refresh, after a save, a
+  // check-out or an offline sync) comes here. The screen is today's register:
+  // it asks for today's records only, so earlier days are neither listed nor
+  // counted in the totals. Today is businessToday(), the date Mark Attendance
+  // saves with, taken at each load.
   async function loadRecords(projectId: string, siteId: string) {
     try {
-      const r = await attendanceApi.list(projectId, siteId);
+      const r = await attendanceApi.list(projectId, siteId, { date: businessToday() });
       setRecords(r);
     } catch { /* non-fatal */ }
   }
