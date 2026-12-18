@@ -32,7 +32,7 @@ BEGIN TRANSACTION READ ONLY;
 ROLLBACK;
 ```
 
-Correct data in the app, with an account whose role allows it, so that the rules and the audit log apply. If the app cannot make the correction, record the case and ask the developer for a reviewed migration or code change. Take a backup first (DEPLOYMENT.md, "Backups and restore").
+Correct data in the app, with an account whose role allows it, so that the rules and the audit log apply. If the app cannot make the correction, record the case and ask the developer for a reviewed migration or code change. Take a backup first (BACKUP-RESTORE.md §5, step 8, shows how to run one by hand).
 
 ---
 
