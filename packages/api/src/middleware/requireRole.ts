@@ -2,6 +2,7 @@ import { FastifyRequest, FastifyReply } from 'fastify';
 import { UserRole } from '@prisma/client';
 import { ForbiddenError } from '../utils/errors';
 import { prisma } from '../utils/prisma';
+import { auditPath } from '../utils/audit-path';
 
 /**
  * Returns a hook that allows only users with one of the specified roles.
@@ -21,7 +22,7 @@ export function requireRole(...roles: UserRole[]) {
           userRole: request.user.role,
           action: 'permission_denied',
           entityType: 'route',
-          entityId: request.url,
+          entityId: auditPath(request.url),
           ipAddress: request.ip,
           userAgent: request.headers['user-agent'],
         },
@@ -53,7 +54,7 @@ export async function requireFinanceAccess(
         userRole: request.user.role,
         action: 'permission_denied',
         entityType: 'finance',
-        entityId: request.url,
+        entityId: auditPath(request.url),
         ipAddress: request.ip,
         userAgent: request.headers['user-agent'],
       },
@@ -69,7 +70,7 @@ export async function requireFinanceAccess(
         userRole: request.user.role,
         action: 'view_finance',
         entityType: 'finance',
-        entityId: request.url,
+        entityId: auditPath(request.url),
         ipAddress: request.ip,
         userAgent: request.headers['user-agent'],
       },

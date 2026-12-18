@@ -351,6 +351,9 @@ describe('stripQueryString', () => {
   it('removes the query string and fragment', () => {
     expect(stripQueryString('/api/v1/events?token=abc')).toBe('/api/v1/events');
     expect(stripQueryString('/a/b#frag')).toBe('/a/b');
+    // The router also starts the query string at ';' (useSemicolonDelimiter).
+    expect(stripQueryString('/a/b;x=1')).toBe('/a/b');
+    expect(stripQueryString('/a;b?c')).toBe('/a');
     expect(stripQueryString('/plain')).toBe('/plain');
     expect(stripQueryString(undefined)).toBeUndefined();
   });
@@ -409,6 +412,23 @@ describe('request logging never contains query strings', () => {
     expect(res.statusCode).toBe(404);
     expect(res.body).not.toContain('NOTFOUNDSECRET');
     expect(logs.join('')).not.toContain('NOTFOUNDSECRET');
+  });
+
+  it('a ;search= request is logged with its path, without the ; part', async () => {
+    const { admin } = await createTestCompany(app, 'ps-log-semicolon');
+    const res = await logApp.inject({
+      method: 'GET',
+      url: '/api/v1/labour;search=Zebrawood42',
+      headers: { authorization: `Bearer ${admin.accessToken}` },
+    });
+    expect(res.statusCode).toBe(200); // routing is unchanged: still the labour list
+    const urls = logs.join('').split('\n').filter(Boolean)
+      .map((line) => JSON.parse(line) as { url?: unknown; req?: { url?: unknown } })
+      .flatMap((entry) => [entry.url, entry.req?.url])
+      .filter((url): url is string => typeof url === 'string');
+    expect(urls).toContain('/api/v1/labour'); // positive control: the request was logged
+    for (const url of urls) expect(url).not.toMatch(/[?;#]/);
+    expect(logs.join('')).not.toContain('Zebrawood42');
   });
 });
 
