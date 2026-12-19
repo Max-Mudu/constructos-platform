@@ -3,6 +3,9 @@ import type { FastifyInstance, LightMyRequestResponse } from 'fastify';
 /** A well-formed hash that matches no preview. */
 export const UNKNOWN_PREVIEW_HASH = '0'.repeat(64);
 
+/** A response body without its timestamps: their digits can look like a cost ("11:35:51.365Z" holds "1.3"). */
+export const withoutDates = (body: string): string => body.replace(/\d{4}-\d{2}-\d{2}T[\d:.]+Z/g, '');
+
 /**
  * AI drafting as the web app runs it: POST …/extract/preview, then POST
  * …/extract with the preview's hash. A refused preview (403, 404, 422, 503 …)

@@ -14,7 +14,7 @@ import { env } from '../src/utils/env';
 import { aiStartupWarnings } from '../src/utils/production-checks';
 import { emailService } from '../src/services/email.service';
 import { MemoryStorageDriver } from '../src/services/storage/memory';
-import { previewThenExtract } from './helpers/ai-extract';
+import { previewThenExtract, withoutDates } from './helpers/ai-extract';
 import {
   AI_ALERT_AUDIT_ENTITY, checkBudgetAlerts, monthToDateSpendUsd, reportProviderPaused, resetAiDraftingState,
   startOfNextUtcDay, startOfNextUtcMonth, startOfUtcDay, startOfUtcMonth,
@@ -232,7 +232,7 @@ describe('platform monthly budget', () => {
     for (const ctx of [a, b]) {
       const res = await me(ctx.sup);
       expect(res.json().aiDrafting).toEqual({ available: false, reason: 'paused' });
-      expect(res.body).not.toMatch(/0\.0[56]|budget/i);
+      expect(withoutDates(res.body)).not.toMatch(/0\.0[56]|budget/i);
     }
     calls.length = 0;
     const refused = await extract(b);
