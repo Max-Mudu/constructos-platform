@@ -19,7 +19,7 @@ import {
 import {
   assignUserToProject, clearDatabase, createTestCompany, createTestProject, createTestSite, createTestUser, TestUser,
 } from './helpers/fixtures';
-import { UNKNOWN_PREVIEW_HASH, currentPreviewHash, previewThenExtract } from './helpers/ai-extract';
+import { UNKNOWN_PREVIEW_HASH, currentPreviewHash, previewThenExtract, withoutDates } from './helpers/ai-extract';
 
 const fake = new FakeReportExtractor();
 let app: FastifyInstance;
@@ -173,7 +173,7 @@ describe('GET /companies/me → aiDrafting', () => {
     for (const user of [a.sup, b.sup]) {
       const res = await me(user);
       expect(res.json().aiDrafting).toEqual({ available: false, reason: 'paused' });
-      expect(res.body).not.toMatch(/1\.25|1\.3|budget|spent|cost/i);
+      expect(withoutDates(res.body)).not.toMatch(/1\.25|1\.3|budget|spent|cost/i);
     }
   });
 
