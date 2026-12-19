@@ -4,11 +4,15 @@ const ACCESS_TOKEN_KEY  = 'constructos_access_token';
 const REFRESH_TOKEN_KEY = 'constructos_refresh_token';
 const CACHED_USER_KEY   = 'constructos_cached_user';
 
+/**
+ * The refresh token goes first. The API has already ended the old one, and
+ * using that again signs the user out everywhere. An app that is closed
+ * between the two writes then only holds an old access token, which it
+ * refreshes.
+ */
 export async function saveTokens(accessToken: string, refreshToken: string): Promise<void> {
-  await Promise.all([
-    SecureStore.setItemAsync(ACCESS_TOKEN_KEY,  accessToken),
-    SecureStore.setItemAsync(REFRESH_TOKEN_KEY, refreshToken),
-  ]);
+  await SecureStore.setItemAsync(REFRESH_TOKEN_KEY, refreshToken);
+  await SecureStore.setItemAsync(ACCESS_TOKEN_KEY, accessToken);
 }
 
 export async function getAccessToken(): Promise<string | null> {
