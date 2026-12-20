@@ -35,6 +35,7 @@ import { enqueueOutcome, offlineQueue, shouldQueueAfterError } from '../../src/u
 import { OfflineSyncPanel } from '../../src/components/OfflineSyncPanel';
 import { formatLabourCost, labourCostTotals } from '../../src/utils/labourCost';
 import { bookableWorkers } from '../../src/utils/workers';
+import { parseTypedNumber, refusedNumberMessage } from '../../src/utils/numberInput';
 import { formCache, offlineListNote, type ProjectOption, type SiteOption, type WorkerOption } from '../../src/utils/formCache';
 import { useOfflineQueue } from '../../src/hooks/useOfflineQueue';
 import {
@@ -175,9 +176,15 @@ function CreateLabourModal({
       return;
     }
 
-    const dailyRate = parseFloat(rate);
-    if (canSetRate && (isNaN(dailyRate) || dailyRate <= 0)) {
-      Alert.alert('Validation', 'Enter a valid daily rate');
+    const hoursWorked = parseTypedNumber(hours);
+    if (hoursWorked === null || hoursWorked <= 0 || hoursWorked > 24) {
+      Alert.alert('Validation', refusedNumberMessage(hours, 'Enter the hours worked as a number above 0 and at most 24, for example 8 or 7.5', '8'));
+      return;
+    }
+
+    const dailyRate = parseTypedNumber(rate) ?? 0;
+    if (canSetRate && dailyRate <= 0) {
+      Alert.alert('Validation', refusedNumberMessage(rate, 'Enter a valid daily rate'));
       return;
     }
 
@@ -188,7 +195,7 @@ function CreateLabourModal({
       siteId,
       workerId,
       date,
-      hoursWorked: parseFloat(hours) || 8,
+      hoursWorked,
       ...(canSetRate && { dailyRate }),
       notes: notes || undefined,
     };

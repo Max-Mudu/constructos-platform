@@ -229,14 +229,15 @@ export interface DashboardStats {
 
 // ─── Invoices ─────────────────────────────────────────────────────────────────
 
-export type InvoiceStatus = 'draft' | 'submitted' | 'approved' | 'disputed' | 'paid' | 'cancelled' | 'overdue';
+export type InvoiceStatus = 'draft' | 'submitted' | 'approved' | 'partially_paid' | 'disputed' | 'paid' | 'cancelled' | 'overdue';
 
+/** A row of the database as the API sends it, with its column names. */
 export interface InvoiceLineItem {
   id:          string;
   description: string;
   quantity:    number;
-  unitPrice:   number;
-  totalPrice:  number;
+  unitRate:    number;
+  amount:      number;
 }
 
 export interface Invoice {

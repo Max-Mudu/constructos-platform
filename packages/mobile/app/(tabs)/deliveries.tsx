@@ -13,6 +13,7 @@ import * as Device from 'expo-device';
 import { cameraCanOpen } from '../../src/utils/camera';
 import { businessToday } from '../../src/utils/businessDate';
 import { acceptanceStatusLabel, deliveryConditionLabel } from '../../src/utils/deliveryStatus';
+import { parseTypedNumber, refusedNumberMessage } from '../../src/utils/numberInput';
 import { useModalBottomInset, useModalTopInset } from '../../src/hooks/useAppBarInset';
 import { apiClient } from '../../src/api/client';
 import { getAccessToken } from '../../src/auth/secureStorage';
@@ -107,6 +108,12 @@ function DeliveryDetailView({
     if (acceptance === 'rejected' && !rejection.trim()) {
       Alert.alert('Required', 'Please enter a rejection reason.'); return;
     }
+    // The API checks a blank field and the limits (above 0, below the delivered quantity).
+    const typedAccepted = acceptance === 'partially_accepted' ? qtyAccepted.trim() : '';
+    const quantityAccepted = typedAccepted ? parseTypedNumber(typedAccepted) : null;
+    if (typedAccepted && quantityAccepted === null) {
+      Alert.alert('Validation', refusedNumberMessage(typedAccepted, 'Enter the quantity accepted as a number, more than 0 and less than the quantity delivered')); return;
+    }
     setSaving(true);
     try {
       const res = await apiClient.patch<{ delivery: DeliveryRecord }>(
@@ -117,9 +124,7 @@ function DeliveryDetailView({
           // the field only with a value, so it is sent once one is chosen;
           // saving just the inspection result must not be refused.
           ...(acceptance !== null && { acceptanceStatus: acceptance }),
-          quantityAccepted: acceptance === 'partially_accepted' && qtyAccepted.trim()
-            ? Number(qtyAccepted.replace(',', '.'))
-            : null,
+          quantityAccepted,
           rejectionReason:  rejection.trim()  || null,
           discrepancyNotes: discrepancy.trim() || null,
         },
@@ -427,6 +432,14 @@ function CreateDeliveryModal({
     if (!projectId || !siteId || !supplier.trim() || !description.trim()) {
       Alert.alert('Validation', 'Project, site, supplier, and description are required'); return;
     }
+    const quantityOrdered = parseTypedNumber(qtyOrdered);
+    if (quantityOrdered === null || quantityOrdered <= 0) {
+      Alert.alert('Validation', refusedNumberMessage(qtyOrdered, 'Enter the quantity ordered as a number above 0, for example 1500')); return;
+    }
+    const quantityDelivered = parseTypedNumber(qtyDelivered);
+    if (quantityDelivered === null) {
+      Alert.alert('Validation', refusedNumberMessage(qtyDelivered, 'Enter the quantity delivered as a number, 0 or more, for example 1500')); return;
+    }
     setSaving(true);
     try {
       const payload = {
@@ -434,8 +447,8 @@ function CreateDeliveryModal({
         supplierName:       supplier.trim(),
         deliveryDate:       date,
         itemDescription:    description.trim(),
-        quantityOrdered:    parseFloat(qtyOrdered)   || 1,
-        quantityDelivered:  parseFloat(qtyDelivered) || 1,
+        quantityOrdered,
+        quantityDelivered,
         unitOfMeasure:      unit.trim() || 'units',
         // API enum: good | damaged | partial | incorrect
         conditionOnArrival: condition.trim().toLowerCase() || 'good',
@@ -500,8 +513,8 @@ function CreateDeliveryModal({
           <Input label="Supplier Name *"     value={supplier}     onChangeText={setSupplier}     placeholder="Acme Supplies Ltd" />
           <Input label="Delivery Date *"     value={date}         onChangeText={setDate}         placeholder="2026-04-17" />
           <Input label="Item Description *"  value={description}  onChangeText={setDescription}  placeholder="Portland cement 50kg bags" multiline />
-          <Input label="Qty Ordered"         value={qtyOrdered}   onChangeText={setQtyOrdered}   keyboardType="decimal-pad" placeholder="100" />
-          <Input label="Qty Delivered"       value={qtyDelivered} onChangeText={setQtyDelivered} keyboardType="decimal-pad" placeholder="100" />
+          <Input label="Qty Ordered *"       value={qtyOrdered}   onChangeText={setQtyOrdered}   keyboardType="decimal-pad" placeholder="100" />
+          <Input label="Qty Delivered *"     value={qtyDelivered} onChangeText={setQtyDelivered} keyboardType="decimal-pad" placeholder="100" />
           <Input label="Unit of Measure"     value={unit}         onChangeText={setUnit}         placeholder="bags" />
           <Input label="Condition on Arrival" value={condition}   onChangeText={setCondition}    placeholder="good / damaged" />
           <Input label="Notes (optional)"    value={notes}        onChangeText={setNotes}        placeholder="Any notes…" multiline />
