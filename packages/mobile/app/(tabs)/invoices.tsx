@@ -25,6 +25,7 @@ const STATUS_VARIANT: Record<InvoiceStatus, 'success' | 'warning' | 'error' | 'd
   approved:  'success',
   paid:      'success',
   submitted: 'warning',
+  partially_paid: 'warning',
   overdue:   'error',
   disputed:  'error',
   draft:     'default',
@@ -32,6 +33,7 @@ const STATUS_VARIANT: Record<InvoiceStatus, 'success' | 'warning' | 'error' | 'd
 };
 
 function statusLabel(s: InvoiceStatus): string {
+  if (s === 'partially_paid') return 'Partially Paid';
   return s.charAt(0).toUpperCase() + s.slice(1);
 }
 
@@ -83,8 +85,8 @@ function LineItemsTable({ invoice }: { invoice: Invoice }) {
         <View key={li.id ?? i} style={[styles.lineItemRow, i > 0 && styles.lineItemBorder]}>
           <Text style={styles.lineItemDesc} numberOfLines={2}>{li.description}</Text>
           <View style={styles.lineItemMeta}>
-            <Text style={styles.lineItemQty}>{li.quantity} × {formatCurrency(li.unitPrice, invoice.currency)}</Text>
-            <Text style={styles.lineItemTotal}>{formatCurrency(li.totalPrice, invoice.currency)}</Text>
+            <Text style={styles.lineItemQty}>{li.quantity} × {formatCurrency(li.unitRate, invoice.currency)}</Text>
+            <Text style={styles.lineItemTotal}>{formatCurrency(li.amount, invoice.currency)}</Text>
           </View>
         </View>
       ))}
