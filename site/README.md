@@ -41,7 +41,7 @@ their reviewed texts are published.
 
 - Every feature claim must stay something the product does today and that is switched on in
   production.
-- Pricing is per active site; no amounts until the owner publishes them.
+- Pricing is per project; no amounts until the owner publishes them.
 - The apps are "coming soon to Google Play and the App Store". When they are live, change that
   wording and fill the hidden `store-badges` block in `index.html` and `features.html` (a comment
   marks the place) with the store links and the official badge artwork.
