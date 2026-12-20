@@ -49,7 +49,7 @@ function RevisionCard({
   projectId: string;
 }) {
   return (
-    <div className={`rounded-xl border p-4 space-y-3 ${isCurrent ? 'border-emerald-500/40 bg-emerald-500/5' : 'border-border bg-card'}`}>
+    <div role="group" aria-label={`Revision ${revision.revisionNumber}`} className={`rounded-xl border p-4 space-y-3 ${isCurrent ? 'border-emerald-500/40 bg-emerald-500/5' : 'border-border bg-card'}`}>
       <div className="flex items-start justify-between gap-3">
         <div className="flex items-center gap-2 flex-wrap">
           {isCurrent && (
@@ -267,7 +267,7 @@ export default function DrawingDetailPage() {
                 key={rev.id}
                 revision={rev}
                 isCurrent={rev.id === drawing.currentRevisionId}
-                canApprove={canManage}
+                canApprove={canManage && (!currentRevision || rev.createdAt > currentRevision.createdAt)}
                 onApprove={handleApprove}
                 drawingId={drawingId}
                 projectId={projectId}
