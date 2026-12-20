@@ -314,8 +314,9 @@ export default function InvoiceDetailPage() {
               <Button
                 variant="outline"
                 onClick={() => {
-                  const notes = prompt('Reason for dispute (optional):') ?? undefined;
-                  doAction(() => invoiceApi.dispute(invoiceId, notes || undefined));
+                  const reason = prompt('Reason for dispute (optional):');
+                  if (reason === null) return; // Cancel: the invoice stays as it is
+                  doAction(() => invoiceApi.dispute(invoiceId, reason || undefined));
                 }}
                 disabled={acting}
               >
