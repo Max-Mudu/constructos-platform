@@ -63,7 +63,7 @@ const create = jest.fn(async (_body: unknown, _options?: unknown) => ({
   id: 'msg_min_1', type: 'message', role: 'assistant', model: 'claude-sonnet-5-5',
   content: [{ type: 'text', text: JSON.stringify(MODEL_DRAFT) }],
   stop_reason: 'end_turn', stop_details: null, stop_sequence: null, container: null,
-  usage: { input_tokens: 1500, output_tokens: 600, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 },
+  usage: { input_tokens: 1500, output_tokens: 600, cache_read_input_tokens: 0, cache_creation_input_tokens: 0, inference_geo: 'us' },
   _request_id: 'req_min_1',
 }));
 const providerLogs: Array<[string, Record<string, unknown>]> = [];
