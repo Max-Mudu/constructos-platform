@@ -1,5 +1,5 @@
 import { prisma } from '../utils/prisma';
-import { NotFoundError, ForbiddenError } from '../utils/errors';
+import { ConflictError, NotFoundError, ForbiddenError } from '../utils/errors';
 import { RequestUser } from '../types';
 import { DrawingStatus, Prisma } from '@prisma/client';
 import { getDocumentSiteIds } from '../middleware/requireProjectAccess';
@@ -192,11 +192,11 @@ export async function listDrawings(
     orderBy: [{ drawingNumber: 'asc' }],
   });
 
-  // Apply status filter on the current revision
+  // By the revision that the list shows: the valid one, otherwise the newest.
   if (filters.status) {
     return drawings.filter((d) => {
-      const current = d.revisions.find((r) => r.id === d.currentRevisionId);
-      return current?.status === filters.status;
+      const shown = d.revisions.find((r) => r.id === d.currentRevisionId) ?? d.revisions[0];
+      return shown?.status === filters.status;
     });
   }
 
@@ -326,6 +326,27 @@ export async function deleteDrawing(drawingId: string, projectId: string, actor:
 
 // ─── Revisions ────────────────────────────────────────────────────────────────
 
+/** Until the transaction ends nobody else changes which revision of the drawing is valid. */
+const lockDrawing = (tx: Prisma.TransactionClient, drawingId: string) =>
+  tx.$queryRaw`SELECT "id" FROM "drawings" WHERE "id" = ${drawingId} FOR UPDATE`;
+
+/**
+ * Makes a revision the valid one, which people build from. The one before is
+ * superseded, and so are older ones still in review; newer ones stay there.
+ * The caller holds the drawing (lockDrawing).
+ */
+async function makeValid(tx: Prisma.TransactionClient, drawingId: string, revision: { id: string; createdAt: Date }): Promise<void> {
+  await tx.drawingRevision.updateMany({
+    where: {
+      drawingId,
+      id: { not: revision.id },
+      OR: [{ status: 'issued_for_construction' }, { status: 'issued_for_review', createdAt: { lt: revision.createdAt } }],
+    },
+    data: { status: 'superseded' },
+  });
+  await tx.drawing.update({ where: { id: drawingId }, data: { currentRevisionId: revision.id } });
+}
+
 export async function uploadRevision(
   drawingId: string,
   projectId: string,
@@ -337,31 +358,28 @@ export async function uploadRevision(
 
   await findDrawing(drawingId, projectId, actor.companyId);
 
-  const revision = await prisma.drawingRevision.create({
-    data: {
-      drawingId,
-      companyId:      actor.companyId,
-      revisionNumber: input.revisionNumber,
-      fileUrl:        input.fileUrl,
-      fileKey:        input.fileKey,
-      fileName:       input.fileName,
-      fileSizeBytes:  input.fileSizeBytes,
-      fileType:       input.fileType,
-      status:         input.status,
-      issueDate:      input.issueDate ? new Date(input.issueDate) : null,
-      uploadedById:   actor.id,
-      notes:          input.notes ?? null,
-    },
-    select: REVISION_SELECT,
-  });
-
-  // If the new revision is issued_for_construction, auto-set as current
-  if (input.status === 'issued_for_construction') {
-    await prisma.drawing.update({
-      where: { id: drawingId },
-      data:  { currentRevisionId: revision.id },
+  const revision = await prisma.$transaction(async (tx) => {
+    await lockDrawing(tx, drawingId);
+    const created = await tx.drawingRevision.create({
+      data: {
+        drawingId,
+        companyId:      actor.companyId,
+        revisionNumber: input.revisionNumber,
+        fileUrl:        input.fileUrl,
+        fileKey:        input.fileKey,
+        fileName:       input.fileName,
+        fileSizeBytes:  input.fileSizeBytes,
+        fileType:       input.fileType,
+        status:         input.status,
+        issueDate:      input.issueDate ? new Date(input.issueDate) : null,
+        uploadedById:   actor.id,
+        notes:          input.notes ?? null,
+      },
+      select: REVISION_SELECT,
     });
-  }
+    if (created.status === 'issued_for_construction') await makeValid(tx, drawingId, created);
+    return created;
+  });
 
   await prisma.auditLog.create({
     data: {
@@ -391,40 +409,38 @@ export async function approveRevision(
 
   await findDrawing(drawingId, projectId, actor.companyId);
 
-  const revision = await prisma.drawingRevision.findFirst({
-    where: { id: revisionId, drawingId, companyId: actor.companyId },
-    select: REVISION_SELECT,
-  });
-  if (!revision) throw new NotFoundError('Revision');
+  const { revision, updated } = await prisma.$transaction(async (tx) => {
+    await lockDrawing(tx, drawingId);
+    const before = await tx.drawingRevision.findFirst({
+      where: { id: revisionId, drawingId, companyId: actor.companyId },
+      select: REVISION_SELECT,
+    });
+    if (!before) throw new NotFoundError('Revision');
 
-  const now = new Date();
+    const { currentRevisionId } = await tx.drawing.findUniqueOrThrow({ where: { id: drawingId }, select: { currentRevisionId: true } });
+    const valid = currentRevisionId === null ? null : await tx.drawingRevision.findUnique({
+      where: { id: currentRevisionId }, select: { revisionNumber: true, createdAt: true },
+    });
+    if (valid !== null && before.createdAt < valid.createdAt) {
+      const [older, newer] = [before.revisionNumber, valid.revisionNumber];
+      throw new ConflictError(
+        `Revision ${older} is older than revision ${newer}, which is valid now. Upload it again as a new revision if it is to replace ${newer}.`,
+      );
+    }
 
-  // Mark all other revisions of this drawing as superseded
-  await prisma.drawingRevision.updateMany({
-    where: {
-      drawingId,
-      companyId: actor.companyId,
-      id:        { not: revisionId },
-      status:    { in: ['issued_for_construction', 'issued_for_review'] },
-    },
-    data: { status: 'superseded' },
-  });
-
-  const updated = await prisma.drawingRevision.update({
-    where: { id: revisionId },
-    data: {
-      status:      'issued_for_construction',
-      approvedById: actor.id,
-      approvedAt:  now,
-      issueDate:   input.issueDate ? new Date(input.issueDate) : revision.issueDate ?? now,
-    },
-    select: REVISION_SELECT,
-  });
-
-  // Set as current revision on drawing
-  await prisma.drawing.update({
-    where: { id: drawingId },
-    data:  { currentRevisionId: revisionId },
+    const now = new Date();
+    const after = await tx.drawingRevision.update({
+      where: { id: revisionId },
+      data: {
+        status:       'issued_for_construction',
+        approvedById: actor.id,
+        approvedAt:   now,
+        issueDate:    input.issueDate ? new Date(input.issueDate) : before.issueDate ?? now,
+      },
+      select: REVISION_SELECT,
+    });
+    await makeValid(tx, drawingId, before);
+    return { revision: before, updated: after };
   });
 
   await prisma.auditLog.create({
