@@ -10,6 +10,7 @@ import {
 } from 'react-native';
 import { useAuthStore } from '../../src/store/auth.store';
 import { useModalBottomInset, useModalTopInset } from '../../src/hooks/useAppBarInset';
+import { parseTypedNumber, refusedNumberMessage } from '../../src/utils/numberInput';
 import { inventoryApi } from '../../src/api/inventory';
 import { projectsApi } from '../../src/api/projects';
 import { Screen } from '../../src/components/Screen';
@@ -181,9 +182,9 @@ function RecordUsageModal({
 
   async function save() {
     setError(null);
-    const n = parseFloat(qty.trim());
-    if (!qty.trim() || isNaN(n) || n <= 0) {
-      setError('Enter a quantity greater than 0.');
+    const n = parseTypedNumber(qty);
+    if (n === null || n <= 0) {
+      setError(refusedNumberMessage(qty, 'Enter a quantity greater than 0.'));
       return;
     }
     const available = Number(item.currentQuantity);
@@ -348,9 +349,9 @@ function SetThresholdModal({
 
   async function save() {
     setError(null);
-    const n = parseFloat(input.trim());
-    if (!input.trim() || isNaN(n)) { setError('Enter a valid number.'); return; }
-    if (n < 0) { setError('Threshold must be 0 or greater.'); return; }
+    if (input.trim().startsWith('-')) { setError('Threshold must be 0 or greater.'); return; }
+    const n = parseTypedNumber(input);
+    if (n === null) { setError(refusedNumberMessage(input, 'Enter a valid number.')); return; }
     setSaving(true);
     try {
       await inventoryApi.updateThreshold(projectId, siteId, item.id, n);

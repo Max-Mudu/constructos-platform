@@ -4,11 +4,12 @@
 # saved without a photo. smoke.sh then confirms through the API that exactly
 # one such delivery exists, with no photo, recorded by this supervisor.
 # No photo is taken or uploaded by the app in this flow.
+# Both quantities are typed: the app refuses a blank one (it used to save 1).
 #
 # Fails if: tapping "Take Photo" closes the app or shows anything other than
 # the message, the form is gone after the message, the typed values are lost,
 # the save is refused ("Validation Error"), or the new delivery is not in the
-# list afterwards.
+# list afterwards with the quantities typed.
 #
 # Two things about this form on iOS (run 44548289901):
 # - It is a page sheet. A downward swipe once its content is back at the top
@@ -41,7 +42,35 @@ appId: com.constructos.app
     visible: "Item Description \\* Portland cement 50kg bags"
     timeout: 15000
 
-# The description first (a multi-line field keeps the keyboard open), then the
+# The quantities first, while the keyboard is closed and both fields are in
+# sight: the decimal pad has no Enter key to close it (the supplier's, below,
+# does that). Both fields have the placeholder "100", which a filled field may
+# still match, so the lower one (Qty Delivered) is filled first: the upper one
+# is then number 0 either way.
+- tapOn:
+    text: "100"
+    index: 1
+- inputText: "18"
+- runFlow:
+    when:
+      notVisible: "18"
+    commands:
+      - eraseText: 4
+      - inputText: "18"
+- assertVisible: "18"
+- tapOn:
+    text: "100"
+    index: 0
+- inputText: "20"
+- runFlow:
+    when:
+      notVisible: "20"
+    commands:
+      - eraseText: 4
+      - inputText: "20"
+- assertVisible: "20"
+
+# Then the description (a multi-line field keeps the keyboard open) and the
 # supplier, whose Enter key closes the keyboard.
 - tapOn: "Item Description \\* Portland cement 50kg bags"
 # Plain dictionary words, so iOS autocorrection cannot change them.
@@ -109,7 +138,8 @@ appId: com.constructos.app
 - extendedWaitUntil:
     visible: ".*Simulator Photo Check Ltd.*"
     timeout: 20000
-# The card names the supplier and the item: both typed values were kept
-# through the camera message and saved.
-- assertVisible: ".*Simulator Photo Check Ltd.*Steel bars for the slab.*"
+# The card names the supplier and the item, and the quantity delivered out of
+# the quantity ordered: the typed values were kept through the camera message
+# and saved, each in its own field.
+- assertVisible: ".*Simulator Photo Check Ltd.*Steel bars for the slab.*18(\\.0+)?/20(\\.0+)? units.*"
 - takeScreenshot: delivery-04-saved
