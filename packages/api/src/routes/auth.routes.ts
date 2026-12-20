@@ -140,11 +140,14 @@ export async function authRoutes(fastify: FastifyInstance): Promise<void> {
   });
 
   // POST /api/v1/auth/refresh
-  // Accepts token from httpOnly cookie OR from body (for mobile clients)
+  // The phone app sends its token in the body, the web has only the httpOnly
+  // cookie. The body counts first: app 1.0.0 lets the phone keep the cookie too,
+  // and that can be older than the token it sends. An older token looks stolen
+  // and would sign the person out everywhere.
   fastify.post('/refresh', { config: BY_ADDRESS }, async (request, reply) => {
-    const cookieToken = request.cookies?.['refreshToken'];
     const bodyParsed = refreshSchema.safeParse(request.body);
-    const rawRefreshToken = cookieToken ?? (bodyParsed.success ? bodyParsed.data.refreshToken : null);
+    const bodyToken = bodyParsed.success ? bodyParsed.data.refreshToken : null;
+    const rawRefreshToken = bodyToken ?? request.cookies?.['refreshToken'];
 
     if (!rawRefreshToken) {
       return reply.status(401).send({ error: 'Refresh token required', code: 'UNAUTHORIZED' });
@@ -157,7 +160,9 @@ export async function authRoutes(fastify: FastifyInstance): Promise<void> {
         request.ip,
         request.headers['user-agent'] ?? null,
       );
-      reply.setCookie('refreshToken', result.tokens.refreshToken, {
+      // A phone keeps its token in the Keychain or Keystore, and no cookie.
+      if (bodyToken !== null) reply.clearCookie('refreshToken', { path: '/' });
+      else reply.setCookie('refreshToken', result.tokens.refreshToken, {
         httpOnly: true,
         secure: process.env['NODE_ENV'] === 'production',
         sameSite: 'strict',
@@ -188,9 +193,9 @@ export async function authRoutes(fastify: FastifyInstance): Promise<void> {
   // POST /api/v1/auth/logout
   // Also while the company is suspended: signing out only ends a session.
   fastify.post('/logout', { preHandler: [authenticateWith({ allowSuspendedCompany: true })] }, async (request, reply) => {
-    const cookieToken = request.cookies?.['refreshToken'];
     const bodyParsed = logoutSchema.safeParse(request.body);
-    const rawRefreshToken = cookieToken ?? (bodyParsed.success ? bodyParsed.data.refreshToken : null);
+    // As for /refresh: the session that the phone names, not the one of an older cookie.
+    const rawRefreshToken = bodyParsed.success ? bodyParsed.data.refreshToken : request.cookies?.['refreshToken'];
 
     if (rawRefreshToken) {
       await authService.logout(request.user.id, rawRefreshToken);

@@ -161,6 +161,9 @@ export async function buildApp(options: BuildAppOptions = {}) {
     app.addHook('onRoute', (route) => onRoute({ method: route.method, url: route.url }));
   }
 
+  // Phones and browsers keep no answer on the device, also after signing out; a route may say otherwise.
+  app.addHook('onSend', (_request, reply, payload, done) => { if (!reply.hasHeader('cache-control')) reply.header('cache-control', 'no-store'); done(null, payload); });
+
   // ── Security headers ─────────────────────────────────────────────────────
   await app.register(fastifyHelmet, {
     contentSecurityPolicy: env.isProduction,
