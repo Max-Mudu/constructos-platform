@@ -11,6 +11,7 @@ import {
   LIST_USERS_MAX_LIMIT,
 } from '../services/user.service';
 import { AppError } from '../utils/errors';
+import { accountEmail } from '../utils/account-email';
 import { BY_ADDRESS } from '../utils/rate-limit';
 import { sensitiveDataFields } from '../utils/sensitive-fields';
 import { aiDraftingStatus } from '../services/daily-report/ai-drafting';
@@ -19,7 +20,7 @@ import { aiDraftingStatus } from '../services/daily-report/ai-drafting';
 // Zod strips unknown keys, so a client cannot supply them. The company comes
 // from the JWT and finance access is derived from the role.
 const createUserSchema = z.object({
-  email:            z.string().email(),
+  email:            accountEmail(),
   firstName:        z.string().min(1).max(100),
   lastName:         z.string().min(1).max(100),
   role:             z.enum(ASSIGNABLE_USER_ROLES),

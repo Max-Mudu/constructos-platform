@@ -2,12 +2,13 @@ import { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import * as authService from '../services/auth.service';
 import { authenticate, authenticateWith } from '../middleware/authenticate';
+import { accountEmail } from '../utils/account-email';
 import { AppError } from '../utils/errors';
 import { env } from '../utils/env';
 import { BY_ADDRESS } from '../utils/rate-limit';
 
 const registerSchema = z.object({
-  email: z.string().email('Invalid email address'),
+  email: accountEmail('Invalid email address'),
   password: z
     .string()
     .min(8, 'Password must be at least 8 characters')
@@ -21,7 +22,7 @@ const registerSchema = z.object({
 });
 
 const loginSchema = z.object({
-  email: z.string().email(),
+  email: accountEmail(),
   password: z.string().min(1),
 });
 
@@ -39,7 +40,7 @@ const updateDefaultsSchema = z.object({
 });
 
 const forgotPasswordSchema = z.object({
-  email: z.string().email(),
+  email: accountEmail(),
 });
 
 const resetPasswordSchema = z.object({
