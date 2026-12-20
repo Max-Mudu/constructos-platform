@@ -246,23 +246,21 @@ async function assertInvoiceLinksInScope(
 }
 
 function computeStatusFromPayments(
-  totalAmount: number,
-  paidAmount: number,
+  total: Prisma.Decimal,
+  paid: Prisma.Decimal,
   currentStatus: InvoiceStatus,
   dueDate: Date,
 ): { status: InvoiceStatus; paidAt: Date | null } {
   const now = new Date();
-  const total = Number(totalAmount);
-  const paid  = Number(paidAmount);
 
-  if (paid >= total && total > 0) {
+  if (paid.gte(total) && total.gt(0)) {
     return { status: 'paid', paidAt: now };
   }
-  if (paid > 0 && paid < total) {
+  if (paid.gt(0) && paid.lt(total)) {
     return { status: 'partially_paid', paidAt: null };
   }
   // No payments: an approved or partially paid invoice past its due date is overdue
-  if (paid === 0 && dueDate < now &&
+  if (paid.isZero() && dueDate < now &&
       (currentStatus === 'approved' || currentStatus === 'partially_paid')) {
     return { status: 'overdue', paidAt: null };
   }
@@ -704,13 +702,15 @@ export async function recordPayment(invoiceId: string, input: RecordPaymentInput
       throw new ConflictError(`This invoice was changed by someone else at the same time and is now ${invoice.status.replace('_', ' ')}. Reload it and try again.`);
     }
 
-    if (input.amount <= 0) throw new ValidationError('Payment amount must be greater than zero');
+    if (!(input.amount > 0)) throw new ValidationError('Payment amount must be greater than zero');
+    const amount = new Prisma.Decimal(input.amount);
+    if (amount.decimalPlaces() > 2) throw new ValidationError('A payment has at most two decimals.');
 
-    const currentPaid = Number(invoice.paidAmount);
-    const total       = Number(invoice.totalAmount);
-    const newPaid     = currentPaid + input.amount;
+    // Added up as decimals: in floating point 2425.79 + 17908.83 is more than 20334.62.
+    const total   = invoice.totalAmount;
+    const newPaid = invoice.paidAmount.add(amount);
 
-    if (newPaid > total) {
+    if (newPaid.gt(total)) {
       throw new ValidationError(`Payment of ${input.amount} would exceed total invoice amount of ${total}`);
     }
 
@@ -719,7 +719,7 @@ export async function recordPayment(invoiceId: string, input: RecordPaymentInput
       data: {
         invoiceId,
         companyId:   actor.companyId,
-        amount:      input.amount,
+        amount,
         currency:    invoice.currency,
         paymentDate: new Date(input.paymentDate),
         method:      input.method,
@@ -776,17 +776,17 @@ export async function deletePayment(invoiceId: string, paymentId: string, actor:
       where:  { invoiceId },
       _sum:   { amount: true },
     });
-    const newPaid = Number(remaining._sum.amount ?? 0);
-    const total   = Number(invoice.totalAmount);
+    const newPaid = remaining._sum.amount ?? new Prisma.Decimal(0);
+    const total   = invoice.totalAmount;
 
-    // A cancelled invoice stays cancelled: removing a payment corrects the
-    // paid amount, it does not reopen the invoice.
+    // A cancelled invoice stays cancelled and a disputed one in dispute:
+    // removing a payment corrects the paid amount, it decides nothing else.
     let newStatus: InvoiceStatus;
-    if (invoice.status === 'cancelled') {
-      newStatus = 'cancelled';
-    } else if (newPaid >= total && total > 0) {
+    if (invoice.status === 'cancelled' || invoice.status === 'disputed') {
+      newStatus = invoice.status;
+    } else if (newPaid.gte(total) && total.gt(0)) {
       newStatus = 'paid';
-    } else if (newPaid > 0) {
+    } else if (newPaid.gt(0)) {
       newStatus = 'partially_paid';
     } else {
       newStatus = 'approved';
@@ -797,7 +797,7 @@ export async function deletePayment(invoiceId: string, paymentId: string, actor:
       data: {
         paidAmount: newPaid,
         status:     newStatus,
-        paidAt:     newPaid >= total ? invoice.paidAt : null,
+        paidAt:     newPaid.gte(total) ? invoice.paidAt : null,
       },
     });
   });
